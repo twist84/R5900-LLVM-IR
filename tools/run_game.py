@@ -1973,14 +1973,19 @@ def main(argv=None):
                             f"guest cache miss 0x{address:08x} is already compiled"
                         )
                     available = args.auto_expand - expanded_count
+                    # Profile 5 runs large O5 LLVM batches on live misses.
+                    # Do not speculate table siblings there: translate only
+                    # the guest-reached PC to bound one expansion's memory.
+                    prefetch_limit = (
+                        0 if args.emit_opt == 5 else
+                        min(args.auto_expand_table, available - 1)
+                    )
                     siblings = branch_anchored_jump_table_siblings(
-                        elf, address, ranges,
-                        min(args.auto_expand_table, available - 1),
+                        elf, address, ranges, prefetch_limit,
                     )
                     if not siblings:
                         siblings = pointer_table_siblings(
-                            elf, address, ranges,
-                            min(args.auto_expand_table, available - 1),
+                            elf, address, ranges, prefetch_limit,
                         )
                     targets = [address] + [
                         candidate for candidate in siblings
