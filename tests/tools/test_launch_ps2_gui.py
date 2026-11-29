@@ -175,9 +175,9 @@ def test_diagnostic_validation():
         diagnostics=target,
     )
     assert "--full" in args
-    assert env["SDBZ_WATCH_WORD"] == "0x0044081c"
-    assert env["SDBZ_TRACE_STORE"] == "0x0044081c"
-    assert env["SDBZ_TRACE_V0"] == "0x00137970:0x00137d18"
+    assert env["PS2_WATCH_WORD"] == "0x0044081c"
+    assert env["PS2_TRACE_STORE"] == "0x0044081c"
+    assert env["PS2_TRACE_V0"] == "0x00137970:0x00137d18"
     assert not any("TRACE" in key or "WATCH" in key
                    for key in GUI.launcher_options(
                        "Recover translation cache", "Neutral", False,
@@ -226,15 +226,15 @@ def test_game_tab_command_and_environment():
         vars["fields"]["display_aspect"] = c_fake_variable("4:3 (PS2)")
         vars["fields"]["deinterlace"] = c_fake_variable("Automatic")
         instance = SimpleNamespace(**vars)
-        env = {"EXPANSION_PER_PASS": "99", "SDBZ_DISC_ROOT": "stale", "SDBZ_PAD0_SCRIPT": "1:1:cross", "SDBZ_TRACE_IPU": "1", "SDBZ_IOP_AOT_VERIFY": "1"}
+        env = {"EXPANSION_PER_PASS": "99", "PS2_DISC_ROOT": "stale", "PS2_PAD0_SCRIPT": "1:1:cross", "PS2_TRACE_IPU": "1", "PS2_IOP_AOT_VERIFY": "1"}
         command = GUI.Launcher.game_command(instance, env)
         assert command[:4] == [
             "cmd.exe", "/d", "/c", r"scripts\run_ps2_game.bat"
         ], command
         assert "--full" in command and "--replay-after-expand" in command
         assert env["EXPANSION_PER_PASS"] == "128"
-        assert env["SDBZ_DISC_ROOT"] == str(disc.resolve())
-        assert env["SDBZ_SPEED_PERCENT"] == "150"
+        assert env["PS2_DISC_ROOT"] == str(disc.resolve())
+        assert env["PS2_SPEED_PERCENT"] == "150"
         assert env["EE_WEBGPU_ASPECT"] == "4:3"
         assert env["EE_WEBGPU_DEINTERLACE"] == "0"
         for name, value in GUI.DEINTERLACE_MODES.items():
@@ -244,8 +244,8 @@ def test_game_tab_command_and_environment():
         instance.fields["display_aspect"] = c_fake_variable("Native pixels")
         GUI.Launcher.game_command(instance, env)
         assert env["EE_WEBGPU_ASPECT"] == "native"
-        assert env["SDBZ_IDLE_SKIP"] == "1"
-        assert not any(key in env for key in ("SDBZ_PAD0_SCRIPT", "SDBZ_TRACE_IPU", "SDBZ_IOP_AOT_VERIFY"))
+        assert env["PS2_IDLE_SKIP"] == "1"
+        assert not any(key in env for key in ("PS2_PAD0_SCRIPT", "PS2_TRACE_IPU", "PS2_IOP_AOT_VERIFY"))
         assert env["PRECOMPILE_ALL"] == "1"
         assert "--live-full-relink" not in command
         assert GUI.default_settings()["speed"] == "100%"
@@ -263,10 +263,10 @@ def test_game_tab_command_and_environment():
         instance.diagnostics["Trace guest stores"] = c_fake_variable("0x0044081c")
         command = GUI.Launcher.game_command(instance, env)
         assert "--live-full-relink" not in command
-        assert env["SDBZ_TRACE_STORE"] == "0x0044081c"
+        assert env["PS2_TRACE_STORE"] == "0x0044081c"
         instance.diagnostics["Trace guest stores"] = c_fake_variable("")
         GUI.Launcher.game_command(instance, env)
-        assert "SDBZ_TRACE_STORE" not in env
+        assert "PS2_TRACE_STORE" not in env
 
 
 def test_runtime_options():
@@ -277,8 +277,8 @@ def test_runtime_options():
     assert defaults["trace_rpc_args"] == "0x80000593"
     for key in GUI.RUNTIME_GATED_FIELDS:
         assert defaults[key] and defaults[f"{key}_enabled"] is False
-    assert GUI.runtime_overrides("Full replay", "Neutral", True, True, {}) == {"SDBZ_IDLE_SKIP": "1"}
-    assert GUI.runtime_overrides("Full replay", "Scripted", True, True, {})["SDBZ_PAD0_SCRIPT"] == "200:8:cross"
+    assert GUI.runtime_overrides("Full replay", "Neutral", True, True, {}) == {"PS2_IDLE_SKIP": "1"}
+    assert GUI.runtime_overrides("Full replay", "Scripted", True, True, {})["PS2_PAD0_SCRIPT"] == "200:8:cross"
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary)
         settings_path = path / "settings.json"
@@ -313,16 +313,16 @@ def test_runtime_options():
         args, env = GUI.launcher_options(
             "Full replay", "Scripted", False, True, True, gui_values(again), runtime=values)
         assert "--neutral" not in args and "--cross" not in args
-        assert env["SDBZ_PAD0_SCRIPT"] == "740:8:cross,3500:4:start+circle"
-        assert env["SDBZ_IDLE_SKIP"] == "0"
-        assert env["SDBZ_IOP_AOT"] == str(path.resolve())
-        assert env["SDBZ_IOP_AOT_CAPTURE"] == str(path.resolve() / "capture")
-        assert env["SDBZ_IOP_AOT_VERIFY"] == "1"
-        assert env["SDBZ_TRACE_IPU"] == env["SDBZ_TRACE_CDVD"] == "1"
-        assert env["SDBZ_TRACE_RPC_ARGS"] == str(0x80000592)
-        assert env["SDBZ_TRACE_IOP_SEMA"] == "0"
-        assert env["SDBZ_FRAME_DUMP"] == f"{path.resolve() / 'frames'}:30"
-        assert env["SDBZ_DUMP_RAM"] == str(path.resolve() / "ram.bin")
+        assert env["PS2_PAD0_SCRIPT"] == "740:8:cross,3500:4:start+circle"
+        assert env["PS2_IDLE_SKIP"] == "0"
+        assert env["PS2_IOP_AOT"] == str(path.resolve())
+        assert env["PS2_IOP_AOT_CAPTURE"] == str(path.resolve() / "capture")
+        assert env["PS2_IOP_AOT_VERIFY"] == "1"
+        assert env["PS2_TRACE_IPU"] == env["PS2_TRACE_CDVD"] == "1"
+        assert env["PS2_TRACE_RPC_ARGS"] == str(0x80000592)
+        assert env["PS2_TRACE_IOP_SEMA"] == "0"
+        assert env["PS2_FRAME_DUMP"] == f"{path.resolve() / 'frames'}:30"
+        assert env["PS2_DUMP_RAM"] == str(path.resolve() / "ram.bin")
         assert not (path / "frames").exists() and not (path / "capture").exists()
         GUI.prepare_runtime_outputs(env)
         assert (path / "frames").is_dir() and (path / "capture").is_dir()
@@ -331,10 +331,10 @@ def test_runtime_options():
         disabled, warning = GUI.load_settings(settings_path)
         assert not warning and not disabled["iop_aot_enabled"] and disabled["iop_aot"] == str(path)
         matched = GUI.runtime_overrides("Matched neutral/Cross", "Scripted", True, True, values)
-        assert not any(key in matched for key in ("SDBZ_PAD0_SCRIPT", "SDBZ_IOP_AOT_CAPTURE", "SDBZ_FRAME_DUMP", "SDBZ_DUMP_RAM"))
+        assert not any(key in matched for key in ("PS2_PAD0_SCRIPT", "PS2_IOP_AOT_CAPTURE", "PS2_FRAME_DUMP", "PS2_DUMP_RAM"))
         assert GUI.runtime_overrides("Recover translation cache", "Scripted", True, True, values) == {}
         neutral = GUI.runtime_overrides("Full replay", "Neutral", False, False, values)
-        assert "SDBZ_PAD0_SCRIPT" not in neutral and "SDBZ_FRAME_DUMP" not in neutral
+        assert "PS2_PAD0_SCRIPT" not in neutral and "PS2_FRAME_DUMP" not in neutral
 
         # A clean installation has no module directory yet. Both enabled
         # controls must launch capture, not reject the missing library.
@@ -344,16 +344,16 @@ def test_runtime_options():
             "iop_capture_enabled": True, "iop_capture": str(path / "capture"),
         }
         first = GUI.runtime_overrides("Full replay", "Neutral", True, True, bootstrap)
-        assert first["SDBZ_IOP_AOT_BUILD_OUT"] == str(modules.parent.resolve())
-        assert "SDBZ_IOP_AOT" not in first
-        assert "SDBZ_IOP_AOT_CAPTURE" in first
+        assert first["PS2_IOP_AOT_BUILD_OUT"] == str(modules.parent.resolve())
+        assert "PS2_IOP_AOT" not in first
+        assert "PS2_IOP_AOT_CAPTURE" in first
         modules.mkdir(parents=True)
         empty = GUI.runtime_overrides("Full replay", "Neutral", True, True, bootstrap)
         assert empty == first
         (modules / library.name).touch()
         second = GUI.runtime_overrides("Full replay", "Neutral", True, True, bootstrap)
-        assert second["SDBZ_IOP_AOT"] == str(modules.resolve())
-        assert "SDBZ_IOP_AOT_BUILD_OUT" not in second
+        assert second["PS2_IOP_AOT"] == str(modules.resolve())
+        assert "PS2_IOP_AOT_BUILD_OUT" not in second
         try:
             GUI.runtime_overrides("Full replay", "Neutral", True, True,
                                   {**bootstrap, "iop_capture_enabled": False,
@@ -625,10 +625,10 @@ def test_launch_close_button():
 
 
 def test_game_window_environment():
-    env = {"SDBZ_GS_PARENT_HWND": "123", "UNRELATED": "retained"}
+    env = {"PS2_GS_PARENT_HWND": "123", "UNRELATED": "retained"}
     GUI.configure_game_window_environment(env, 987654)
     assert env == {
-        "SDBZ_GS_PARENT_HWND": "987654", "UNRELATED": "retained"
+        "PS2_GS_PARENT_HWND": "987654", "UNRELATED": "retained"
     }
     GUI.configure_game_window_environment(env)
     assert env == {"UNRELATED": "retained"}
@@ -681,11 +681,11 @@ def test_batch_route():
     batch = (ROOT / "scripts" / "run_ps2_game.bat").read_text(encoding="utf-8")
     assert '--max-expansion-dispatches=%MAX_EXPANSION_DISPATCHES%' in batch
     assert '--max-replay-dispatches=%MAX_REPLAY_DISPATCHES%' in batch
-    assert '--watch-word=%SDBZ_WATCH_WORD%' in batch
-    assert '--trace-store=%SDBZ_TRACE_STORE%' in batch
-    assert '--trace-v0=%SDBZ_TRACE_V0%' in batch
+    assert '--watch-word=%PS2_WATCH_WORD%' in batch
+    assert '--trace-store=%PS2_TRACE_STORE%' in batch
+    assert '--trace-v0=%PS2_TRACE_V0%' in batch
     assert '%GUEST_TRACE_ARGS%' in batch
-    assert 'if defined SDBZ_PAD0_SCRIPT set "CAPTURE_PROFILE=pad-script"' in batch
+    assert 'if defined PS2_PAD0_SCRIPT set "CAPTURE_PROFILE=pad-script"' in batch
     assert '--target iop_recomp' in batch
     assert 'if /I "%~1"=="--replay-after-expand" (' in batch
     assert 'set "CACHE_MISS_ARGS=--replay-after-expand"' in batch

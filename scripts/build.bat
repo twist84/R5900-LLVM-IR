@@ -30,13 +30,13 @@ if /I "%BUILD_MODE%"=="--quick-tests" goto :native_toolchain
 goto :configure
 
 :native_toolchain
-if not defined SDBZ_CLANG_CXX set "SDBZ_CLANG_CXX=C:\Program Files\LLVM\bin\clang++.exe"
-if not exist "%SDBZ_CLANG_CXX%" (
-    echo ERROR: LLVM clang++.exe not found at "%SDBZ_CLANG_CXX%"
-    echo Set SDBZ_CLANG_CXX to the absolute path of clang++.exe.
+if not defined PS2_CLANG_CXX set "PS2_CLANG_CXX=C:\Program Files\LLVM\bin\clang++.exe"
+if not exist "%PS2_CLANG_CXX%" (
+    echo ERROR: LLVM clang++.exe not found at "%PS2_CLANG_CXX%"
+    echo Set PS2_CLANG_CXX to the absolute path of clang++.exe.
     exit /b 1
 )
-set "CXX=%SDBZ_CLANG_CXX%"
+set "CXX=%PS2_CLANG_CXX%"
 for %%I in ("%CXX%") do set "PATH=%%~dpI;%PATH%"
 if not defined CC for %%I in ("%CXX%") do if exist "%%~dpIclang.exe" set "CC=%%~dpIclang.exe"
 
@@ -113,14 +113,14 @@ if /I "%BUILD_MODE%"=="--quick-tests" goto quick_tests
 goto full_tests
 
 :quick_tests
-set "TEST_LOG=%CD%\build\sdbz-native-regression-quick-ctest.log"
+set "TEST_LOG=%CD%\build\ps2-native-regression-quick-ctest.log"
 echo === Quick: Windows linker selection and guest PC trace ===
 ctest --test-dir build -C Release --output-on-failure --no-tests=error --output-log "%TEST_LOG%" -R "^(ee_chunked_dispatcher|ee_instruction_trace_comparator)$"
 set "TEST_EXIT=%ERRORLEVEL%"
 goto report_tests
 
 :full_tests
-set "TEST_LOG=%CD%\build\sdbz-native-regression-ctest.log"
+set "TEST_LOG=%CD%\build\ps2-native-regression-ctest.log"
 echo === Full: Windows linker selection, guest PC trace and runner ===
 ctest --test-dir build -C Release --output-on-failure --no-tests=error --output-log "%TEST_LOG%" -R "^(ee_chunked_dispatcher|ee_instruction_trace_comparator|game_runner_end_to_end_[0-3])$"
 set "TEST_EXIT=%ERRORLEVEL%"

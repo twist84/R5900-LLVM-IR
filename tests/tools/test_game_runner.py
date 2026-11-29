@@ -1872,7 +1872,7 @@ def main():
             # Buffered trace must retain dispatch lines and terminal guest
             # state, including on the incomplete guest-return exit path.
             buffered_report = root / "buffered_boot.json"
-            trace_env = dict(os.environ, SDBZ_TRACE_BUFFERED="1")
+            trace_env = dict(os.environ, PS2_TRACE_BUFFERED="1")
             buffered = subprocess.run(
                 [
                     sys.executable, str(source / "tools" / "run_game.py"),
@@ -1999,7 +1999,7 @@ def main():
             # one-dispatch host slicing, guest state and terminal report.
             paced_report_path = root / "first_boot_paced.json"
             paced_environment = dict(os.environ)
-            paced_environment["SDBZ_REPORT_SNAPSHOT_MS"] = "1000"
+            paced_environment["PS2_REPORT_SNAPSHOT_MS"] = "1000"
             paced_result = subprocess.run(
                 [
                     sys.executable, str(source / "tools" / "run_game.py"),
@@ -2028,7 +2028,7 @@ def main():
                 assert paced_report[key] == report[key], (key, report, paced_report)
 
             invalid_environment = dict(os.environ)
-            invalid_environment["SDBZ_REPORT_SNAPSHOT_MS"] = "not-a-number"
+            invalid_environment["PS2_REPORT_SNAPSHOT_MS"] = "not-a-number"
             invalid_result = subprocess.run(
                 [
                     sys.executable, str(source / "tools" / "run_game.py"),
@@ -2043,7 +2043,7 @@ def main():
             assert invalid_result.returncode != 0, (
                 invalid_result.stdout + invalid_result.stderr
             )
-            assert "invalid SDBZ_REPORT_SNAPSHOT_MS" in invalid_result.stderr, (
+            assert "invalid PS2_REPORT_SNAPSHOT_MS" in invalid_result.stderr, (
                 invalid_result.stdout + invalid_result.stderr
             )
             assert (root / "out" / "objects" / "objects.json").is_file()
@@ -2270,7 +2270,7 @@ def main():
                 "BOOT2 = cdrom0:\\MINIMAL-MIPS.ELF;1\n", encoding="ascii"
             )
             hle_environment = dict(os.environ)
-            hle_environment["SDBZ_IOP_ROM0"] = str(root / "absent-rom0.bin")
+            hle_environment["PS2_IOP_ROM0"] = str(root / "absent-rom0.bin")
             folder_command = [
                 str(runner), str(elf), str(library),
                 "--max-dispatches=8", f"--disc-folder={disc_folder}",
@@ -2460,7 +2460,7 @@ def main():
                 capture_output=True,
                 text=True,
                 check=False,
-                env=dict(os.environ, SDBZ_EE_DIRECT_DISPATCH="1"),
+                env=dict(os.environ, PS2_EE_DIRECT_DISPATCH="1"),
             )
             assert "EE direct dispatch: enabled" in resumed.stdout, resumed.stdout
             # run_hot_expand merges child stderr into stdout. Keep the
@@ -4085,7 +4085,7 @@ def main():
                     "--report", str(report_path),
                 ],
                 capture_output=True, text=True, check=False,
-                env=dict(os.environ, SDBZ_EE_DIRECT_DISPATCH="1"),
+                env=dict(os.environ, PS2_EE_DIRECT_DISPATCH="1"),
             )
             assert result.returncode != 0, result.stdout + result.stderr
             assert "EE direct dispatch: enabled" in result.stdout, result.stdout
@@ -4400,7 +4400,7 @@ def main():
 
             # Throttle host progress text only. The runner's final state,
             # instruction counts and terminal timing must be identical.
-            env = dict(os.environ, SDBZ_REPORT_PROGRESS_EVERY="1024")
+            env = dict(os.environ, PS2_REPORT_PROGRESS_EVERY="1024")
             sampled_report = root / "sampled.json"
             sampled = subprocess.run([
                 sys.executable, str(source / "tools" / "run_game.py"), str(elf),
@@ -4416,10 +4416,10 @@ def main():
                         "guest_instruction_attempts", "gpr_lo"):
                 assert sampled_state[key] == snapshot[key], key
             lean_report = root / "lean.json"
-            lean_env = dict(env, SDBZ_RUNTIME_PROFILE="0",
-                            SDBZ_PROFILE_PCS="0", SDBZ_REPORT_HOTSPOTS="0",
-                            SDBZ_REPORT_BOUNDARY_TIMING="0",
-                            SDBZ_REPORT_PROGRESS_EVERY="256")
+            lean_env = dict(env, PS2_RUNTIME_PROFILE="0",
+                            PS2_PROFILE_PCS="0", PS2_REPORT_HOTSPOTS="0",
+                            PS2_REPORT_BOUNDARY_TIMING="0",
+                            PS2_REPORT_PROGRESS_EVERY="256")
             lean_run = subprocess.run([
                 sys.executable, str(source / "tools" / "run_game.py"), str(elf),
                 "--build-dir", str(build), "--work-dir", str(root / "out"),
@@ -4450,8 +4450,8 @@ def main():
             assert fields[-1] <= lean_state["gs_fields_started"]
 
             direct_report = root / "direct.json"
-            direct_env = dict(env, SDBZ_EE_DIRECT_DISPATCH="1",
-                              SDBZ_PROFILE_PCS="1", SDBZ_RUNTIME_PROFILE="1")
+            direct_env = dict(env, PS2_EE_DIRECT_DISPATCH="1",
+                              PS2_PROFILE_PCS="1", PS2_RUNTIME_PROFILE="1")
             direct_run = subprocess.run([
                 sys.executable, str(source / "tools" / "run_game.py"), str(elf),
                 "--build-dir", str(build), "--work-dir", str(root / "out"),
@@ -4480,8 +4480,8 @@ def main():
             attempts = sum(int(line.split("non_skipped=")[1].split()[0]) for line in profile_entries)
             assert attempts == direct_state["guest_instruction_attempts"], profile_entries
             window_report = root / "window.json"
-            window_env = dict(direct_env, SDBZ_PROFILE_PCS_FIRST="101",
-                              SDBZ_PROFILE_PCS_LAST="200")
+            window_env = dict(direct_env, PS2_PROFILE_PCS_FIRST="101",
+                              PS2_PROFILE_PCS_LAST="200")
             window_run = subprocess.run([
                 sys.executable, str(source / "tools" / "run_game.py"), str(elf),
                 "--build-dir", str(build), "--work-dir", str(root / "out"),
@@ -4502,7 +4502,7 @@ def main():
                        for line in window_entries) == 200, window_entries
             assert sampled_state["vu1_worker"]["enabled"] is False
             worker_report = root / "worker.json"
-            worker_env = dict(env, SDBZ_VU1_ASYNC="1")
+            worker_env = dict(env, PS2_VU1_ASYNC="1")
             worker_run = subprocess.run([
                 sys.executable, str(source / "tools" / "run_game.py"), str(elf),
                 "--build-dir", str(build), "--work-dir", str(root / "out"),
@@ -4655,7 +4655,7 @@ def main():
                     "--timeout-seconds=10",
                 ],
                 capture_output=True, text=True, check=False, timeout=40,
-                env=dict(os.environ, SDBZ_PROFILE_HORIZON="0"),
+                env=dict(os.environ, PS2_PROFILE_HORIZON="0"),
             )
             assert result.returncode == 3, (result.stdout, result.stderr)
             snapshot = json.loads(report_path.read_text(encoding="utf-8"))
@@ -4679,7 +4679,7 @@ def main():
                 "--hle-startup", "--kseg-ram", "--ee-clock=reference-compat",
                 "--report", str(shadow_report), "--timeout-seconds=10",
             ], capture_output=True, text=True, check=False, timeout=40,
-                env=dict(os.environ, SDBZ_PROFILE_HORIZON="1"))
+                env=dict(os.environ, PS2_PROFILE_HORIZON="1"))
             assert shadow.returncode == result.returncode, shadow.stdout + shadow.stderr
             observed = json.loads(shadow_report.read_text(encoding="utf-8"))
             for key in ("dispatches", "final_pc", "exit_reason", "dispatch_status",
@@ -4716,7 +4716,7 @@ def main():
                     "--timeout-seconds=10",
                 ],
                 capture_output=True, text=True, check=False, timeout=40,
-                env=dict(os.environ, SDBZ_PROFILE_HORIZON="0"),
+                env=dict(os.environ, PS2_PROFILE_HORIZON="0"),
             )
             assert result.returncode == 0 or result.returncode == 3, (
                 result.stdout, result.stderr
@@ -4744,7 +4744,7 @@ def main():
                 "--hle-startup", "--kseg-ram", "--ee-clock=reference-compat",
                 "--report", str(shadow_report), "--timeout-seconds=10",
             ], capture_output=True, text=True, check=False, timeout=40,
-                env=dict(os.environ, SDBZ_PROFILE_HORIZON="1"))
+                env=dict(os.environ, PS2_PROFILE_HORIZON="1"))
             assert shadow.returncode == result.returncode, shadow.stdout + shadow.stderr
             observed = json.loads(shadow_report.read_text(encoding="utf-8"))
             for key in ("dispatches", "final_pc", "exit_reason", "dispatch_status",
@@ -4857,14 +4857,14 @@ def main():
                 run = subprocess.run(
                     replay + ["--report", str(report)],
                     capture_output=True, text=True, check=False, timeout=40,
-                    env=dict(os.environ, SDBZ_IOP_COALESCE_IDLE_TURNS=enabled,
-                             SDBZ_IDLE_SKIP="0", SDBZ_PROFILE_HORIZON="1",
-                             SDBZ_EE_DIRECT_DISPATCH="1",
-                             SDBZ_NATIVE_ALU_CERTIFICATES="1",
-                             SDBZ_IOP_FAST_QUIET_TURNS=quiet,
-                             SDBZ_IOP_CHECKPOINT_TRACE="1",
-                             SDBZ_STATE_TRACE_FIRST="1", SDBZ_STATE_TRACE_LAST="16",
-                             SDBZ_STATE_TRACE_EVERY="2"),
+                    env=dict(os.environ, PS2_IOP_COALESCE_IDLE_TURNS=enabled,
+                             PS2_IDLE_SKIP="0", PS2_PROFILE_HORIZON="1",
+                             PS2_EE_DIRECT_DISPATCH="1",
+                             PS2_NATIVE_ALU_CERTIFICATES="1",
+                             PS2_IOP_FAST_QUIET_TURNS=quiet,
+                             PS2_IOP_CHECKPOINT_TRACE="1",
+                             PS2_STATE_TRACE_FIRST="1", PS2_STATE_TRACE_LAST="16",
+                             PS2_STATE_TRACE_EVERY="2"),
                 )
                 assert run.returncode == 3, run.stdout + run.stderr
                 state = json.loads(report.read_text(encoding="utf-8"))
@@ -4961,12 +4961,12 @@ def main():
                 [arg for arg in command if not arg.startswith("--extra-functions=")] +
                 ["--no-recompile", "--report", str(root / "detail.json")],
                 capture_output=True, text=True, check=False, timeout=40,
-                env=dict(os.environ, SDBZ_IOP_COALESCE_IDLE_TURNS="0",
-                         SDBZ_IOP_FAST_QUIET_TURNS="0", SDBZ_IDLE_SKIP="0",
-                         SDBZ_EE_DIRECT_DISPATCH="1",
-                         SDBZ_NATIVE_ALU_CERTIFICATES="1",
-                         SDBZ_STATE_TRACE_FIRST="1", SDBZ_STATE_TRACE_LAST="16",
-                         SDBZ_STATE_TRACE_EVERY="1", SDBZ_STATE_TRACE_DETAIL="1"),
+                env=dict(os.environ, PS2_IOP_COALESCE_IDLE_TURNS="0",
+                         PS2_IOP_FAST_QUIET_TURNS="0", PS2_IDLE_SKIP="0",
+                         PS2_EE_DIRECT_DISPATCH="1",
+                         PS2_NATIVE_ALU_CERTIFICATES="1",
+                         PS2_STATE_TRACE_FIRST="1", PS2_STATE_TRACE_LAST="16",
+                         PS2_STATE_TRACE_EVERY="1", PS2_STATE_TRACE_DETAIL="1"),
             )
             assert detail_run.returncode == 3, detail_run.stdout + detail_run.stderr
             detail_lines = [line for line in detail_run.stdout.splitlines()
