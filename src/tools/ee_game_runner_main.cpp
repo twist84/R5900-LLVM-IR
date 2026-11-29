@@ -1115,7 +1115,7 @@ void usage(const char* program)
         "  --sif-poll-limit=N    Diagnose N repeated IOP SMFLAG zero reads (0=off)\n"
         "  --iop-irx=FILE       Repeat in dependency order; last IRX starts by default\n"
         "  --iop-rom0=FILE      Boot caller-supplied 4 MiB PS2 BIOS ROM at BFC00000\n"
-        "                        Also accepts SDBZ_IOP_ROM0 environment variable\n"
+        "                        Also accepts PS2_IOP_ROM0 environment variable\n"
         "  --disc-image=FILE    Attach a raw 2048-byte-sector ISO to ROM0 CDVD\n"
         "  --disc-folder=DIR    Mount extracted files for HLE IOP LOADFILE (no ISO)\n"
         "  --iop-start-all      Start all loaded IOP modules (default: last only)\n"
@@ -1126,7 +1126,7 @@ void usage(const char* program)
         "  --speed-percent=N   Window pacing target (0=unlimited, default 100)\n"
         "  --gs-webgpu-window   Show guest scanout fields in a raylib/WebGPU window (opt-in)\n"
         "  --gs-field-probe=FILE  Bounded GPU FRAME/DISPFB JSONL at real guest fields\n"
-        "                        Also accepts SDBZ_GS_FIELD_PROBE (WebGPU build)\n"
+        "                        Also accepts PS2_GS_FIELD_PROBE (WebGPU build)\n"
         "  --trace              Print guest PC, reason and dispatch count per step\n"
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
@@ -2327,16 +2327,16 @@ int main(int argc, char** argv)
     if (iop_rom0_path == nullptr && disc_folder_path == nullptr)
     {
         // The explicit folder HLE mode takes precedence over the legacy
-        // SDBZ_IOP_ROM0 environment. No BIOS file is required for the folder.
+        // PS2_IOP_ROM0 environment. No BIOS file is required for the folder.
         // Host-only boot configuration: run_game.py can pass this
         // through unchanged without invalidating the existing EE
         // translation provenance / --no-recompile cache.
         iop_rom0_path = read_host_environment(
-            "SDBZ_IOP_ROM0", &iop_rom0_environment);
+            "PS2_IOP_ROM0", &iop_rom0_environment);
     }
     if (iop_rom0_path != nullptr && iop_rom0_path[0] == '\0')
     {
-        std::fprintf(stderr, "empty SDBZ_IOP_ROM0 path\n");
+        std::fprintf(stderr, "empty PS2_IOP_ROM0 path\n");
         return 2;
     }
     if (iop_rom0_path != nullptr && !iop_quantum_explicit)
@@ -2349,12 +2349,12 @@ int main(int argc, char** argv)
         iop_quantum = 65536u;
         std::string quantum_environment;
         const char* configured = read_host_environment(
-            "SDBZ_IOP_ROM0_QUANTUM", &quantum_environment);
+            "PS2_IOP_ROM0_QUANTUM", &quantum_environment);
         if (configured != nullptr &&
             !parse_u32(configured, &iop_quantum))
         {
             std::fprintf(stderr,
-                         "invalid SDBZ_IOP_ROM0_QUANTUM value: %s\n",
+                         "invalid PS2_IOP_ROM0_QUANTUM value: %s\n",
                          configured);
             return 2;
         }
@@ -2399,10 +2399,10 @@ int main(int argc, char** argv)
     if (gs_webgpu_window && !has_speed_percent)
     {
         std::string speed_environment;
-        const char* speed = read_host_environment("SDBZ_SPEED_PERCENT", &speed_environment);
+        const char* speed = read_host_environment("PS2_SPEED_PERCENT", &speed_environment);
         if (speed != nullptr && (!parse_u32(speed, &speed_percent) || speed_percent > 1000u))
         {
-            std::fprintf(stderr, "invalid SDBZ_SPEED_PERCENT (expected 0..1000)\n");
+            std::fprintf(stderr, "invalid PS2_SPEED_PERCENT (expected 0..1000)\n");
             return 2;
         }
     }
@@ -2410,7 +2410,7 @@ int main(int argc, char** argv)
     bool host_audio_enabled = gs_webgpu_window && speed_percent != 0u;
     std::string host_audio_environment;
     const char* host_audio_setting = read_host_environment(
-        "SDBZ_HOST_AUDIO", &host_audio_environment);
+        "PS2_HOST_AUDIO", &host_audio_environment);
     if (host_audio_setting != nullptr)
     {
         if (std::strcmp(host_audio_setting, "0") == 0)
@@ -2423,19 +2423,19 @@ int main(int argc, char** argv)
         }
         else
         {
-            std::fprintf(stderr, "invalid SDBZ_HOST_AUDIO (expected 0 or 1)\n");
+            std::fprintf(stderr, "invalid PS2_HOST_AUDIO (expected 0 or 1)\n");
             return 2;
         }
     }
     // Both CDVDMAN and SIF RPC use the same optional frozen UTC
     // source. Reject invalid input before running any guest code.
-    if (const char* fixed_rtc = std::getenv("SDBZ_RTC_FIXED_UTC"))
+    if (const char* fixed_rtc = std::getenv("PS2_RTC_FIXED_UTC"))
     {
         std::time_t utc{};
         if (!iop::parse_fixed_cdvd_rtc(fixed_rtc, utc))
         {
             std::fprintf(stderr,
-                "Invalid SDBZ_RTC_FIXED_UTC (UTC Unix seconds in the PS2 RTC era)\n");
+                "Invalid PS2_RTC_FIXED_UTC (UTC Unix seconds in the PS2 RTC era)\n");
             return 2;
         }
         std::printf("IOP CDVD RTC: fixed UTC=%llu (diagnostic)\n",
@@ -2444,13 +2444,13 @@ int main(int argc, char** argv)
     uint32_t dispatch_trace_every = 1u;
     std::string dispatch_trace_environment;
     const char* dispatch_trace_setting = read_host_environment(
-        "SDBZ_DISPATCH_TRACE_EVERY", &dispatch_trace_environment);
+        "PS2_DISPATCH_TRACE_EVERY", &dispatch_trace_environment);
     if (dispatch_trace_setting != nullptr &&
         (!parse_u32(dispatch_trace_setting, &dispatch_trace_every) ||
          dispatch_trace_every == 0u))
     {
         std::fprintf(stderr,
-            "invalid SDBZ_DISPATCH_TRACE_EVERY "
+            "invalid PS2_DISPATCH_TRACE_EVERY "
             "(expected a positive integer)\n");
         return 2;
     }
@@ -2463,20 +2463,20 @@ int main(int argc, char** argv)
     uint64_t state_trace_clocks = 14695981039346656037ull;
     std::string state_trace_every_environment;
     const char* state_trace_stride = read_host_environment(
-        "SDBZ_STATE_TRACE_EVERY", &state_trace_every_environment);
+        "PS2_STATE_TRACE_EVERY", &state_trace_every_environment);
     if (state_trace_stride != nullptr &&
         (!parse_u32(state_trace_stride, &state_trace_every) ||
          state_trace_every == 0u))
     {
-        std::fprintf(stderr, "Invalid SDBZ_STATE_TRACE_EVERY (positive integer)\n");
+        std::fprintf(stderr, "Invalid PS2_STATE_TRACE_EVERY (positive integer)\n");
         return 2;
     }
     std::string state_trace_first_environment;
     std::string state_trace_last_environment;
     const char* state_trace_begin = read_host_environment(
-        "SDBZ_STATE_TRACE_FIRST", &state_trace_first_environment);
+        "PS2_STATE_TRACE_FIRST", &state_trace_first_environment);
     const char* state_trace_end = read_host_environment(
-        "SDBZ_STATE_TRACE_LAST", &state_trace_last_environment);
+        "PS2_STATE_TRACE_LAST", &state_trace_last_environment);
     if ((state_trace_begin == nullptr) != (state_trace_end == nullptr) ||
         (state_trace_begin != nullptr &&
          (!parse_u32(state_trace_begin, &state_trace_first) ||
@@ -2485,13 +2485,13 @@ int main(int argc, char** argv)
           (state_trace_last - state_trace_first) / state_trace_every >= 100000u)))
     {
         std::fprintf(stderr,
-            "Invalid SDBZ_STATE_TRACE_FIRST/LAST (positive inclusive range, "
+            "Invalid PS2_STATE_TRACE_FIRST/LAST (positive inclusive range, "
             "at most 100000 sampled dispatch intervals)\n");
         return 2;
     }
     std::string state_trace_detail_environment;
     const char* state_trace_detail_value = read_host_environment(
-        "SDBZ_STATE_TRACE_DETAIL", &state_trace_detail_environment);
+        "PS2_STATE_TRACE_DETAIL", &state_trace_detail_environment);
     const bool state_trace_detail = state_trace_detail_value != nullptr &&
         std::strcmp(state_trace_detail_value, "1") == 0;
     if (state_trace_detail &&
@@ -2499,20 +2499,20 @@ int main(int argc, char** argv)
          state_trace_last - state_trace_first >= 256u))
     {
         std::fprintf(stderr,
-            "SDBZ_STATE_TRACE_DETAIL requires a dense range of at most 256 dispatches\n");
+            "PS2_STATE_TRACE_DETAIL requires a dense range of at most 256 dispatches\n");
         return 2;
     }
     state_trace_next = state_trace_first;
     uint32_t report_progress_interval = static_cast<uint32_t>(k_report_progress_interval);
     std::string progress_environment;
     const char* progress_setting = read_host_environment(
-        "SDBZ_REPORT_PROGRESS_EVERY", &progress_environment);
+        "PS2_REPORT_PROGRESS_EVERY", &progress_environment);
     if (progress_setting != nullptr &&
         (!parse_u32(progress_setting, &report_progress_interval) ||
          report_progress_interval == 0u))
     {
         std::fprintf(stderr,
-            "invalid SDBZ_REPORT_PROGRESS_EVERY (expected a positive integer)\n");
+            "invalid PS2_REPORT_PROGRESS_EVERY (expected a positive integer)\n");
         return 2;
     }
     if (report_path != nullptr && report_progress_interval != k_report_progress_interval)
@@ -2523,7 +2523,7 @@ int main(int argc, char** argv)
     bool trace_buffered = false;
     std::string trace_buffer_environment;
     const char* trace_buffer_setting = read_host_environment(
-        "SDBZ_TRACE_BUFFERED", &trace_buffer_environment);
+        "PS2_TRACE_BUFFERED", &trace_buffer_environment);
     if (trace_buffer_setting != nullptr)
     {
         if (std::strcmp(trace_buffer_setting, "1") == 0)
@@ -2533,7 +2533,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(trace_buffer_setting, "0") != 0)
         {
             std::fprintf(stderr,
-                "invalid SDBZ_TRACE_BUFFERED (expected 0 or 1)\n");
+                "invalid PS2_TRACE_BUFFERED (expected 0 or 1)\n");
             return 2;
         }
     }
@@ -2544,9 +2544,9 @@ int main(int argc, char** argv)
     std::string pad0_cross_first_environment;
     std::string pad0_cross_count_environment;
     const char* pad0_first = read_host_environment(
-        "SDBZ_PAD0_CROSS_FIRST_POLL", &pad0_cross_first_environment);
+        "PS2_PAD0_CROSS_FIRST_POLL", &pad0_cross_first_environment);
     const char* pad0_count = read_host_environment(
-        "SDBZ_PAD0_CROSS_POLL_COUNT", &pad0_cross_count_environment);
+        "PS2_PAD0_CROSS_POLL_COUNT", &pad0_cross_count_environment);
     if ((pad0_first == nullptr) != (pad0_count == nullptr) ||
         (pad0_first != nullptr &&
          (!parse_u32(pad0_first, &pad0_cross_first_poll) ||
@@ -2556,8 +2556,8 @@ int main(int argc, char** argv)
           pad0_cross_poll_count > 120u)))
     {
         std::fprintf(stderr,
-            "SDBZ_PAD0_CROSS_FIRST_POLL and "
-            "SDBZ_PAD0_CROSS_POLL_COUNT must both be set; "
+            "PS2_PAD0_CROSS_FIRST_POLL and "
+            "PS2_PAD0_CROSS_POLL_COUNT must both be set; "
             "expected positive first poll and 1..120 held polls\n");
         return 2;
     }
@@ -2565,14 +2565,14 @@ int main(int argc, char** argv)
     {
         std::string script_environment;
         const char* script = read_host_environment(
-            "SDBZ_PAD0_SCRIPT", &script_environment);
+            "PS2_PAD0_SCRIPT", &script_environment);
         if (script != nullptr && script[0] != '\0')
         {
             std::vector<ee::s_pad_script_step> parsed;
             std::string script_error;
             if (!ee::parse_pad_script(script, &parsed, &script_error))
             {
-                std::fprintf(stderr, "invalid SDBZ_PAD0_SCRIPT: %s\n",
+                std::fprintf(stderr, "invalid PS2_PAD0_SCRIPT: %s\n",
                              script_error.c_str());
                 return 2;
             }
@@ -2590,9 +2590,9 @@ int main(int argc, char** argv)
     std::string pad_record_environment;
     std::string pad_replay_environment;
     const char* pad_record = read_host_environment(
-        "SDBZ_PAD0_RECORD", &pad_record_environment);
+        "PS2_PAD0_RECORD", &pad_record_environment);
     const char* pad_replay = read_host_environment(
-        "SDBZ_PAD0_REPLAY", &pad_replay_environment);
+        "PS2_PAD0_REPLAY", &pad_replay_environment);
     const bool record_pad = pad_record != nullptr &&
         std::strcmp(pad_record, "1") == 0;
     if (record_pad || pad_replay != nullptr)
@@ -2710,12 +2710,12 @@ int main(int argc, char** argv)
 
     std::string direct_dispatch_environment;
     const char* direct_dispatch_setting = read_host_environment(
-        "SDBZ_EE_DIRECT_DISPATCH", &direct_dispatch_environment);
+        "PS2_EE_DIRECT_DISPATCH", &direct_dispatch_environment);
     if (direct_dispatch_setting != nullptr && *direct_dispatch_setting != '\0' &&
         std::strcmp(direct_dispatch_setting, "0") != 0 &&
         std::strcmp(direct_dispatch_setting, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_EE_DIRECT_DISPATCH (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_EE_DIRECT_DISPATCH (expected 0 or 1)\n");
         return 2;
     }
     const bool direct_dispatch = direct_dispatch_setting != nullptr &&
@@ -2747,7 +2747,7 @@ int main(int argc, char** argv)
     ee::c_ee_gif_path3 gif_path1{};
     std::string gif_digest_environment;
     const char* gif_digest = read_host_environment(
-        "SDBZ_GIF_IMAGE_DIGEST", &gif_digest_environment);
+        "PS2_GIF_IMAGE_DIGEST", &gif_digest_environment);
     if (gif_digest != nullptr && std::strcmp(gif_digest, "0") == 0)
     {
         gif_path1.set_image_payload_digest(false);
@@ -2829,7 +2829,7 @@ int main(int argc, char** argv)
     if (gs_field_probe_path == nullptr)
     {
         gs_field_probe_path = read_host_environment(
-            "SDBZ_GS_FIELD_PROBE", &gs_field_probe_environment);
+            "PS2_GS_FIELD_PROBE", &gs_field_probe_environment);
     }
 #ifndef EE_ENABLE_WEBGPU
     if (gs_field_probe_path != nullptr && *gs_field_probe_path != '\0')
@@ -2855,12 +2855,12 @@ int main(int argc, char** argv)
         }
         std::string start_dispatch_environment;
         const char* start_dispatch = read_host_environment(
-            "SDBZ_GS_FIELD_PROBE_START_DISPATCH", &start_dispatch_environment);
+            "PS2_GS_FIELD_PROBE_START_DISPATCH", &start_dispatch_environment);
         if (start_dispatch != nullptr && *start_dispatch != '\0' &&
             !parse_u32(start_dispatch, &gs_field_probe.m_start_dispatch))
         {
             std::fprintf(stderr,
-                "invalid SDBZ_GS_FIELD_PROBE_START_DISPATCH: %s\n",
+                "invalid PS2_GS_FIELD_PROBE_START_DISPATCH: %s\n",
                 start_dispatch);
             return 2;
         }
@@ -2903,10 +2903,10 @@ int main(int argc, char** argv)
         std::printf("GS native WebGPU: enabled, committed GS event mirror\n");
         std::string gpu_readback_environment;
         const char* gpu_readback = read_host_environment(
-            "SDBZ_GS_GPU_READBACK", &gpu_readback_environment);
+            "PS2_GS_GPU_READBACK", &gpu_readback_environment);
         std::string gpu_authority_environment;
         const char* gpu_authority = read_host_environment(
-            "SDBZ_GS_GPU_VRAM", &gpu_authority_environment);
+            "PS2_GS_GPU_VRAM", &gpu_authority_environment);
         if (gpu_authority != nullptr && std::strcmp(gpu_authority, "1") == 0)
         {
             if (!gs_state.enable_gpu_authority(&webgpu_bridge,
@@ -2939,7 +2939,7 @@ int main(int argc, char** argv)
     iop::c_memory_card memory_card;
     std::string memory_card_environment;
     const char* memory_card_path = read_host_environment(
-        "SDBZ_MEMCARD", &memory_card_environment);
+        "PS2_MEMCARD", &memory_card_environment);
     std::filesystem::path memory_card_file;
     if (memory_card_path != nullptr && *memory_card_path != '\0')
     {
@@ -2984,13 +2984,13 @@ int main(int argc, char** argv)
         disc_folder_path != nullptr)
     {
         iop_kernel = std::make_unique<iop::c_kernel>();
-        // SDBZ_IOP_AOT=LIB loads ahead-of-time translated IRX code;
-        // SDBZ_IOP_AOT_CAPTURE=DIR saves each loaded module's relocated,
+        // PS2_IOP_AOT=LIB loads ahead-of-time translated IRX code;
+        // PS2_IOP_AOT_CAPTURE=DIR saves each loaded module's relocated,
         // import-linked .text for tools/iop_recomp.py.
         std::string aot_path_storage;
-        if (const char* aot_path = read_host_environment("SDBZ_IOP_AOT", &aot_path_storage))
+        if (const char* aot_path = read_host_environment("PS2_IOP_AOT", &aot_path_storage))
         {
-            // SDBZ_IOP_AOT is a directory of per-module libraries
+            // PS2_IOP_AOT is a directory of per-module libraries
             // (tools/build_iop_aot.py OUT/modules) or one library.
             iop_aot = std::make_unique<iop::c_iop_aot>();
             std::string aot_error;
@@ -3017,7 +3017,7 @@ int main(int argc, char** argv)
         {
             std::string capture_storage;
             const bool capture_enabled = read_host_environment(
-                "SDBZ_IOP_AOT_CAPTURE", &capture_storage) != nullptr;
+                "PS2_IOP_AOT_CAPTURE", &capture_storage) != nullptr;
             iop::c_kernel* kernel_for_aot = iop_kernel.get();
             iop::c_iop_aot* aot_for_kernel = iop_aot.get();
             iop_kernel->set_module_loaded_callback(
@@ -3435,12 +3435,12 @@ int main(int argc, char** argv)
 
     std::string audio_profile_environment;
     const char* audio_profile_value = read_host_environment(
-        "SDBZ_AUDIO_PROFILE", &audio_profile_environment);
+        "PS2_AUDIO_PROFILE", &audio_profile_environment);
     const bool audio_profile_enabled = audio_profile_value != nullptr &&
         std::strcmp(audio_profile_value, "1") == 0;
     std::string effect_fast_path_environment;
     const char* effect_fast_path_value = read_host_environment(
-        "SDBZ_SPU2_EFFECT_FAST_PATH", &effect_fast_path_environment);
+        "PS2_SPU2_EFFECT_FAST_PATH", &effect_fast_path_environment);
     const bool effect_fast_path_enabled = effect_fast_path_value == nullptr ||
         std::strcmp(effect_fast_path_value, "0") != 0;
     if (iop_kernel != nullptr)
@@ -3468,9 +3468,9 @@ int main(int argc, char** argv)
     std::vector<ee::s_ee_instruction_trace_entry> instruction_trace;
     if (instruction_trace_path != nullptr)
     {
-        // SDBZ_TRACE_LIMIT=N raises the bounded entry count (diagnostic).
+        // PS2_TRACE_LIMIT=N raises the bounded entry count (diagnostic).
         std::string limit_storage;
-        const char* limit_text = read_host_environment("SDBZ_TRACE_LIMIT", &limit_storage);
+        const char* limit_text = read_host_environment("PS2_TRACE_LIMIT", &limit_storage);
         const unsigned long long limit = limit_text != nullptr
             ? std::strtoull(limit_text, nullptr, 0) : 0ull;
         instruction_trace.resize(limit != 0ull && limit <= 0x10000000ull
@@ -3514,22 +3514,22 @@ int main(int argc, char** argv)
     runtime.m_user = memory.get();
     std::string fastmem_word_environment;
     const char* fastmem_word_setting = read_host_environment(
-        "SDBZ_EE_FASTMEM_WORD", &fastmem_word_environment);
+        "PS2_EE_FASTMEM_WORD", &fastmem_word_environment);
     if (fastmem_word_setting != nullptr && *fastmem_word_setting != '\0' &&
         std::strcmp(fastmem_word_setting, "0") != 0 &&
         std::strcmp(fastmem_word_setting, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_EE_FASTMEM_WORD (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_EE_FASTMEM_WORD (expected 0 or 1)\n");
         return 2;
     }
     std::string fastmem_scalar_environment;
     const char* fastmem_scalar_setting = read_host_environment(
-        "SDBZ_EE_FASTMEM_SCALAR", &fastmem_scalar_environment);
+        "PS2_EE_FASTMEM_SCALAR", &fastmem_scalar_environment);
     if (fastmem_scalar_setting != nullptr && *fastmem_scalar_setting != '\0' &&
         std::strcmp(fastmem_scalar_setting, "0") != 0 &&
         std::strcmp(fastmem_scalar_setting, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_EE_FASTMEM_SCALAR (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_EE_FASTMEM_SCALAR (expected 0 or 1)\n");
         return 2;
     }
     const bool fastmem_word = fastmem_word_setting != nullptr &&
@@ -3538,12 +3538,12 @@ int main(int argc, char** argv)
         std::strcmp(fastmem_scalar_setting, "1") == 0;
     std::string fastmem_quad_environment;
     const char* fastmem_quad_setting = read_host_environment(
-        "SDBZ_EE_FASTMEM_QUAD", &fastmem_quad_environment);
+        "PS2_EE_FASTMEM_QUAD", &fastmem_quad_environment);
     if (fastmem_quad_setting != nullptr && *fastmem_quad_setting != '\0' &&
         std::strcmp(fastmem_quad_setting, "0") != 0 &&
         std::strcmp(fastmem_quad_setting, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_EE_FASTMEM_QUAD (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_EE_FASTMEM_QUAD (expected 0 or 1)\n");
         return 2;
     }
     const bool fastmem_quad = fastmem_quad_setting != nullptr &&
@@ -3976,24 +3976,24 @@ int main(int argc, char** argv)
     ee::c_iop_service_attribution iop_attribution;
     std::string iop_attribution_environment;
     const char* iop_attribution_value = read_host_environment(
-        "SDBZ_PROFILE_IOP_SERVICE", &iop_attribution_environment);
+        "PS2_PROFILE_IOP_SERVICE", &iop_attribution_environment);
     // Opt-in: coalesce only provably idle IOP turns within the existing
     // EE checkpoint. Do not defer IOP time across native EE execution.
     std::string iop_coalesce_environment;
     const char* iop_coalesce_value = read_host_environment(
-        "SDBZ_IOP_COALESCE_IDLE_TURNS", &iop_coalesce_environment);
+        "PS2_IOP_COALESCE_IDLE_TURNS", &iop_coalesce_environment);
     const bool iop_coalesce = iop_coalesce_value != nullptr &&
         std::strcmp(iop_coalesce_value, "1") == 0;
     std::string iop_fast_quiet_environment;
     const char* iop_fast_quiet_value = read_host_environment(
-        "SDBZ_IOP_FAST_QUIET_TURNS", &iop_fast_quiet_environment);
+        "PS2_IOP_FAST_QUIET_TURNS", &iop_fast_quiet_environment);
     const bool iop_fast_quiet = iop_fast_quiet_value != nullptr &&
         std::strcmp(iop_fast_quiet_value, "1") == 0;
     // Exact checkpoint trace for bounded differential fixtures, not a
     // performance profile. Disabled by default; no host time is sampled.
     std::string iop_checkpoint_environment;
     const char* iop_checkpoint_value = read_host_environment(
-        "SDBZ_IOP_CHECKPOINT_TRACE", &iop_checkpoint_environment);
+        "PS2_IOP_CHECKPOINT_TRACE", &iop_checkpoint_environment);
     const bool iop_checkpoint_trace = iop_checkpoint_value != nullptr &&
         std::strcmp(iop_checkpoint_value, "1") == 0;
     uint64_t iop_checkpoint_executed = 0u;
@@ -4006,7 +4006,7 @@ int main(int argc, char** argv)
     uint64_t next_iop_guest_rpc_snapshot = 50000u;
     std::string hotspots_environment;
     const char* hotspots_value = read_host_environment(
-        "SDBZ_REPORT_HOTSPOTS", &hotspots_environment);
+        "PS2_REPORT_HOTSPOTS", &hotspots_environment);
     const bool report_hotspots = hotspots_value == nullptr ||
         std::strcmp(hotspots_value, "0") != 0;
     ee::c_ee_dispatch_hotspots hotspots(
@@ -4014,7 +4014,7 @@ int main(int argc, char** argv)
         ee::c_ee_dispatch_hotspots::k_edge_capacity, report_hotspots);
     std::string boundary_timing_environment;
     const char* boundary_timing_value = read_host_environment(
-        "SDBZ_REPORT_BOUNDARY_TIMING", &boundary_timing_environment);
+        "PS2_REPORT_BOUNDARY_TIMING", &boundary_timing_environment);
     const bool report_boundary_timing = boundary_timing_value == nullptr ||
         std::strcmp(boundary_timing_value, "0") != 0;
     if (report_path != nullptr)
@@ -4040,7 +4040,7 @@ int main(int argc, char** argv)
     uint32_t report_snapshot_milliseconds = 0u;
     std::string snapshot_environment;
     const char* snapshot_interval = read_host_environment(
-        "SDBZ_REPORT_SNAPSHOT_MS", &snapshot_environment);
+        "PS2_REPORT_SNAPSHOT_MS", &snapshot_environment);
     if (snapshot_interval != nullptr && *snapshot_interval != '\0')
     {
         char* end = nullptr;
@@ -4050,7 +4050,7 @@ int main(int argc, char** argv)
             parsed > 60000ul)
         {
             std::fprintf(stderr,
-                         "invalid SDBZ_REPORT_SNAPSHOT_MS (expected 0..60000): %s\n",
+                         "invalid PS2_REPORT_SNAPSHOT_MS (expected 0..60000): %s\n",
                          snapshot_interval);
             return 1;
         }
@@ -4066,7 +4066,7 @@ int main(int argc, char** argv)
     const auto wall_start = std::chrono::steady_clock::now();
     std::string runtime_profile_environment;
     const char* runtime_profile_value = read_host_environment(
-        "SDBZ_RUNTIME_PROFILE", &runtime_profile_environment);
+        "PS2_RUNTIME_PROFILE", &runtime_profile_environment);
     ee::runtime_profile_begin(runtime_profile_value != nullptr &&
         std::strcmp(runtime_profile_value, "1") == 0);
     const bool attribute_iop = ee::g_runtime_profile.m_enabled &&
@@ -4074,7 +4074,7 @@ int main(int argc, char** argv)
         std::strcmp(iop_attribution_value, "1") == 0;
     std::string iop_kernel_profile_environment;
     const char* iop_kernel_profile_value = read_host_environment(
-        "SDBZ_PROFILE_IOP_KERNEL", &iop_kernel_profile_environment);
+        "PS2_PROFILE_IOP_KERNEL", &iop_kernel_profile_environment);
     const bool attribute_iop_kernel = attribute_iop &&
         iop_kernel_profile_value != nullptr &&
         std::strcmp(iop_kernel_profile_value, "1") == 0;
@@ -4094,12 +4094,12 @@ int main(int argc, char** argv)
 
     std::string gs_async_environment;
     const char* gs_async_setting = read_host_environment(
-        "SDBZ_GS_ASYNC", &gs_async_environment);
+        "PS2_GS_ASYNC", &gs_async_environment);
     if (gs_async_setting != nullptr && *gs_async_setting != '\0' &&
         std::strcmp(gs_async_setting, "0") != 0 &&
         std::strcmp(gs_async_setting, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_GS_ASYNC (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_GS_ASYNC (expected 0 or 1)\n");
         return 2;
     }
     const bool async_gs = gs_async_setting != nullptr &&
@@ -4123,7 +4123,7 @@ int main(int argc, char** argv)
     std::string vu1_capture_environment;
     std::string vu1_capture_misses_environment;
     const char* vu1_path = read_host_environment(
-        "SDBZ_VU1_AOT", &vu1_aot_environment);
+        "PS2_VU1_AOT", &vu1_aot_environment);
 #if defined(EE_VU1_AOT_STATIC)
     if (vu1_path == nullptr || *vu1_path == '\0')
     {
@@ -4131,9 +4131,9 @@ int main(int argc, char** argv)
     }
 #endif
     const char* vu1_capture = read_host_environment(
-        "SDBZ_VU1_AOT_CAPTURE", &vu1_capture_environment);
+        "PS2_VU1_AOT_CAPTURE", &vu1_capture_environment);
     const char* vu1_capture_misses = read_host_environment(
-        "SDBZ_VU1_AOT_CAPTURE_MISSES", &vu1_capture_misses_environment);
+        "PS2_VU1_AOT_CAPTURE_MISSES", &vu1_capture_misses_environment);
     const bool misses_only = (vu1_capture == nullptr || *vu1_capture == '\0') &&
         vu1_capture_misses != nullptr && *vu1_capture_misses != '\0';
     if (misses_only)
@@ -4182,24 +4182,24 @@ int main(int argc, char** argv)
     }
     std::string vu1_async_environment;
     const char* vu1_async_value = read_host_environment(
-        "SDBZ_VU1_ASYNC", &vu1_async_environment);
+        "PS2_VU1_ASYNC", &vu1_async_environment);
     if (vu1_async_value != nullptr && *vu1_async_value != '\0' &&
         std::strcmp(vu1_async_value, "0") != 0 &&
         std::strcmp(vu1_async_value, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_VU1_ASYNC (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_VU1_ASYNC (expected 0 or 1)\n");
         return 2;
     }
     const bool async_vu1 = vu1_async_value != nullptr &&
         std::strcmp(vu1_async_value, "1") == 0;
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
-        "SDBZ_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
+        "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
     if (vu1_overlap_value != nullptr && *vu1_overlap_value != '\0' &&
         std::strcmp(vu1_overlap_value, "0") != 0 &&
         std::strcmp(vu1_overlap_value, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_VU1_NATIVE_OVERLAP_PROFILE (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_VU1_NATIVE_OVERLAP_PROFILE (expected 0 or 1)\n");
         return 2;
     }
     const bool vu1_native_overlap_profile = vu1_overlap_value == nullptr ||
@@ -4208,12 +4208,12 @@ int main(int argc, char** argv)
     // profiler. Preserve the historical default when no override is set.
     std::string vu1_worker_profile_environment;
     const char* vu1_worker_profile_value = read_host_environment(
-        "SDBZ_VU1_WORKER_PROFILE", &vu1_worker_profile_environment);
+        "PS2_VU1_WORKER_PROFILE", &vu1_worker_profile_environment);
     if (vu1_worker_profile_value != nullptr && *vu1_worker_profile_value != '\0' &&
         std::strcmp(vu1_worker_profile_value, "0") != 0 &&
         std::strcmp(vu1_worker_profile_value, "1") != 0)
     {
-        std::fprintf(stderr, "invalid SDBZ_VU1_WORKER_PROFILE (expected 0 or 1)\n");
+        std::fprintf(stderr, "invalid PS2_VU1_WORKER_PROFILE (expected 0 or 1)\n");
         return 2;
     }
     const bool vu1_worker_profile = vu1_worker_profile_value == nullptr ||
@@ -4221,7 +4221,7 @@ int main(int argc, char** argv)
         std::strcmp(vu1_worker_profile_value, "1") == 0;
     std::string vu1_profile_window_environment;
     const char* vu1_profile_window = read_host_environment(
-        "SDBZ_VU1_WORKER_PROFILE_WINDOW", &vu1_profile_window_environment);
+        "PS2_VU1_WORKER_PROFILE_WINDOW", &vu1_profile_window_environment);
     unsigned long long vu1_profile_begin = 0u, vu1_profile_end = 0u;
     unsigned vu1_profile_snapshots = 0u;
     if (vu1_profile_window != nullptr && *vu1_profile_window != '\0')
@@ -4233,7 +4233,7 @@ int main(int argc, char** argv)
             vu1_profile_begin == 0u || vu1_profile_end <= vu1_profile_begin ||
             vu1_profile_end > 0xffffffffull)
         {
-            std::fprintf(stderr, "invalid SDBZ_VU1_WORKER_PROFILE_WINDOW (requires async VU1, profiling, and begin,end dispatches)\n");
+            std::fprintf(stderr, "invalid PS2_VU1_WORKER_PROFILE_WINDOW (requires async VU1, profiling, and begin,end dispatches)\n");
             return 2;
         }
     }
@@ -4256,12 +4256,12 @@ int main(int argc, char** argv)
     // and time paused waiting for live cache-miss compilation.
     uint64_t iop_time_ns = 0u;
     double compile_wait_ms = 0.0;
-    // SDBZ_PROFILE_PCS=1: reuse the native-boundary clock; rank by
+    // PS2_PROFILE_PCS=1: reuse the native-boundary clock; rank by
     // inclusive native time, excluding live compilation and outer-loop work.
     // Accounted guest attempts include charged idle-loop instructions.
     std::string profile_pcs_environment;
     const char* profile_pcs_value = read_host_environment(
-        "SDBZ_PROFILE_PCS", &profile_pcs_environment);
+        "PS2_PROFILE_PCS", &profile_pcs_environment);
     bool profile_pcs = profile_pcs_value != nullptr &&
         std::strcmp(profile_pcs_value, "0") != 0;
     uint64_t profile_pcs_first = 1u;
@@ -4290,8 +4290,8 @@ int main(int argc, char** argv)
         bound = parsed;
         return true;
     };
-    if (!read_profile_bound("SDBZ_PROFILE_PCS_FIRST", profile_pcs_first) ||
-        !read_profile_bound("SDBZ_PROFILE_PCS_LAST", profile_pcs_last) ||
+    if (!read_profile_bound("PS2_PROFILE_PCS_FIRST", profile_pcs_first) ||
+        !read_profile_bound("PS2_PROFILE_PCS_LAST", profile_pcs_last) ||
         profile_pcs_first > profile_pcs_last)
     {
         std::fprintf(stderr, "invalid PC profile dispatch window (expected 1..UINT32_MAX)\n");
@@ -4307,7 +4307,7 @@ int main(int argc, char** argv)
     // Observe the existing schedule without changing guest execution.
     std::string horizon_environment;
     const char* horizon_value = read_host_environment(
-        "SDBZ_PROFILE_HORIZON", &horizon_environment);
+        "PS2_PROFILE_HORIZON", &horizon_environment);
     const bool profile_horizon = horizon_value != nullptr &&
         std::strcmp(horizon_value, "1") == 0;
     ee::c_native_alu_identity_cache alu_identities(profile_horizon && direct_dispatch);
@@ -4370,19 +4370,19 @@ int main(int argc, char** argv)
     uint64_t horizon_cop0_changed_boundaries = 0u;
     uint64_t horizon_mmio_free_direct_touched = 0u;
     uint64_t horizon_mmio_free_direct_quiet = 0u;
-    // SDBZ_IDLE_SKIP=1: exact host-side acceleration of translated guest
+    // PS2_IDLE_SKIP=1: exact host-side acceleration of translated guest
     // poll loops at host or scheduler yield boundaries (see
     // ee_idle_loop_skip.h).
     std::string idle_skip_environment;
     const char* idle_skip_value = read_host_environment(
-        "SDBZ_IDLE_SKIP", &idle_skip_environment);
+        "PS2_IDLE_SKIP", &idle_skip_environment);
     const bool idle_skip = idle_skip_value != nullptr &&
         std::strcmp(idle_skip_value, "0") != 0;
     // Experimental forward CFG support is independent of the validated
     // straight-line poll-loop skip path.
     std::string idle_forward_environment;
     const char* idle_forward_value = read_host_environment(
-        "SDBZ_IDLE_SKIP_FORWARD_BRANCHES", &idle_forward_environment);
+        "PS2_IDLE_SKIP_FORWARD_BRANCHES", &idle_forward_environment);
     const bool idle_forward_branches = idle_forward_value != nullptr &&
         std::strcmp(idle_forward_value, "1") == 0;
     std::unordered_map<uint32_t, ee::s_idle_loop_shape> idle_loop_shapes;
@@ -4431,12 +4431,12 @@ int main(int argc, char** argv)
     uint32_t window_pump_stride = 1u;
     std::string window_pump_environment;
     const char* window_pump_value = read_host_environment(
-        "SDBZ_WINDOW_PUMP_STRIDE", &window_pump_environment);
+        "PS2_WINDOW_PUMP_STRIDE", &window_pump_environment);
     if (window_pump_value != nullptr &&
         (!parse_u32(window_pump_value, &window_pump_stride) ||
          window_pump_stride == 0u || window_pump_stride > 64u))
     {
-        std::fprintf(stderr, "invalid SDBZ_WINDOW_PUMP_STRIDE (expected 1..64)\n");
+        std::fprintf(stderr, "invalid PS2_WINDOW_PUMP_STRIDE (expected 1..64)\n");
         return 2;
     }
     ee::c_ee_window_pump_gate window_pump_gate(window_pump_stride);
@@ -4457,7 +4457,7 @@ int main(int argc, char** argv)
     const std::pair<std::string, uint64_t> s_frame_dump = []
     {
         std::string storage;
-        const char* text = read_host_environment("SDBZ_FRAME_DUMP", &storage);
+        const char* text = read_host_environment("PS2_FRAME_DUMP", &storage);
         if (text == nullptr)
         {
             return std::pair<std::string, uint64_t>{};
@@ -4564,7 +4564,7 @@ int main(int argc, char** argv)
                 iop_hle->signal_vblank_edge(start_edge != 0u);
             }
         }
-        // SDBZ_FRAME_DUMP=DIR:EVERY_FIELDS writes a read-only GS display
+        // PS2_FRAME_DUMP=DIR:EVERY_FIELDS writes a read-only GS display
         // capture every EVERY_FIELDS guest scanout fields. Prefer the
         // WebGPU raster when available; headless builds use CPU GS VRAM.
         {
@@ -10027,7 +10027,7 @@ int main(int argc, char** argv)
         );
     }
     std::string trace_iop_storage;
-    if (read_host_environment("SDBZ_TRACE_IOP_THREADS", &trace_iop_storage) != nullptr && iop_kernel != nullptr)
+    if (read_host_environment("PS2_TRACE_IOP_THREADS", &trace_iop_storage) != nullptr && iop_kernel != nullptr)
     {
         for (const auto& item : iop_kernel->threads())
         {
@@ -10046,7 +10046,7 @@ int main(int argc, char** argv)
         }
     }
     std::string trace_ipu_storage;
-    if (read_host_environment("SDBZ_TRACE_IPU", &trace_ipu_storage) != nullptr)
+    if (read_host_environment("PS2_TRACE_IPU", &trace_ipu_storage) != nullptr)
     {
         const auto& observed = hardware.ipu_observation();
         std::fprintf(stderr, "EE IPU MMIO: reads=%llu writes=%llu\n",
@@ -10070,9 +10070,9 @@ int main(int argc, char** argv)
             static_cast<unsigned long long>(iop_aot->instructions()),
             iop_aot->milliseconds(), iop_aot->refresh_milliseconds());
     }
-    // SDBZ_DUMP_RAM=FILE writes the 32 MiB EE RAM image at exit (diagnostic).
+    // PS2_DUMP_RAM=FILE writes the 32 MiB EE RAM image at exit (diagnostic).
     std::string dump_path_storage;
-    if (const char* dump_path = read_host_environment("SDBZ_DUMP_RAM", &dump_path_storage))
+    if (const char* dump_path = read_host_environment("PS2_DUMP_RAM", &dump_path_storage))
     {
         if (FILE* dump = open_host_file(dump_path, "wb"))
         {

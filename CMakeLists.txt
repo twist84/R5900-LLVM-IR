@@ -370,7 +370,7 @@ target_include_directories(ee_idle_loop_skip_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_idle_loop_skip COMMAND ee_idle_loop_skip_test)
 
-# SDBZ_PAD0_SCRIPT controller-input script parsing (host only).
+# PS2_PAD0_SCRIPT controller-input script parsing (host only).
 add_executable(ee_pad_script_test ${R5900_TESTS_DIR}/smoke/ee_pad_script_test.cpp)
 target_include_directories(ee_pad_script_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_pad_script COMMAND ee_pad_script_test)
