@@ -155,8 +155,8 @@ void idct(const int* in, int16_t* out)
 c_ee_ipu::c_ee_ipu()
 {
     reset();
-    // SDBZ_TRACE_IPU=N logs the first N commands and DMA starts.
-    if (const char* trace_env = std::getenv("SDBZ_TRACE_IPU"))
+    // PS2_TRACE_IPU=N logs the first N commands and DMA starts.
+    if (const char* trace_env = std::getenv("PS2_TRACE_IPU"))
     {
         m_trace_limit = std::strtoull(trace_env, nullptr, 10);
     }
