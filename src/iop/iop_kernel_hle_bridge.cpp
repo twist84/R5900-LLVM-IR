@@ -1987,7 +1987,11 @@ bool c_kernel_hle_bridge::handle_thsemap(uint32_t ordinal)
         }
         else
         {
-            return false;
+            // SignalSema/iSignalSema on a full semaphore is a valid
+            // guest call that returns KE_SEMA_OVF. It must not fault the
+            // calling thread as though the syscall itself were unknown.
+            cpu.m_gpr[2] = static_cast<uint32_t>(-420);
+            return true;
         }
         break;
     case 8u:
