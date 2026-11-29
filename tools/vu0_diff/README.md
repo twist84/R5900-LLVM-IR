@@ -59,8 +59,8 @@ projects, emits both traces, and compares them:
 python3 tools/vu0_diff/run_differential.py --pcsx2-root /path/to/pcsx2-vu0-reference
 ~~~
 
-There is also a manual GitHub Actions workflow named **VU0 PCSX2 differential**.
-Open the repository's Actions tab, select that workflow, and choose **Run
+There is also a manual GitHub Actions workflow named **R5900 — VU0 PCSX2 differential**.
+Open the [parent repository's Actions](https://github.com/twist84/MIPS-To-LLVM-IR-To-C/actions/workflows/vu0-differential_r5900.yml) tab and choose **Run
 workflow**. It checks out the pinned PCSX2 source, builds its dependencies and
 core test, compares the traces, and uploads both JSONL files even on failure.
 
