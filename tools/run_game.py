@@ -11,6 +11,7 @@ Examples:
   python tools/run_game.py SLUS_214.42 --functions=all --work-dir=build/sdbz
 """
 import argparse
+import codecs
 import functools
 import hashlib
 import json
@@ -1474,9 +1475,25 @@ def run_hot_expand(command, directory, timeout_seconds, compile_missing):
                 process.kill()
                 process.wait()
         output.seek(0)
-        captured = output.read().decode("utf-8", errors="replace")
-    if captured:
-        print(captured, end="", flush=True)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        captured_tail = bytearray()
+        captured_tail_limit = 1024 * 1024
+        while True:
+            block = output.read(1024 * 1024)
+            if not block:
+                break
+            captured_tail.extend(block)
+            if len(captured_tail) > captured_tail_limit:
+                del captured_tail[:-captured_tail_limit]
+            decoded = decoder.decode(block)
+            if decoded:
+                sys.stdout.write(decoded)
+                sys.stdout.flush()
+        decoded = decoder.decode(b"", final=True)
+        if decoded:
+            sys.stdout.write(decoded)
+            sys.stdout.flush()
+        captured = bytes(captured_tail).decode("utf-8", errors="replace")
     return subprocess.CompletedProcess(command, 124 if timed_out else process.returncode,
                                        captured, "")
 
