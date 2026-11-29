@@ -2,6 +2,8 @@
 #include "iop_sifcmd_bridge.h"
 #include "iop_sif_rpc_bridge.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -304,6 +306,18 @@ bool c_sif1_bridge::set_dma(
                     !m_sifcmd->prepare_command(
                         transfer.m_words, size, &transfer.m_command_effect))
                 {
+                    if (diagnostic != nullptr)
+                    {
+                        constexpr size_t max_words = 32u;
+                        const size_t word_count =
+                            std::min(transfer.m_words.size(), max_words);
+                        std::fprintf(stderr, "IOP HLE rejected SIFCMD words:");
+                        for (size_t index = 0u; index < word_count; ++index)
+                        {
+                            std::fprintf(stderr, " %08x", transfer.m_words[index]);
+                        }
+                        std::fprintf(stderr, "\n");
+                    }
                     return refuse(e_sif1_dma_failure::unsupported_sifcmd_packet);
                 }
                 if (transfer.m_command_effect.m_request_sreg_reply)
