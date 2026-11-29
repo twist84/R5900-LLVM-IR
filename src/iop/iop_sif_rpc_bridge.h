@@ -77,6 +77,7 @@ public:
         bool m_cdvd_lookup_found = false;
         bool m_guest_rpc = false;
         bool m_deferred_bind = false;
+        uint32_t m_fileio_completion_area = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
         std::vector<uint8_t> m_cdvd_bytes;
@@ -257,6 +258,7 @@ private:
     bool m_cdvd_streaming = false;
     bool m_loadfile_version_known = false;
     uint8_t m_loadfile_version[4]{};
+    uint32_t m_fileio_completion_area = 0u;
     uint32_t m_cdvd_stream_position = 0u;
     std::deque<s_reply> m_replies;
     std::deque<s_deferred_bind> m_deferred_binds;

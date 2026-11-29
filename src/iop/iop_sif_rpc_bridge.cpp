@@ -370,43 +370,68 @@ bool c_sif_rpc_bridge::prepare_command(
              m_sectors != nullptr &&
              !m_sifcmd.has_guest_rpc_server(server_id))
     {
-        // PS2SDK synchronous FILEIO write: fd, pointer, size, mis,
-        // and the inline unaligned prefix. The shorter legacy
-        // three-word form (possibly padded to 16) has no prefix.
-        // Only the existing stdout/stderr descriptors are modeled.
-        if (method != 3u)
+        if (method == 0xffu)
         {
-            return refuse(e_rpc_rejection::unsupported_method);
+            // FILEIO GET_VERSION takes two completion slots and returns
+            // four ASCII version bytes followed by the remainder mode.
+            // The completion protocol uses slot zero (0x440 bytes).
+            if (packet[9] != 8u || packet[11] != 8u ||
+                !m_ee_ram.contains(payload_source, 8u) ||
+                !m_ee_ram.contains(result, 8u))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            const uint32_t slot = m_ee_ram.read32(payload_source);
+            uint32_t completion_area = 0u;
+            if (slot != 0u &&
+                (!normalize_ee_ram(slot, &completion_area) ||
+                 completion_area == 0u || (completion_area & 15u) != 0u ||
+                 !m_ee_ram.contains(completion_area, 0x440u)))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            candidate.m_fileio_completion_area = completion_area;
         }
-        if ((packet[9] != 12u && packet[9] != 16u && packet[9] != 32u) ||
-            packet[11] != 4u ||
-            !m_ee_ram.contains(result, 4u) ||
-            !m_ee_ram.contains(payload_source, packet[9]))
+        else
         {
-            return refuse(e_rpc_rejection::invalid_arguments);
-        }
-        const uint32_t fd = m_ee_ram.read32(payload_source);
-        const uint32_t pointer = m_ee_ram.read32(payload_source + 4u);
-        const uint32_t bytes = m_ee_ram.read32(payload_source + 8u);
-        const uint32_t mis = packet[9] == 32u
-            ? m_ee_ram.read32(payload_source + 12u) : 0u;
-        const uint32_t expected_mis = std::min(bytes, (16u - (pointer & 15u)) & 15u);
-        uint32_t source = 0u;
-        // Bound the host-side diagnostic allocation. Reject malformed
-        // arguments before staging anything or acknowledging SIF1.
-        if ((fd != 1u && fd != 2u) || bytes > 1024u * 1024u ||
-            (packet[9] == 32u && mis != expected_mis) ||
-            (bytes > mis &&
-             (!normalize_ee_ram(pointer, &source) ||
-              !m_ee_ram.contains(source, bytes))))
-        {
-            return refuse(e_rpc_rejection::invalid_arguments);
-        }
-        candidate.m_fileio_console_bytes.reserve(bytes);
-        for (uint32_t index = 0u; index < bytes; ++index)
-        {
-            candidate.m_fileio_console_bytes.push_back(m_ee_ram.read8(
-                index < mis ? payload_source + 16u + index : source + index));
+            // PS2SDK synchronous FILEIO write: fd, pointer, size, mis,
+            // and the inline unaligned prefix. The shorter legacy
+            // three-word form (possibly padded to 16) has no prefix.
+            // Only the existing stdout/stderr descriptors are modeled.
+            if (method != 3u || m_fileio_completion_area != 0u)
+            {
+                return refuse(e_rpc_rejection::unsupported_method);
+            }
+            if ((packet[9] != 12u && packet[9] != 16u && packet[9] != 32u) ||
+                packet[11] != 4u ||
+                !m_ee_ram.contains(result, 4u) ||
+                !m_ee_ram.contains(payload_source, packet[9]))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            const uint32_t fd = m_ee_ram.read32(payload_source);
+            const uint32_t pointer = m_ee_ram.read32(payload_source + 4u);
+            const uint32_t bytes = m_ee_ram.read32(payload_source + 8u);
+            const uint32_t mis = packet[9] == 32u
+                ? m_ee_ram.read32(payload_source + 12u) : 0u;
+            const uint32_t expected_mis = std::min(bytes, (16u - (pointer & 15u)) & 15u);
+            uint32_t source = 0u;
+            // Bound the host-side diagnostic allocation. Reject malformed
+            // arguments before staging anything or acknowledging SIF1.
+            if ((fd != 1u && fd != 2u) || bytes > 1024u * 1024u ||
+                (packet[9] == 32u && mis != expected_mis) ||
+                (bytes > mis &&
+                 (!normalize_ee_ram(pointer, &source) ||
+                  !m_ee_ram.contains(source, bytes))))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            candidate.m_fileio_console_bytes.reserve(bytes);
+            for (uint32_t index = 0u; index < bytes; ++index)
+            {
+                candidate.m_fileio_console_bytes.push_back(m_ee_ram.read8(
+                    index < mis ? payload_source + 16u + index : source + index));
+            }
         }
     }
     else if (server_id == k_cdvd_init_server)
@@ -920,6 +945,22 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
         }
     }
     else if (request.m_words[2] == k_call_cid &&
+             request.m_server_id == k_fileio_server &&
+             request.m_words[8] == 0xffu)
+    {
+        m_fileio_completion_area = request.m_fileio_completion_area;
+        // OpenPS2BIOS FILEIO uses the IOPRP version when available and
+        // ASCII "3100" for its initial service before an IOP reboot.
+        constexpr uint8_t default_version[4] = {'3', '1', '0', '0'};
+        const auto& version = m_loadfile_version_known
+            ? m_loadfile_version : default_version;
+        for (uint32_t index = 0u; index < 4u; ++index)
+        {
+            m_ee_ram.write8(request.m_result_destination + index, version[index]);
+        }
+        m_ee_ram.write32(request.m_result_destination + 4u, 2u);
+    }
+    else if (request.m_words[2] == k_call_cid &&
              request.m_server_id == k_fileio_server)
     {
         // A committed write, not an inferred test transcript. Encode
@@ -1364,6 +1405,7 @@ bool c_sif_rpc_bridge::finish_guest_rpc(
 
 void c_sif_rpc_bridge::reset_for_reboot()
 {
+    m_fileio_completion_area = 0u;
     m_loadfile_version_known = false;
     std::fill(std::begin(m_loadfile_version),
               std::end(m_loadfile_version), uint8_t{0});
