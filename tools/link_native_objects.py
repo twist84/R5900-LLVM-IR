@@ -889,7 +889,7 @@ def main():
 
         dispatch_seconds = time.monotonic() - dispatch_started
         certificate_count = None
-        if os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             from native_alu_certificate import verified_bounds, build_certificate_source
             bounds = verified_bounds(args.functions_json.resolve(), functions, object_manifest)
             certificate_count = len(bounds)

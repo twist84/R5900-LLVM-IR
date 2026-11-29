@@ -319,15 +319,15 @@ def main():
         reference = read_json(args.reference / "report.json")
         polls = record_count(args.recording)
         env = replay_environment(Path(__file__).resolve().parents[1])
-        env.update(SDBZ_VU1_ASYNC="0", SDBZ_GS_ASYNC="0",
-                   SDBZ_PAD0_REPLAY=str(args.recording), SDBZ_VU1_AOT=str(args.vu1),
-                   SDBZ_PROFILE_PCS="0", SDBZ_REPORT_BOUNDARY_TIMING="0",
-                   SDBZ_REPORT_HOTSPOTS="0")
-        env.pop("SDBZ_IOP_AOT_EXIT_PROFILE", None)
-        env.pop("SDBZ_IOP_AOT_CHAIN", None)
+        env.update(PS2_VU1_ASYNC="0", PS2_GS_ASYNC="0",
+                   PS2_PAD0_REPLAY=str(args.recording), PS2_VU1_AOT=str(args.vu1),
+                   PS2_PROFILE_PCS="0", PS2_REPORT_BOUNDARY_TIMING="0",
+                   PS2_REPORT_HOTSPOTS="0")
+        env.pop("PS2_IOP_AOT_EXIT_PROFILE", None)
+        env.pop("PS2_IOP_AOT_CHAIN", None)
         if args.capture_iop or iop_inventory is not None:
-            for key in ("SDBZ_IOP_AOT", "SDBZ_IOP_AOT_VERIFY", "SDBZ_IOP_AOT_CAPTURE",
-                        "SDBZ_IOP_AOT_BUILD_OUT"):
+            for key in ("PS2_IOP_AOT", "PS2_IOP_AOT_VERIFY", "PS2_IOP_AOT_CAPTURE",
+                        "PS2_IOP_AOT_BUILD_OUT"):
                 env.pop(key, None)
         paths = {"runner": args.runner, "elf": args.elf, "library": library,
                  "original_library": original, "source_receipt": args.source_receipt,
@@ -339,8 +339,8 @@ def main():
             paths["candidate_source_receipt"] = args.candidate_source_receipt
         if args.candidate_runner is not None:
             paths["candidate_runner"] = args.candidate_runner
-        if env.get("SDBZ_MEMCARD"):
-            paths["memcard"] = Path(env["SDBZ_MEMCARD"])
+        if env.get("PS2_MEMCARD"):
+            paths["memcard"] = Path(env["PS2_MEMCARD"])
         hashes = {key: sha(path) for key, path in paths.items()}
         receipt = {"schema": "ee-graphics-profile-receipt-v1",
                    "inputs": hashes, "vu1_inventory": inventory,
@@ -390,16 +390,16 @@ def main():
                     arm_args = argparse.Namespace(**vars(args))
                     if name == "candidate" and args.candidate_runner:
                         arm_args.runner = args.candidate_runner
-                    arm_env = dict(env, SDBZ_RUNTIME_PROFILE="1" if enabled else "0",
-                                   SDBZ_VU1_AOT=str(aot))
+                    arm_env = dict(env, PS2_RUNTIME_PROFILE="1" if enabled else "0",
+                                   PS2_VU1_AOT=str(aot))
                     if args.capture_iop:
-                        arm_env["SDBZ_IOP_AOT_CAPTURE"] = str(args.capture_iop)
+                        arm_env["PS2_IOP_AOT_CAPTURE"] = str(args.capture_iop)
                     if iop_inventory is not None and (name == "candidate" or args.compare_iop_chain):
-                        arm_env["SDBZ_IOP_AOT"] = str(args.candidate_iop_aot)
+                        arm_env["PS2_IOP_AOT"] = str(args.candidate_iop_aot)
                         if args.profile_iop_exits:
-                            arm_env["SDBZ_IOP_AOT_EXIT_PROFILE"] = "1"
+                            arm_env["PS2_IOP_AOT_EXIT_PROFILE"] = "1"
                         if args.compare_iop_chain and name == "candidate":
-                            arm_env["SDBZ_IOP_AOT_CHAIN"] = "1"
+                            arm_env["PS2_IOP_AOT_CHAIN"] = "1"
                     run = run_one(arm_args, image, directory, arm_env)
                     receipt["runs"][name].append(run)
                     run["directory"] = directory.name

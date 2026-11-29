@@ -51,24 +51,24 @@ def read_report(path):
 # Only capture settings needed for reproducible retail comparisons.
 # Never dump the process environment, credentials, or local file paths.
 PROVENANCE_ENV = (
-    "SDBZ_EE_OPT", "SDBZ_SPEED_PERCENT", "SDBZ_RUNTIME_PROFILE",
-    "SDBZ_PROFILE_HORIZON", "SDBZ_PROFILE_PCS",
-    "SDBZ_PROFILE_PCS_FIRST", "SDBZ_PROFILE_PCS_LAST", "SDBZ_NATIVE_ALU_CERTIFICATES",
-    "SDBZ_IOP_COALESCE_IDLE_TURNS", "SDBZ_IOP_FAST_QUIET_TURNS",
-    "SDBZ_IOP_CHECKPOINT_TRACE", "SDBZ_IDLE_SKIP", "SDBZ_IDLE_SKIP_FORWARD_BRANCHES",
-    "SDBZ_VU1_NATIVE_OVERLAP_PROFILE", "SDBZ_VU1_WORKER_PROFILE",
-    "SDBZ_VU1_WORKER_PROFILE_WINDOW", "SDBZ_VU1_ASYNC", "SDBZ_GS_ASYNC",
-    "SDBZ_EE_DIRECT_DISPATCH", "SDBZ_GS_GPU_VRAM", "SDBZ_GIF_IMAGE_DIGEST",
-    "SDBZ_EE_FASTMEM_WORD", "SDBZ_EE_FASTMEM_SCALAR", "SDBZ_EE_FASTMEM_QUAD", "PS2_SCALE", "PS2_RASTER_WORKGROUP", "PS2_RASTER_TILE", "PS2_RASTER_LAZY_SETUP", "PS2_RASTER_EARLY_DEPTH", "PS2_RASTER_BILINEAR_COORDS", "PS2_RASTER_PLOT_ADDRESS_CACHE", "PS2_GPU_REGULAR_TIMESTAMPS", "PS2_RASTER_DENSE_WORKGROUP", "PS2_GS_PACKED_DIRECT",
-    "SDBZ_HOST_AUDIO", "SDBZ_PAD0_CROSS_FIRST_POLL", "SDBZ_PAD0_CROSS_POLL_COUNT",
-    "SDBZ_PAD0_SCRIPT", "SDBZ_PAD0_RECORD", "SDBZ_TRACE_BUFFERED", "SDBZ_DISPATCH_TRACE_EVERY",
-    "SDBZ_REPORT_PROGRESS_EVERY", "SDBZ_REPORT_SNAPSHOT_MS",
-    "SDBZ_STATE_TRACE_FIRST", "SDBZ_STATE_TRACE_LAST",
-    "SDBZ_STATE_TRACE_EVERY",
-    "SDBZ_STATE_TRACE_DETAIL",
-    "SDBZ_RTC_FIXED_UTC",
-    "SDBZ_REPORT_HOTSPOTS", "SDBZ_REPORT_BOUNDARY_TIMING",
-    "SDBZ_WINDOW_PUMP_STRIDE", "EE_WEBGPU_WINDOW", "EE_WEBGPU_SNAPSHOT",
+    "PS2_EE_OPT", "PS2_SPEED_PERCENT", "PS2_DIAGNOSTIC_PROFILE", "PS2_RUNTIME_PROFILE",
+    "PS2_PROFILE_HORIZON", "PS2_PROFILE_PCS",
+    "PS2_PROFILE_PCS_FIRST", "PS2_PROFILE_PCS_LAST", "PS2_NATIVE_ALU_CERTIFICATES",
+    "PS2_IOP_COALESCE_IDLE_TURNS", "PS2_IOP_FAST_QUIET_TURNS",
+    "PS2_IOP_CHECKPOINT_TRACE", "PS2_IDLE_SKIP", "PS2_IDLE_SKIP_FORWARD_BRANCHES",
+    "PS2_VU1_NATIVE_OVERLAP_PROFILE", "PS2_VU1_WORKER_PROFILE",
+    "PS2_VU1_WORKER_PROFILE_WINDOW", "PS2_VU1_ASYNC", "PS2_GS_ASYNC",
+    "PS2_EE_DIRECT_DISPATCH", "PS2_GS_GPU_VRAM", "PS2_GIF_IMAGE_DIGEST",
+    "PS2_EE_FASTMEM_WORD", "PS2_EE_FASTMEM_SCALAR", "PS2_EE_FASTMEM_QUAD", "PS2_SCALE", "PS2_RASTER_WORKGROUP", "PS2_RASTER_TILE", "PS2_RASTER_LAZY_SETUP", "PS2_RASTER_EARLY_DEPTH", "PS2_RASTER_BILINEAR_COORDS", "PS2_RASTER_PLOT_ADDRESS_CACHE", "PS2_GPU_REGULAR_TIMESTAMPS", "PS2_RASTER_DENSE_WORKGROUP", "PS2_GS_PACKED_DIRECT",
+    "PS2_HOST_AUDIO", "PS2_PAD0_CROSS_FIRST_POLL", "PS2_PAD0_CROSS_POLL_COUNT",
+    "PS2_PAD0_SCRIPT", "PS2_PAD0_RECORD", "PS2_TRACE_BUFFERED", "PS2_DISPATCH_TRACE_EVERY",
+    "PS2_REPORT_PROGRESS_EVERY", "PS2_REPORT_SNAPSHOT_MS",
+    "PS2_STATE_TRACE_FIRST", "PS2_STATE_TRACE_LAST",
+    "PS2_STATE_TRACE_EVERY",
+    "PS2_STATE_TRACE_DETAIL",
+    "PS2_RTC_FIXED_UTC",
+    "PS2_REPORT_HOTSPOTS", "PS2_REPORT_BOUNDARY_TIMING",
+    "PS2_WINDOW_PUMP_STRIDE", "EE_WEBGPU_WINDOW", "EE_WEBGPU_SNAPSHOT",
 )
 
 
@@ -115,7 +115,7 @@ def capture_replay_provenance(repo, env, expansion_limit, replay_limit):
 
     head = git("rev-parse", "HEAD")
     dirty = git("status", "--porcelain", "--untracked-files=no")
-    replay_input = env.get("SDBZ_PAD0_REPLAY")
+    replay_input = env.get("PS2_PAD0_REPLAY")
     replay_sha256 = None
     if replay_input:
         try:
@@ -130,7 +130,7 @@ def capture_replay_provenance(repo, env, expansion_limit, replay_limit):
         "schema": "ee-retail-replay-provenance-v1",
         "pad0_replay_configured": bool(replay_input),
         "pad0_replay_source_sha256": replay_sha256,
-        "vu1_aot_inventory": fingerprint_vu1_inventory(repo, env.get("SDBZ_VU1_AOT")),
+        "vu1_aot_inventory": fingerprint_vu1_inventory(repo, env.get("PS2_VU1_AOT")),
         "git_head": head,
         "tracked_tree_dirty": None if dirty is None else bool(dirty),
         "max_expansion_dispatches": expansion_limit,
@@ -464,7 +464,7 @@ def main(argv=None):
             flush=True,
         )
 
-    gui_progress = os.environ.get("SDBZ_LAUNCHER_LIVE_PROGRESS") == "1"
+    gui_progress = os.environ.get("PS2_LAUNCHER_LIVE_PROGRESS") == "1"
     progress = c_ll_file_progress(work, gui=gui_progress) if args.ll_progress or gui_progress else None
     # Keep legacy run_session calls unchanged unless the console progress
     # feature was explicitly requested. Diagnostic tools and tests use the

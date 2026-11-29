@@ -354,11 +354,11 @@ def replay_pair(elf, disc, build, config, work, output,
         if report.exists() or trace.exists():
             raise ValueError(f"existing replay evidence would be overwritten: {profile}")
         env = os.environ.copy()
-        env.pop("SDBZ_PAD0_CROSS_FIRST_POLL", None)
-        env.pop("SDBZ_PAD0_CROSS_POLL_COUNT", None)
+        env.pop("PS2_PAD0_CROSS_FIRST_POLL", None)
+        env.pop("PS2_PAD0_CROSS_POLL_COUNT", None)
         if profile == "cross":
-            env["SDBZ_PAD0_CROSS_FIRST_POLL"] = "200"
-            env["SDBZ_PAD0_CROSS_POLL_COUNT"] = "8"
+            env["PS2_PAD0_CROSS_FIRST_POLL"] = "200"
+            env["PS2_PAD0_CROSS_POLL_COUNT"] = "8"
         command = [
             *base, "--report", str(report),
             "--trace-instructions", str(trace),

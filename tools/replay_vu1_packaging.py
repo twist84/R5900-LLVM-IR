@@ -101,14 +101,14 @@ def main():
         env = replay_environment(Path(__file__).resolve().parents[1])
         async_vu1 = args.async_workers or args.async_vu1
         async_gs = args.async_workers or args.async_gs
-        env.update(SDBZ_VU1_ASYNC=str(int(async_vu1)), SDBZ_GS_ASYNC=str(int(async_gs)),
-                   SDBZ_RUNTIME_PROFILE="0",
-                   SDBZ_PROFILE_PCS="0", SDBZ_REPORT_BOUNDARY_TIMING="0",
-                   SDBZ_REPORT_HOTSPOTS="0", SDBZ_PAD0_REPLAY=str(args.recording))
-        env.pop("SDBZ_VU1_AOT", None)
+        env.update(PS2_VU1_ASYNC=str(int(async_vu1)), PS2_GS_ASYNC=str(int(async_gs)),
+                   PS2_RUNTIME_PROFILE="0",
+                   PS2_PROFILE_PCS="0", PS2_REPORT_BOUNDARY_TIMING="0",
+                   PS2_REPORT_HOTSPOTS="0", PS2_PAD0_REPLAY=str(args.recording))
+        env.pop("PS2_VU1_AOT", None)
         input_paths = {"elf": args.elf, "ee_image": args.ee_image, "recording": args.recording}
-        if env.get("SDBZ_MEMCARD"):
-            input_paths["memcard"] = Path(env["SDBZ_MEMCARD"])
+        if env.get("PS2_MEMCARD"):
+            input_paths["memcard"] = Path(env["PS2_MEMCARD"])
         inputs = {key: sha(path) for key, path in input_paths.items()}
         packages = package_identity(args.packages, args.runner)
         arms = {"individual": str(args.packages / "individual"),
@@ -137,7 +137,7 @@ def main():
                 for mode in order:
                     directory = args.output / f"{mode}-{repeat + 1}"
                     print(f"VU1 packaging {mode} {repeat + 1}/{args.repeats}", flush=True)
-                    run = run_one(args, args.ee_image, directory, dict(env, SDBZ_VU1_AOT=arms[mode]))
+                    run = run_one(args, args.ee_image, directory, dict(env, PS2_VU1_AOT=arms[mode]))
                     run["directory"] = directory.name
                     runs[mode].append(run)
                     if not terminal_budget(directory, args.max_dispatches):
