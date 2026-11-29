@@ -7926,6 +7926,59 @@ int main(int argc, char** argv)
                         std::fprintf(stderr, "SetupThread HLE refused unbacked stack\n");
                         break;
                     }
+                    // Disc startup supplies argc, sixteen argv pointers,
+                    // and 256 bytes of strings in the CRT's argument area.
+                    const uint32_t args_address =
+                        static_cast<uint32_t>(cpu.m_gpr[7].m_lo);
+                    if (disc_folder_path != nullptr && args_address != 0u)
+                    {
+                        std::error_code error;
+                        const auto disc = std::filesystem::absolute(disc_folder_path, error);
+                        if (error)
+                        {
+                            std::fprintf(stderr, "SetupThread HLE could not resolve disc folder\n");
+                            break;
+                        }
+                        const auto elf = std::filesystem::absolute(elf_path, error);
+                        const auto relative = elf.lexically_normal()
+                            .lexically_relative(disc.lexically_normal());
+                        if (!error && !relative.empty() && relative != "." &&
+                            *relative.begin() != "..")
+                        {
+                            constexpr uint32_t strings_offset = 17u * 4u;
+                            constexpr uint32_t strings_capacity = 256u;
+                            constexpr uint32_t args_size = strings_offset + strings_capacity;
+                            std::string boot_path = relative.generic_string();
+                            std::replace(boot_path.begin(), boot_path.end(), '/', '\\');
+                            boot_path.insert(0u, "cdrom0:\\");
+                            if (!boot_path.ends_with(";1"))
+                            {
+                                boot_path += ";1";
+                            }
+                            if (boot_path.size() >= strings_capacity ||
+                                (args_address & 3u) != 0u ||
+                                !memory->contains(args_address, args_size))
+                            {
+                                std::fprintf(stderr, "SetupThread HLE refused disc boot argument area\n");
+                                break;
+                            }
+                            for (uint32_t offset = 0u; offset < args_size; offset += 4u)
+                            {
+                                memory->write32(args_address + offset, 0u);
+                            }
+                            memory->write32(args_address, 1u);
+                            memory->write32(args_address + 4u, args_address + strings_offset);
+                            for (uint32_t offset = 0u; offset < boot_path.size(); ++offset)
+                            {
+                                memory->write8(args_address + strings_offset + offset,
+                                    static_cast<uint8_t>(boot_path[offset]));
+                            }
+                            if (trace)
+                            {
+                                std::printf("HLE SetupThread disc argv[0]: %s\n", boot_path.c_str());
+                            }
+                        }
+                    }
                     startup_stack_top = new_stack;
                     startup_stack_size = requested_size;
                     startup_thread_set = true;
