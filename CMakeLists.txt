@@ -411,11 +411,11 @@ add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
 set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
-    "Override the VU1 static object manifest from build/vu1-package-set")
+    "Override the VU1 static object manifest from generated/vu1/static")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
 if(NOT ee_vu1_aot_manifest)
     set(ee_vu1_aot_default_manifest
-        "${R5900_WORKSPACE_DIR}/build/vu1-package-set/static/vu1-objects.cmake")
+        "${R5900_WORKSPACE_DIR}/generated/vu1/static/vu1-objects.cmake")
     if(EXISTS "${ee_vu1_aot_default_manifest}")
         set(ee_vu1_aot_manifest "${ee_vu1_aot_default_manifest}")
     endif()
