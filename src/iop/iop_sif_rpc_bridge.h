@@ -83,6 +83,9 @@ public:
         uint32_t m_fileio_semaphore = 0u;
         uint32_t m_fileio_result_address = 0u;
         uint32_t m_fileio_open_flags = 0u;
+        uint32_t m_fileio_fd = 0u;
+        int32_t m_fileio_seek_offset = 0;
+        uint32_t m_fileio_seek_whence = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
         std::vector<uint8_t> m_cdvd_bytes;
@@ -265,7 +268,12 @@ private:
     uint8_t m_loadfile_version[4]{};
     uint32_t m_fileio_completion_area = 0u;
     // Open descriptors are backed by entries in the mounted disc catalogue.
-    std::map<uint32_t, s_folder_file_info> m_fileio_files;
+    struct s_fileio_file
+    {
+        s_folder_file_info m_file;
+        uint32_t m_position = 0u;
+    };
+    std::map<uint32_t, s_fileio_file> m_fileio_files;
     uint32_t m_cdvd_stream_position = 0u;
     std::deque<s_reply> m_replies;
     std::deque<s_deferred_bind> m_deferred_binds;

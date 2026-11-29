@@ -396,11 +396,13 @@ bool c_sif_rpc_bridge::prepare_command(
             }
             candidate.m_fileio_completion_area = completion_area;
         }
-        else if (method == 0u && m_fileio_completion_area != 0u)
+        else if ((method == 0u || method == 4u) && m_fileio_completion_area != 0u)
         {
-            // SCE completion-record OPEN: {sema, result address, size,
-            // flags, mode, path[1024], request index}.
-            if (packet[9] != 0x418u || packet[11] != 4u ||
+            // The SCE completion-record requests share {sema, result address, size}.
+            // OPEN follows with flags, mode, path[1024], request index.
+            // LSEEK follows with fd, signed offset, whence, request index.
+            const uint32_t request_size = method == 0u ? 0x418u : 0x1cu;
+            if (packet[9] != request_size || packet[11] != 4u ||
                 !m_ee_ram.contains(result, 4u) ||
                 !m_ee_ram.contains(payload_source, packet[9]) ||
                 !can_queue_replies(2u))
@@ -416,16 +418,26 @@ bool c_sif_rpc_bridge::prepare_command(
             {
                 return refuse(e_rpc_rejection::invalid_arguments);
             }
-            const auto* path = m_ee_ram.read_span(payload_source + 20u, 1024u);
-            const auto* end = std::find(path, path + 1024u, uint8_t{0});
-            if (end == path || end == path + 1024u)
+            if (method == 0u)
             {
-                return refuse(e_rpc_rejection::invalid_arguments);
+                const auto* path = m_ee_ram.read_span(payload_source + 20u, 1024u);
+                const auto* end = std::find(path, path + 1024u, uint8_t{0});
+                if (end == path || end == path + 1024u)
+                {
+                    return refuse(e_rpc_rejection::invalid_arguments);
+                }
+                candidate.m_guest_path.assign(path, end);
+                candidate.m_fileio_open_flags = m_ee_ram.read32(payload_source + 12u);
             }
-            candidate.m_guest_path.assign(path, end);
+            else
+            {
+                candidate.m_fileio_fd = m_ee_ram.read32(payload_source + 12u);
+                candidate.m_fileio_seek_offset =
+                    static_cast<int32_t>(m_ee_ram.read32(payload_source + 16u));
+                candidate.m_fileio_seek_whence = m_ee_ram.read32(payload_source + 20u);
+            }
             candidate.m_fileio_semaphore = m_ee_ram.read32(payload_source);
             candidate.m_fileio_result_address = result_address;
-            candidate.m_fileio_open_flags = m_ee_ram.read32(payload_source + 12u);
             candidate.m_fileio_completion_area = m_fileio_completion_area;
         }
         else
@@ -1003,29 +1015,59 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
     }
     else if (request.m_words[2] == k_call_cid &&
              request.m_server_id == k_fileio_server &&
-             request.m_words[8] == 0u)
+             request.m_fileio_completion_area != 0u)
     {
-        constexpr uint32_t k_first_fd = 3u;
-        constexpr uint32_t k_fd_limit = 32u;
-        const auto* disc = dynamic_cast<c_folder_sector_source*>(m_sectors);
-        s_folder_file_info file{};
-        int32_t result = -2; // ENOENT
-        if (request.m_fileio_open_flags != 1u)
+        const uint32_t method = request.m_words[8];
+        int32_t result = 0;
+        if (method == 0u)
         {
-            result = -13; // EACCES
-        }
-        else if (disc != nullptr && disc->find_file(request.m_guest_path, &file))
-        {
-            result = -24; // EMFILE
-            for (uint32_t fd = k_first_fd; fd < k_fd_limit; ++fd)
+            constexpr uint32_t k_first_fd = 3u;
+            constexpr uint32_t k_fd_limit = 32u;
+            const auto* disc = dynamic_cast<c_folder_sector_source*>(m_sectors);
+            s_folder_file_info file{};
+            result = -2; // ENOENT
+            if (request.m_fileio_open_flags != 1u)
             {
-                if (!m_fileio_files.contains(fd))
+                result = -13; // EACCES
+            }
+            else if (disc != nullptr && disc->find_file(request.m_guest_path, &file))
+            {
+                result = -24; // EMFILE
+                for (uint32_t fd = k_first_fd; fd < k_fd_limit; ++fd)
                 {
-                    m_fileio_files.emplace(fd, std::move(file));
-                    result = static_cast<int32_t>(fd);
-                    break;
+                    if (!m_fileio_files.contains(fd))
+                    {
+                        m_fileio_files.emplace(fd, s_fileio_file{std::move(file), 0u});
+                        result = static_cast<int32_t>(fd);
+                        break;
+                    }
                 }
             }
+            std::fprintf(stderr, "IOP HLE FILEIO open: path=%s flags=0x%08x result=%d\n",
+                request.m_guest_path.c_str(), request.m_fileio_open_flags, result);
+        }
+        else
+        {
+            const auto file = m_fileio_files.find(request.m_fileio_fd);
+            result = -9; // EBADF
+            if (file != m_fileio_files.end())
+            {
+                const uint32_t whence = request.m_fileio_seek_whence;
+                const uint32_t size = file->second.m_file.m_size;
+                const int64_t base = whence == 2u ? size :
+                    whence == 1u ? file->second.m_position : 0u;
+                const int64_t position = base + request.m_fileio_seek_offset;
+                result = -22; // EINVAL
+                if (whence <= 2u && position >= 0 && position <= size &&
+                    position <= std::numeric_limits<int32_t>::max())
+                {
+                    file->second.m_position = static_cast<uint32_t>(position);
+                    result = static_cast<int32_t>(position);
+                }
+            }
+            std::fprintf(stderr, "IOP HLE FILEIO seek: fd=%u offset=%d whence=%u result=%d\n",
+                request.m_fileio_fd, request.m_fileio_seek_offset,
+                request.m_fileio_seek_whence, result);
         }
 
         constexpr uint32_t record_size = 20u;
@@ -1034,7 +1076,7 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
         fileio_completion.m_words[1] = request.m_fileio_completion_area;
         fileio_completion.m_words[2] = 0x80000011u;
         fileio_completion.m_extra_destination = request.m_fileio_completion_area;
-        const uint32_t record[] = {request.m_fileio_semaphore, 0u,
+        const uint32_t record[] = {request.m_fileio_semaphore, method,
             request.m_fileio_result_address, 4u, static_cast<uint32_t>(result)};
         for (const uint32_t word : record)
         {
@@ -1045,8 +1087,6 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
             }
         }
         m_ee_ram.write32(request.m_result_destination, 1u);
-        std::fprintf(stderr, "IOP HLE FILEIO open: path=%s flags=0x%08x result=%d\n",
-            request.m_guest_path.c_str(), request.m_fileio_open_flags, result);
     }
     else if (request.m_words[2] == k_call_cid &&
              request.m_server_id == k_fileio_server)
