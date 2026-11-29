@@ -260,7 +260,7 @@ void c_cdvdman_bridge::finish_command(uint32_t function)
     {
         m_last_error = 1u;
     }
-    static const bool trace_cdvd = std::getenv("SDBZ_TRACE_CDVD") != nullptr;
+    static const bool trace_cdvd = std::getenv("PS2_TRACE_CDVD") != nullptr;
     if (trace_cdvd)
     {
         std::fprintf(stderr,
@@ -307,7 +307,7 @@ bool c_cdvdman_bridge::handle_syscall(
         const uint32_t destination = state.m_gpr[6];
         const uint32_t mode = state.m_gpr[7];
         uint32_t physical = 0u;
-        static const bool trace_cdvd = std::getenv("SDBZ_TRACE_CDVD") != nullptr;
+        static const bool trace_cdvd = std::getenv("PS2_TRACE_CDVD") != nullptr;
         // Only 2048-byte sectors written to regular IOP RAM. Reject
         // unsupported sizes, alias regions and invalid disc extents
         // without touching the guest destination.
@@ -500,7 +500,7 @@ bool c_cdvdman_bridge::handle_syscall(
     const std::string guest_path = qualified ? name : "cdrom0:" + name;
     s_folder_file_info file{};
     const bool found = m_source.find_file(guest_path, &file);
-    static const bool trace_search = std::getenv("SDBZ_TRACE_CDVD") != nullptr;
+    static const bool trace_search = std::getenv("PS2_TRACE_CDVD") != nullptr;
     if (trace_search)
     {
         std::fprintf(stderr,

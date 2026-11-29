@@ -72,7 +72,7 @@ inline bool encode_cdvd_rtc(std::time_t utc, t_cdvd_rtc& result)
 
 inline bool read_cdvd_rtc(t_cdvd_rtc& result)
 {
-    const char* fixed = std::getenv("SDBZ_RTC_FIXED_UTC");
+    const char* fixed = std::getenv("PS2_RTC_FIXED_UTC");
     std::time_t utc{};
     if (fixed != nullptr)
     {
