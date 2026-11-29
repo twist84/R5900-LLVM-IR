@@ -7947,20 +7947,20 @@ int main(int argc, char** argv)
                         static_cast<uint32_t>(cpu.m_gpr[4].m_lo);
                     const uint32_t request_size =
                         static_cast<uint32_t>(cpu.m_gpr[5].m_lo);
-                    const uint64_t aligned_base =
-                        (static_cast<uint64_t>(request_base) + 15u) & ~15ull;
-                    const uint64_t limit = startup_thread_set
-                        ? static_cast<uint64_t>(startup_stack_top - startup_stack_size)
-                        : k_ee_ram_size;
+                    const uint32_t stack_bottom = startup_stack_top - startup_stack_size;
                     const uint64_t heap_end = request_size == 0xffffffffu
-                        ? limit : aligned_base + request_size;
-
-                    if (!startup_thread_set ||
-                        aligned_base > limit ||
-                        heap_end < aligned_base ||
-                        heap_end > limit)
+                        ? stack_bottom : static_cast<uint64_t>(request_base) + request_size;
+                    // An explicitly sized heap may sit on either side of the
+                    // startup stack. Only the auto-sized heap ends at its base.
+                    const bool overlaps_stack = heap_end > request_base &&
+                        request_base < startup_stack_top && heap_end > stack_bottom;
+                    if (!startup_thread_set || heap_end < request_base ||
+                        heap_end > k_ee_ram_size || overlaps_stack)
                     {
-                        std::fprintf(stderr, "SetupHeap HLE refused overlapping heap/stack\n");
+                        std::fprintf(stderr,
+                            "SetupHeap HLE refused heap base=0x%08x size=0x%08x "
+                            "stack=[0x%08x,0x%08x)\n", request_base, request_size,
+                            stack_bottom, startup_stack_top);
                         break;
                     }
                     // SetupHeap records the process-wide EE heap boundary.
@@ -7985,8 +7985,7 @@ int main(int argc, char** argv)
                         std::printf(
                             "HLE SetupHeap: base=0x%08x end=0x%08x "
                             "size=0x%08x\n",
-                            static_cast<uint32_t>(aligned_base),
-                            static_cast<uint32_t>(heap_end), request_size
+                            request_base, heap_end32, request_size
                         );
                     }
                 }
