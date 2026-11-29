@@ -16,6 +16,9 @@ namespace
 {
 constexpr uint32_t k_loadfile_failure = 0xffffffffu;
 
+// Initial OpenPS2BIOS protocol version before any IOPRP is loaded.
+constexpr uint8_t k_initial_iop_version[4] = {'3', '1', '0', '0'};
+
 bool normalize_ee_ram(uint32_t pointer, uint32_t* physical)
 {
     if (physical == nullptr)
@@ -117,6 +120,9 @@ c_sif_rpc_bridge::c_sif_rpc_bridge(
     : m_loader(loader), m_kernel(kernel), m_sifcmd(sifcmd),
       m_ee_ram(ee_ram), m_dmac(dmac), m_sectors(sectors)
 {
+    std::copy(std::begin(k_initial_iop_version), std::end(k_initial_iop_version),
+              std::begin(m_loadfile_version));
+    m_loadfile_version_known = true;
     m_sifcmd.bind_rpc_bridge(this);
 }
 
@@ -343,8 +349,8 @@ bool c_sif_rpc_bridge::prepare_command(
         }
         if (method == 0xffu)
         {
-            // The retail post-reboot request carries no payload.
-            // Only verified IOPRP metadata is returned.
+            // Before reboot, report the initial HLE service version.
+            // After reboot, require verified metadata from the mounted IOPRP.
             if (!m_loadfile_version_known || packet[9] != 0u ||
                 packet[11] < 4u ||
                 !m_ee_ram.contains(result, packet[11]))
@@ -954,9 +960,8 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
         m_fileio_completion_area = request.m_fileio_completion_area;
         // OpenPS2BIOS FILEIO uses the IOPRP version when available and
         // ASCII "3100" for its initial service before an IOP reboot.
-        constexpr uint8_t default_version[4] = {'3', '1', '0', '0'};
         const auto& version = m_loadfile_version_known
-            ? m_loadfile_version : default_version;
+            ? m_loadfile_version : k_initial_iop_version;
         for (uint32_t index = 0u; index < 4u; ++index)
         {
             m_ee_ram.write8(request.m_result_destination + index, version[index]);
