@@ -292,14 +292,12 @@ bool c_sif_rpc_bridge::prepare_command(
             packet[8] <= k_arkd_last_server &&
             !m_sifcmd.has_guest_rpc_server(packet[8]);
         const bool fileio_server = packet[8] == k_fileio_server && m_sectors != nullptr;
-        if (!fileio_server && packet[8] != k_loadfile_server &&
+        candidate.m_missing_bind_server =
+            !fileio_server && packet[8] != k_loadfile_server &&
             packet[8] != k_iop_heap_server &&
             packet[8] != k_cdvd_init_server && !cdvd_server &&
             !m_sifcmd.has_guest_rpc_server(packet[8]) &&
-            !deferred_guest_server)
-        {
-            return refuse(e_rpc_rejection::unknown_server);
-        }
+            !deferred_guest_server;
         if (cdvd_server &&
             (m_sectors == nullptr || m_sectors->sector_count() == 0u))
         {
@@ -872,9 +870,14 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
 
     if (request.m_words[2] == k_bind_cid)
     {
-        response.m_words[9] = request.m_server_id ^ k_server_xor;
-        response.m_words[10] = k_rpc_data_destination;
-        response.m_words[11] = 0xdeadcafeu;
+        // A valid BIND to an absent server completes with null pointers.
+        // The client can retry or continue without the optional service.
+        if (!request.m_missing_bind_server)
+        {
+            response.m_words[9] = request.m_server_id ^ k_server_xor;
+            response.m_words[10] = k_rpc_data_destination;
+            response.m_words[11] = 0xdeadcafeu;
+        }
         if (request.m_deferred_bind)
         {
             // Accept the real SIF1 transfer but do not fabricate

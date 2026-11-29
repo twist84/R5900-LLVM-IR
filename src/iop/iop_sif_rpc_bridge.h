@@ -77,6 +77,7 @@ public:
         bool m_cdvd_lookup_found = false;
         bool m_guest_rpc = false;
         bool m_deferred_bind = false;
+        bool m_missing_bind_server = false;
         uint32_t m_fileio_completion_area = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
