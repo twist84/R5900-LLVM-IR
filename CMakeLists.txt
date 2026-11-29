@@ -25,7 +25,7 @@ if(NOT TARGET mips_ir_lifter)
     include(FetchContent)
     FetchContent_Declare(mips_shared
         GIT_REPOSITORY https://github.com/twist84/MIPS-To-LLVM-IR-To-C.git
-        GIT_TAG 1e45c619583efced1553c7f3ce2b7d6f4fa67e06
+        GIT_TAG 02ff87438ac8c9e8f3e532699ad9e123fa53303b
         GIT_SUBMODULES ""
         SOURCE_SUBDIR common)
     FetchContent_MakeAvailable(mips_shared)
