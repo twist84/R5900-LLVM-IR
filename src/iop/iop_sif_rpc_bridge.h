@@ -2,6 +2,7 @@
 
 #include "iop_disc_loader.h"
 #include "iop_cdvd.h"
+#include "iop_folder_sector_source.h"
 #include "iop_sifcmd_bridge.h"
 #include "ee_dmac.h"
 #include "ee_memory.h"
@@ -77,6 +78,17 @@ public:
         bool m_cdvd_lookup_found = false;
         bool m_guest_rpc = false;
         bool m_deferred_bind = false;
+        bool m_missing_bind_server = false;
+        uint32_t m_fileio_completion_area = 0u;
+        uint32_t m_fileio_semaphore = 0u;
+        uint32_t m_fileio_result_address = 0u;
+        uint32_t m_fileio_open_flags = 0u;
+        uint32_t m_fileio_fd = 0u;
+        int32_t m_fileio_seek_offset = 0;
+        uint32_t m_fileio_seek_whence = 0u;
+        uint32_t m_fileio_read_address = 0u;
+        uint32_t m_fileio_read_physical = 0u;
+        uint32_t m_fileio_read_size = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
         std::vector<uint8_t> m_cdvd_bytes;
@@ -215,10 +227,12 @@ private:
 
     struct s_reply
     {
-        uint32_t m_words[16]{};
+        uint32_t m_words[28]{};
         uint32_t m_word_count = 12u;
         uint32_t m_extra_destination = 0u;
         std::vector<uint8_t> m_extra_data;
+        uint32_t m_fileio_read_destination = 0u;
+        std::vector<uint8_t> m_fileio_read_data;
         // True only for a reply backed by an actual guest _start return.
         bool m_module_start_reply = false;
         uint32_t m_module_start_id = 0u;
@@ -257,6 +271,14 @@ private:
     bool m_cdvd_streaming = false;
     bool m_loadfile_version_known = false;
     uint8_t m_loadfile_version[4]{};
+    uint32_t m_fileio_completion_area = 0u;
+    // Open descriptors are backed by entries in the mounted disc catalogue.
+    struct s_fileio_file
+    {
+        s_folder_file_info m_file;
+        uint32_t m_position = 0u;
+    };
+    std::map<uint32_t, s_fileio_file> m_fileio_files;
     uint32_t m_cdvd_stream_position = 0u;
     std::deque<s_reply> m_replies;
     std::deque<s_deferred_bind> m_deferred_binds;

@@ -16,6 +16,9 @@ namespace
 {
 constexpr uint32_t k_loadfile_failure = 0xffffffffu;
 
+// Initial OpenPS2BIOS protocol version before any IOPRP is loaded.
+constexpr uint8_t k_initial_iop_version[4] = {'3', '1', '0', '0'};
+
 bool normalize_ee_ram(uint32_t pointer, uint32_t* physical)
 {
     if (physical == nullptr)
@@ -117,6 +120,9 @@ c_sif_rpc_bridge::c_sif_rpc_bridge(
     : m_loader(loader), m_kernel(kernel), m_sifcmd(sifcmd),
       m_ee_ram(ee_ram), m_dmac(dmac), m_sectors(sectors)
 {
+    std::copy(std::begin(k_initial_iop_version), std::end(k_initial_iop_version),
+              std::begin(m_loadfile_version));
+    m_loadfile_version_known = true;
     m_sifcmd.bind_rpc_bridge(this);
 }
 
@@ -292,14 +298,12 @@ bool c_sif_rpc_bridge::prepare_command(
             packet[8] <= k_arkd_last_server &&
             !m_sifcmd.has_guest_rpc_server(packet[8]);
         const bool fileio_server = packet[8] == k_fileio_server && m_sectors != nullptr;
-        if (!fileio_server && packet[8] != k_loadfile_server &&
+        candidate.m_missing_bind_server =
+            !fileio_server && packet[8] != k_loadfile_server &&
             packet[8] != k_iop_heap_server &&
             packet[8] != k_cdvd_init_server && !cdvd_server &&
             !m_sifcmd.has_guest_rpc_server(packet[8]) &&
-            !deferred_guest_server)
-        {
-            return refuse(e_rpc_rejection::unknown_server);
-        }
+            !deferred_guest_server;
         if (cdvd_server &&
             (m_sectors == nullptr || m_sectors->sector_count() == 0u))
         {
@@ -345,8 +349,8 @@ bool c_sif_rpc_bridge::prepare_command(
         }
         if (method == 0xffu)
         {
-            // The retail post-reboot request carries no payload.
-            // Only verified IOPRP metadata is returned.
+            // Before reboot, report the initial HLE service version.
+            // After reboot, require verified metadata from the mounted IOPRP.
             if (!m_loadfile_version_known || packet[9] != 0u ||
                 packet[11] < 4u ||
                 !m_ee_ram.contains(result, packet[11]))
@@ -370,43 +374,132 @@ bool c_sif_rpc_bridge::prepare_command(
              m_sectors != nullptr &&
              !m_sifcmd.has_guest_rpc_server(server_id))
     {
-        // PS2SDK synchronous FILEIO write: fd, pointer, size, mis,
-        // and the inline unaligned prefix. The shorter legacy
-        // three-word form (possibly padded to 16) has no prefix.
-        // Only the existing stdout/stderr descriptors are modeled.
-        if (method != 3u)
+        if (method == 0xffu)
         {
-            return refuse(e_rpc_rejection::unsupported_method);
+            // FILEIO GET_VERSION takes two completion slots and returns
+            // four ASCII version bytes followed by the remainder mode.
+            // The completion protocol uses slot zero (0x440 bytes).
+            if (packet[9] != 8u || packet[11] != 8u ||
+                !m_ee_ram.contains(payload_source, 8u) ||
+                !m_ee_ram.contains(result, 8u))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            const uint32_t slot = m_ee_ram.read32(payload_source);
+            uint32_t completion_area = 0u;
+            if (slot != 0u &&
+                (!normalize_ee_ram(slot, &completion_area) ||
+                 completion_area == 0u || (completion_area & 15u) != 0u ||
+                 !m_ee_ram.contains(completion_area, 0x440u)))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            candidate.m_fileio_completion_area = completion_area;
         }
-        if ((packet[9] != 12u && packet[9] != 16u && packet[9] != 32u) ||
-            packet[11] != 4u ||
-            !m_ee_ram.contains(result, 4u) ||
-            !m_ee_ram.contains(payload_source, packet[9]))
+        else if ((method <= 2u || method == 4u) && m_fileio_completion_area != 0u)
         {
-            return refuse(e_rpc_rejection::invalid_arguments);
+            // The SCE completion-record requests share {sema, result address, size}.
+            // OPEN follows with flags, mode, path[1024], request index.
+            // LSEEK follows with fd, signed offset, whence, request index.
+            // CLOSE takes fd and request index. READ takes fd, buffer,
+            // size, and two trailing request words.
+            constexpr uint32_t request_sizes[] = {0x418u, 0x14u, 0x20u, 0u, 0x1cu};
+            const uint32_t request_size = request_sizes[method];
+            if (packet[9] != request_size || packet[11] != 4u ||
+                !m_ee_ram.contains(result, 4u) ||
+                !m_ee_ram.contains(payload_source, packet[9]) ||
+                !can_queue_replies(2u))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+
+            const uint32_t result_address = m_ee_ram.read32(payload_source + 4u);
+            uint32_t physical_result = 0u;
+            if (m_ee_ram.read32(payload_source + 8u) != 4u ||
+                !normalize_ee_ram(result_address, &physical_result) ||
+                physical_result == 0u || !m_ee_ram.contains(physical_result, 4u))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            if (method == 0u)
+            {
+                const auto* path = m_ee_ram.read_span(payload_source + 20u, 1024u);
+                const auto* end = std::find(path, path + 1024u, uint8_t{0});
+                if (end == path || end == path + 1024u)
+                {
+                    return refuse(e_rpc_rejection::invalid_arguments);
+                }
+                candidate.m_guest_path.assign(path, end);
+                candidate.m_fileio_open_flags = m_ee_ram.read32(payload_source + 12u);
+            }
+            else
+            {
+                candidate.m_fileio_fd = m_ee_ram.read32(payload_source + 12u);
+                if (method == 4u)
+                {
+                    candidate.m_fileio_seek_offset =
+                        static_cast<int32_t>(m_ee_ram.read32(payload_source + 16u));
+                    candidate.m_fileio_seek_whence = m_ee_ram.read32(payload_source + 20u);
+                }
+                else if (method == 2u)
+                {
+                    candidate.m_fileio_read_address = m_ee_ram.read32(payload_source + 16u);
+                    candidate.m_fileio_read_size = m_ee_ram.read32(payload_source + 20u);
+                    if (candidate.m_fileio_read_size != 0u &&
+                        (!normalize_ee_ram(candidate.m_fileio_read_address,
+                                          &candidate.m_fileio_read_physical) ||
+                         candidate.m_fileio_read_physical == 0u ||
+                         !m_ee_ram.contains(candidate.m_fileio_read_physical,
+                                            candidate.m_fileio_read_size)))
+                    {
+                        return refuse(e_rpc_rejection::invalid_arguments);
+                    }
+                }
+            }
+            candidate.m_fileio_semaphore = m_ee_ram.read32(payload_source);
+            candidate.m_fileio_result_address = result_address;
+            candidate.m_fileio_completion_area = m_fileio_completion_area;
         }
-        const uint32_t fd = m_ee_ram.read32(payload_source);
-        const uint32_t pointer = m_ee_ram.read32(payload_source + 4u);
-        const uint32_t bytes = m_ee_ram.read32(payload_source + 8u);
-        const uint32_t mis = packet[9] == 32u
-            ? m_ee_ram.read32(payload_source + 12u) : 0u;
-        const uint32_t expected_mis = std::min(bytes, (16u - (pointer & 15u)) & 15u);
-        uint32_t source = 0u;
-        // Bound the host-side diagnostic allocation. Reject malformed
-        // arguments before staging anything or acknowledging SIF1.
-        if ((fd != 1u && fd != 2u) || bytes > 1024u * 1024u ||
-            (packet[9] == 32u && mis != expected_mis) ||
-            (bytes > mis &&
-             (!normalize_ee_ram(pointer, &source) ||
-              !m_ee_ram.contains(source, bytes))))
+        else
         {
-            return refuse(e_rpc_rejection::invalid_arguments);
-        }
-        candidate.m_fileio_console_bytes.reserve(bytes);
-        for (uint32_t index = 0u; index < bytes; ++index)
-        {
-            candidate.m_fileio_console_bytes.push_back(m_ee_ram.read8(
-                index < mis ? payload_source + 16u + index : source + index));
+            // PS2SDK synchronous FILEIO write: fd, pointer, size, mis,
+            // and the inline unaligned prefix. The shorter legacy
+            // three-word form (possibly padded to 16) has no prefix.
+            // Only the existing stdout/stderr descriptors are modeled.
+            if (method != 3u || m_fileio_completion_area != 0u)
+            {
+                return refuse(e_rpc_rejection::unsupported_method);
+            }
+            if ((packet[9] != 12u && packet[9] != 16u && packet[9] != 32u) ||
+                packet[11] != 4u ||
+                !m_ee_ram.contains(result, 4u) ||
+                !m_ee_ram.contains(payload_source, packet[9]))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            const uint32_t fd = m_ee_ram.read32(payload_source);
+            const uint32_t pointer = m_ee_ram.read32(payload_source + 4u);
+            const uint32_t bytes = m_ee_ram.read32(payload_source + 8u);
+            const uint32_t mis = packet[9] == 32u
+                ? m_ee_ram.read32(payload_source + 12u) : 0u;
+            const uint32_t expected_mis = std::min(bytes, (16u - (pointer & 15u)) & 15u);
+            uint32_t source = 0u;
+            // Bound the host-side diagnostic allocation. Reject malformed
+            // arguments before staging anything or acknowledging SIF1.
+            if ((fd != 1u && fd != 2u) || bytes > 1024u * 1024u ||
+                (packet[9] == 32u && mis != expected_mis) ||
+                (bytes > mis &&
+                 (!normalize_ee_ram(pointer, &source) ||
+                  !m_ee_ram.contains(source, bytes))))
+            {
+                return refuse(e_rpc_rejection::invalid_arguments);
+            }
+            candidate.m_fileio_console_bytes.reserve(bytes);
+            for (uint32_t index = 0u; index < bytes; ++index)
+            {
+                candidate.m_fileio_console_bytes.push_back(m_ee_ram.read8(
+                    index < mis ? payload_source + 16u + index : source + index));
+            }
         }
     }
     else if (server_id == k_cdvd_init_server)
@@ -812,6 +905,7 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
     }
     observed.m_guest_path = request.m_guest_path;
     s_reply response{};
+    s_reply fileio_completion{};
     // SIFCMD Rend: 48-byte header, echoed guest transaction identity,
     // and the command serviced. No reply is queued before real request
     // validation and LOADFILE backend execution.
@@ -847,9 +941,14 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
 
     if (request.m_words[2] == k_bind_cid)
     {
-        response.m_words[9] = request.m_server_id ^ k_server_xor;
-        response.m_words[10] = k_rpc_data_destination;
-        response.m_words[11] = 0xdeadcafeu;
+        // A valid BIND to an absent server completes with null pointers.
+        // The client can retry or continue without the optional service.
+        if (!request.m_missing_bind_server)
+        {
+            response.m_words[9] = request.m_server_id ^ k_server_xor;
+            response.m_words[10] = k_rpc_data_destination;
+            response.m_words[11] = 0xdeadcafeu;
+        }
         if (request.m_deferred_bind)
         {
             // Accept the real SIF1 transfer but do not fabricate
@@ -918,6 +1017,157 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
             m_ee_ram.write32(request.m_result_destination, k_loadfile_failure);
             m_ee_ram.write32(request.m_result_destination + 4u, k_loadfile_failure);
         }
+    }
+    else if (request.m_words[2] == k_call_cid &&
+             request.m_server_id == k_fileio_server &&
+             request.m_words[8] == 0xffu)
+    {
+        m_fileio_completion_area = request.m_fileio_completion_area;
+        // OpenPS2BIOS FILEIO uses the IOPRP version when available and
+        // ASCII "3100" for its initial service before an IOP reboot.
+        const auto& version = m_loadfile_version_known
+            ? m_loadfile_version : k_initial_iop_version;
+        for (uint32_t index = 0u; index < 4u; ++index)
+        {
+            m_ee_ram.write8(request.m_result_destination + index, version[index]);
+        }
+        m_ee_ram.write32(request.m_result_destination + 4u, 2u);
+    }
+    else if (request.m_words[2] == k_call_cid &&
+             request.m_server_id == k_fileio_server &&
+             request.m_fileio_completion_area != 0u)
+    {
+        const uint32_t method = request.m_words[8];
+        int32_t result = 0;
+        if (method == 0u)
+        {
+            constexpr uint32_t k_first_fd = 3u;
+            constexpr uint32_t k_fd_limit = 32u;
+            const auto* disc = dynamic_cast<c_folder_sector_source*>(m_sectors);
+            s_folder_file_info file{};
+            result = -2; // ENOENT
+            if (request.m_fileio_open_flags != 1u)
+            {
+                result = -13; // EACCES
+            }
+            else if (disc != nullptr && disc->find_file(request.m_guest_path, &file))
+            {
+                result = -24; // EMFILE
+                for (uint32_t fd = k_first_fd; fd < k_fd_limit; ++fd)
+                {
+                    if (!m_fileio_files.contains(fd))
+                    {
+                        m_fileio_files.emplace(fd, s_fileio_file{std::move(file), 0u});
+                        result = static_cast<int32_t>(fd);
+                        break;
+                    }
+                }
+            }
+            std::fprintf(stderr, "IOP HLE FILEIO open: path=%s flags=0x%08x result=%d\n",
+                request.m_guest_path.c_str(), request.m_fileio_open_flags, result);
+        }
+        else if (method == 4u)
+        {
+            const auto file = m_fileio_files.find(request.m_fileio_fd);
+            result = -9; // EBADF
+            if (file != m_fileio_files.end())
+            {
+                const uint32_t whence = request.m_fileio_seek_whence;
+                const uint32_t size = file->second.m_file.m_size;
+                const int64_t base = whence == 2u ? size :
+                    whence == 1u ? file->second.m_position : 0u;
+                const int64_t position = base + request.m_fileio_seek_offset;
+                result = -22; // EINVAL
+                if (whence <= 2u && position >= 0 && position <= size &&
+                    position <= std::numeric_limits<int32_t>::max())
+                {
+                    file->second.m_position = static_cast<uint32_t>(position);
+                    result = static_cast<int32_t>(position);
+                }
+            }
+            std::fprintf(stderr, "IOP HLE FILEIO seek: fd=%u offset=%d whence=%u result=%d\n",
+                request.m_fileio_fd, request.m_fileio_seek_offset,
+                request.m_fileio_seek_whence, result);
+        }
+
+        else if (method == 1u)
+        {
+            result = m_fileio_files.erase(request.m_fileio_fd) != 0u ? 0 : -9;
+        }
+
+        constexpr uint32_t record_header_size = 20u;
+        constexpr uint32_t remainder_size = 144u;
+        const uint32_t record_size = record_header_size + (method == 2u ? remainder_size : 0u);
+        fileio_completion.m_extra_data.resize(record_size);
+        const auto put_word = [&](uint32_t offset, uint32_t word)
+        {
+            for (uint32_t shift = 0u; shift < 32u; shift += 8u)
+            {
+                fileio_completion.m_extra_data[offset + shift / 8u] =
+                    static_cast<uint8_t>(word >> shift);
+            }
+        };
+        if (method == 2u)
+        {
+            const auto entry = m_fileio_files.find(request.m_fileio_fd);
+            result = -9; // EBADF
+            if (entry != m_fileio_files.end())
+            {
+                auto& file = entry->second;
+                const uint32_t count = std::min(request.m_fileio_read_size,
+                    file.m_file.m_size - file.m_position);
+                result = 0;
+                if (count != 0u)
+                {
+                    constexpr uint32_t sector_size = c_iso_sector_source::k_sector_size;
+                    const uint32_t start = file.m_position % sector_size;
+                    const uint32_t sectors = (start + count + sector_size - 1u) / sector_size;
+                    std::vector<uint8_t> bytes;
+                    if (!m_sectors->read_sectors(file.m_file.m_lba + file.m_position / sector_size,
+                                                sectors, bytes) || bytes.size() < start + count)
+                    {
+                        result = -5; // EIO
+                    }
+                    else
+                    {
+                        constexpr uint32_t alignment = 64u;
+                        const uint32_t mask = alignment - 1u;
+                        const uint32_t address = request.m_fileio_read_address;
+                        const uint32_t head = std::min(count, (0u - address) & mask);
+                        const uint32_t middle = (count - head) & ~mask;
+                        const uint32_t tail = count - head - middle;
+                        put_word(record_header_size, head);
+                        put_word(record_header_size + 4u, tail);
+                        put_word(record_header_size + 8u, address);
+                        put_word(record_header_size + 12u, address + head + middle);
+                        const auto first = bytes.begin() + start;
+                        auto remainder = fileio_completion.m_extra_data.begin() +
+                            record_header_size + 16u;
+                        std::copy_n(first, head, remainder);
+                        std::copy_n(first + head + middle, tail, remainder + alignment);
+                        fileio_completion.m_fileio_read_destination =
+                            request.m_fileio_read_physical + head;
+                        fileio_completion.m_fileio_read_data.assign(
+                            first + head, first + head + middle);
+                        file.m_position += count;
+                        result = static_cast<int32_t>(count);
+                    }
+                }
+            }
+            std::fprintf(stderr, "IOP HLE FILEIO read: fd=%u requested=%u result=%d\n",
+                request.m_fileio_fd, request.m_fileio_read_size, result);
+        }
+        fileio_completion.m_word_count = 4u;
+        fileio_completion.m_words[0] = (record_size << 8u) | 16u;
+        fileio_completion.m_words[1] = request.m_fileio_completion_area;
+        fileio_completion.m_words[2] = 0x80000011u;
+        fileio_completion.m_extra_destination = request.m_fileio_completion_area;
+        put_word(0u, request.m_fileio_semaphore);
+        put_word(4u, method);
+        put_word(8u, request.m_fileio_result_address);
+        put_word(12u, 4u);
+        put_word(16u, static_cast<uint32_t>(result));
+        m_ee_ram.write32(request.m_result_destination, 1u);
     }
     else if (request.m_words[2] == k_call_cid &&
              request.m_server_id == k_fileio_server)
@@ -1195,6 +1445,10 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
     }
     m_last_observation = std::move(observed);
     m_replies.push_back(response);
+    if (!fileio_completion.m_extra_data.empty())
+    {
+        m_replies.push_back(std::move(fileio_completion));
+    }
     (void)pump();
 }
 
@@ -1247,7 +1501,7 @@ bool c_sif_rpc_bridge::queue_iop_guest_command(
     // SIF0 uses the same bounded, queued delivery path as RPC
     // replies, preserving receiver ownership and DMAC acknowledgments.
     if (!m_sifcmd.initialized() || words.size() < 4u ||
-        words.size() > 16u ||
+        words.size() > 28u ||
         (words[0] & 0xffu) != words.size() * 4u ||
         (words[0] >> 8u) != payload.size() ||
         words[1] != (payload.empty() ? 0u : ee_payload_destination) ||
@@ -1364,6 +1618,8 @@ bool c_sif_rpc_bridge::finish_guest_rpc(
 
 void c_sif_rpc_bridge::reset_for_reboot()
 {
+    m_fileio_completion_area = 0u;
+    m_fileio_files.clear();
     m_loadfile_version_known = false;
     std::fill(std::begin(m_loadfile_version),
               std::end(m_loadfile_version), uint8_t{0});
@@ -1476,6 +1732,14 @@ bool c_sif_rpc_bridge::pump_pending()
         return false;
     }
 
+    if (!reply.m_fileio_read_data.empty())
+    {
+        for (uint32_t index = 0u; index < reply.m_fileio_read_data.size(); ++index)
+        {
+            m_ee_ram.write8(reply.m_fileio_read_destination + index,
+                            reply.m_fileio_read_data[index]);
+        }
+    }
     if (!reply.m_extra_data.empty())
     {
         if (!m_ee_ram.contains(

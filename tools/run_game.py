@@ -11,6 +11,7 @@ Examples:
   python tools/run_game.py SLUS_214.42 --functions=all --work-dir=build/sdbz
 """
 import argparse
+import codecs
 import functools
 import hashlib
 import json
@@ -1474,9 +1475,25 @@ def run_hot_expand(command, directory, timeout_seconds, compile_missing):
                 process.kill()
                 process.wait()
         output.seek(0)
-        captured = output.read().decode("utf-8", errors="replace")
-    if captured:
-        print(captured, end="", flush=True)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        captured_tail = bytearray()
+        captured_tail_limit = 1024 * 1024
+        while True:
+            block = output.read(1024 * 1024)
+            if not block:
+                break
+            captured_tail.extend(block)
+            if len(captured_tail) > captured_tail_limit:
+                del captured_tail[:-captured_tail_limit]
+            decoded = decoder.decode(block)
+            if decoded:
+                sys.stdout.write(decoded)
+                sys.stdout.flush()
+        decoded = decoder.decode(b"", final=True)
+        if decoded:
+            sys.stdout.write(decoded)
+            sys.stdout.flush()
+        captured = bytes(captured_tail).decode("utf-8", errors="replace")
     return subprocess.CompletedProcess(command, 124 if timed_out else process.returncode,
                                        captured, "")
 
@@ -1973,14 +1990,19 @@ def main(argv=None):
                             f"guest cache miss 0x{address:08x} is already compiled"
                         )
                     available = args.auto_expand - expanded_count
+                    # Profile 5 runs large O5 LLVM batches on live misses.
+                    # Do not speculate table siblings there: translate only
+                    # the guest-reached PC to bound one expansion's memory.
+                    prefetch_limit = (
+                        0 if args.emit_opt == 5 else
+                        min(args.auto_expand_table, available - 1)
+                    )
                     siblings = branch_anchored_jump_table_siblings(
-                        elf, address, ranges,
-                        min(args.auto_expand_table, available - 1),
+                        elf, address, ranges, prefetch_limit,
                     )
                     if not siblings:
                         siblings = pointer_table_siblings(
-                            elf, address, ranges,
-                            min(args.auto_expand_table, available - 1),
+                            elf, address, ranges, prefetch_limit,
                         )
                     targets = [address] + [
                         candidate for candidate in siblings
@@ -2055,10 +2077,10 @@ def main(argv=None):
                 execution_finished = time.monotonic()
                 print(f"EE native process wall: {execution_finished - execution_started:.3f}s",
                       flush=True)
-                if overlay_count and result.returncode != 1:
-                    # The runner has exited and unloaded every module. Fold
-                    # the overlays into one full library exactly once; all of
-                    # its objects are re-verified against objects.json.
+                if overlay_count and result.returncode == 0:
+                    # Only a clean guest exit warrants consolidating overlays.
+                    # On an unsupported guest operation, preserve the verified
+                    # append-only data for recovery without linking the full DLL.
                     final_library = session / f"game-translated-live-final{library.suffix}"
                     build_linked_library(
                         source_root, work, metadata_path, object_dir,
@@ -2066,9 +2088,9 @@ def main(argv=None):
                         reuse_objects=True, cache_base=library,
                     )
                     last_library = final_library
-                if last_library is not None and result.returncode != 1:
-                    # The runner has exited and unloaded its modules. Publish
-                    # the latest linked library to the normal cache atomically.
+                if last_library is not None and result.returncode == 0:
+                    # The runner has exited cleanly and unloaded its modules.
+                    # Publish the latest linked library to the normal cache atomically.
                     staged = library.with_name(library.name + ".hot-new")
                     try:
                         shutil.copy2(last_library, staged)
@@ -2096,7 +2118,7 @@ def main(argv=None):
                     print(f"EE post-replay consolidation and cache publication: "
                           f"{time.monotonic() - execution_finished:.3f}s",
                           flush=True)
-                if (last_library is not None or overlay_count) and result.returncode == 1:
+                if (last_library is not None or overlay_count) and result.returncode != 0:
                     print("run_game: not publishing failed live expansion; "
                           "use cache recovery/relink on the next run",
                           file=sys.stderr, flush=True)

@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -72,7 +73,8 @@ enum class e_guest_callback_source : uint32_t
     unknown = 0u,
     vblank_start = 1u,
     vblank_end = 2u,
-    cdvdman_read = 3u
+    cdvdman_read = 3u,
+    sifcmd = 4u
 };
 
 // Origin data is host-only and never exposed to guest IOP state.
@@ -330,7 +332,8 @@ public:
     s_guest_callback_origin make_guest_callback_origin(
         e_guest_callback_source source) const;
     bool start_guest_callback(uint32_t callback, uint32_t gp,
-        uint32_t argument, const s_guest_callback_origin& origin = {});
+        uint32_t argument, const s_guest_callback_origin& origin = {},
+        std::span<const uint32_t> packet = {});
 
     void bind_syscall(t_kernel_syscall handler);
     // INTRMAN registrations resolve actual pending device IRQs to guest

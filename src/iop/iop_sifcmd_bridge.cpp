@@ -115,8 +115,8 @@ bool c_sifcmd_bridge::install()
 {
     // Preserve original syscall entry points. Reserve separate stubs
     // for actual guest-side RPC server lifecycle operations.
-    constexpr std::array<uint16_t, 15u> ordinals = {
-        4u, 6u, 7u, 12u, 14u, 15u, 16u, 17u,
+    constexpr std::array<uint16_t, 19u> ordinals = {
+        4u, 6u, 7u, 8u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u,
         18u, 19u, 22u, 23u, 24u, 25u, 28u
     };
     for (uint16_t ordinal : ordinals)
@@ -193,6 +193,10 @@ void c_sifcmd_bridge::reset_for_reboot()
     m_installed = false;
     m_hle_bootstrapped = false;
     m_rpc_initialized = false;
+    m_user_command_table = 0u;
+    m_user_command_count = 32u;
+    m_user_command_gp = 0u;
+    m_user_commands.clear();
     m_rpc_servers.clear();
     m_rpc_clients.clear();
     m_next_iop_rpc_id = 1u;
@@ -653,6 +657,54 @@ bool c_sifcmd_bridge::handle_syscall(
 
     switch (service)
     {
+    case k_service_base + 8u: // sceSifSetCmdBuffer
+    {
+        auto& state = kernel.cpu().state();
+        const uint32_t table = state.m_gpr[4];
+        const uint32_t count = state.m_gpr[5];
+        if ((table == 0u && count != 0u) ||
+            (table != 0u && (count == 0u || count > 256u ||
+             (table & 3u) != 0u || !guest_ram_span(table, count * 8u))))
+        {
+            state.m_gpr[2] = 0u;
+            return true;
+        }
+        state.m_gpr[2] = m_user_command_table;
+        m_user_command_table = table;
+        m_user_command_count = table != 0u ? count : 32u;
+        m_user_command_gp = state.m_gpr[28];
+        m_user_commands.clear();
+        return true;
+    }
+    case k_service_base + 10u: // sceSifAddCmdHandler
+    case k_service_base + 11u: // sceSifRemoveCmdHandler
+    {
+        auto& state = kernel.cpu().state();
+        const uint32_t cid = state.m_gpr[4];
+        const bool remove = service == k_service_base + 11u;
+        const uint32_t entry = remove ? 0u : state.m_gpr[5];
+        if (cid < m_user_command_count &&
+            (entry == 0u || ((entry & 3u) == 0u && guest_ram_span(entry, 4u))))
+        {
+            const uint32_t argument = remove ? 0u : state.m_gpr[6];
+            if (m_user_command_table != 0u)
+            {
+                const uint32_t slot = m_user_command_table + cid * 8u;
+                kernel.cpu().write32(slot, entry);
+                kernel.cpu().write32(slot + 4u, argument);
+            }
+            if (entry != 0u)
+            {
+                m_user_commands[cid] = {entry, state.m_gpr[28], argument};
+            }
+            else
+            {
+                m_user_commands.erase(cid);
+            }
+        }
+        return true;
+    }
+    case k_service_base + 13u: // iSifSendCmd (older ordinal)
     case k_service_base + 12u: // sceSifSendCmd
     case k_service_base + 28u: // sceSifSendCmdIntr
     {
@@ -668,7 +720,7 @@ bool c_sifcmd_bridge::handle_syscall(
         uint32_t extra_destination = 0u;
         uint32_t extra_size = 0u;
         if (!m_initialized || m_rpc_bridge == nullptr ||
-            size < 16u || size > 64u || (size & 3u) != 0u ||
+            size < 16u || size > 112u || (size & 3u) != 0u ||
             !guest_ram_span(packet, size) ||
             !guest_ram_span(sp, 24u) ||
             !kernel.cpu().read32(sp + 16u, &extra_destination) ||
@@ -757,8 +809,7 @@ bool c_sifcmd_bridge::prepare_command(
     // DMA transfers round to 16 bytes, but the header records the
     // original 20/24-byte packet size.
     if (!m_initialized || command == nullptr ||
-        (size != 16u && size != 20u && size != 24u &&
-         size != 48u && size != 104u) ||
+        size < 16u || size > 112u || (size & 3u) != 0u ||
         words.size() < size / 4u ||
         (words[0] & 0xffu) != size ||
         words[1] != 0u)
@@ -767,6 +818,42 @@ bool c_sifcmd_bridge::prepare_command(
     }
 
     const uint32_t cid = words[2];
+
+    if (cid < m_user_command_count)
+    {
+        s_guest_command_handler handler{};
+        const auto registered = m_user_commands.find(cid);
+        if (registered != m_user_commands.end())
+        {
+            handler = registered->second;
+        }
+        else
+        {
+            handler.m_gp = m_user_command_gp;
+        }
+        if (m_user_command_table != 0u)
+        {
+            const uint32_t slot = m_user_command_table + cid * 8u;
+            if (!m_kernel.cpu().read32(slot, &handler.m_entry) ||
+                !m_kernel.cpu().read32(slot + 4u, &handler.m_argument))
+            {
+                return false;
+            }
+        }
+        if (handler.m_entry == 0u || (handler.m_entry & 3u) != 0u ||
+            !guest_ram_span(handler.m_entry, 4u) || words[0] != size)
+        {
+            return false;
+        }
+        s_command guest{};
+        guest.m_cid = cid;
+        guest.m_guest_handler = handler.m_entry;
+        guest.m_guest_handler_gp = handler.m_gp;
+        guest.m_guest_handler_argument = handler.m_argument;
+        guest.m_guest_packet.assign(words.begin(), words.begin() + size / 4u);
+        *command = std::move(guest);
+        return true;
+    }
 
     // A Rend packet is an EE-originated completion of a specific
     // pending IOP client operation, not an arbitrary incoming command.
@@ -903,6 +990,17 @@ bool c_sifcmd_bridge::prepare_command(
 
 void c_sifcmd_bridge::commit_command(const s_command& command)
 {
+    if (command.m_guest_handler != 0u)
+    {
+        const auto origin = m_kernel.make_guest_callback_origin(e_guest_callback_source::sifcmd);
+        if (!m_kernel.start_guest_callback(command.m_guest_handler,
+                command.m_guest_handler_gp, command.m_guest_handler_argument,
+                origin, command.m_guest_packet))
+        {
+            std::fprintf(stderr, "IOP SIFCMD could not schedule CID 0x%08x\n", command.m_cid);
+        }
+        return;
+    }
     if (command.m_rpc_end &&
         command.m_cid == c_sif_rpc_bridge::k_reply_cid)
     {

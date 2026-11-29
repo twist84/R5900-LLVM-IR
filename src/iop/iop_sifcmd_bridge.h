@@ -45,7 +45,11 @@ public:
         uint32_t m_rpc_server_data = 0u;
         uint32_t m_rpc_buffer = 0u;
         uint32_t m_rpc_cbuffer = 0u;
-        std::string m_reboot_argument;
+        std::string m_reboot_argument{};
+        uint32_t m_guest_handler = 0u;
+        uint32_t m_guest_handler_gp = 0u;
+        uint32_t m_guest_handler_argument = 0u;
+        std::vector<uint32_t> m_guest_packet{};
     };
 
     c_sifcmd_bridge(
@@ -136,6 +140,16 @@ private:
     std::map<uint32_t, std::deque<s_rpc_request>> m_rpc_requests;
     std::map<uint32_t, uint32_t> m_rpc_thread_queues;
     std::map<uint32_t, uint32_t> m_rpc_thread_active;
+    struct s_guest_command_handler
+    {
+        uint32_t m_entry = 0u;
+        uint32_t m_gp = 0u;
+        uint32_t m_argument = 0u;
+    };
+    uint32_t m_user_command_table = 0u;
+    uint32_t m_user_command_count = 32u;
+    uint32_t m_user_command_gp = 0u;
+    std::map<uint32_t, s_guest_command_handler> m_user_commands;
     bool m_rpc_initialized = false;
     uint32_t m_sregs[32]{};
     uint32_t m_ee_receive_address = 0u;

@@ -2645,8 +2645,9 @@ int main(int argc, char** argv)
         if (dispatch_trace_every > 1u)
         {
             std::printf(
-                "EE dispatch trace cadence: first 64, every %u, "
-                "and every non-DISPATCH/non-RETURN or failing transition "
+                "EE dispatch trace cadence: first 64 and every %u "
+                "routine dispatch/event/host yield; all other or failing "
+                "transitions "
                 "(host-only; full hotspots/history retained)\n",
                 dispatch_trace_every);
         }
@@ -3955,6 +3956,7 @@ int main(int argc, char** argv)
     uint32_t remaining = budget;
     uint64_t dispatched = 0;
     uint64_t event_yield_count = 0u;
+    uint64_t host_yield_count = 0u;
     uint32_t hot_expand_sequence = 0u;
     // Live cache-miss overlays hold only newly translated functions. They are
     // consulted after the base module reports an unowned PC, so a miss links
@@ -6617,18 +6619,28 @@ int main(int argc, char** argv)
                 ee::e_ee_exit_reason::EE_EXIT_RETURN);
         const bool routine_event_yield = reason == static_cast<uint32_t>(
             ee::e_ee_exit_reason::EE_EXIT_EVENT_YIELD);
+        const bool routine_host_yield = reason == static_cast<uint32_t>(
+            ee::e_ee_exit_reason::EE_EXIT_HOST_YIELD);
         if (routine_event_yield)
         {
             ++event_yield_count;
         }
-        const bool trace_stride_hit = routine_event_yield
-            ? dispatch_trace_every == 1u || event_yield_count <= 64u ||
-                event_yield_count % dispatch_trace_every == 0u
+        if (routine_host_yield)
+        {
+            ++host_yield_count;
+        }
+        const bool trace_stride_hit = routine_event_yield || routine_host_yield
+            ? dispatch_trace_every == 1u ||
+                (routine_event_yield ? event_yield_count : host_yield_count) <= 64u ||
+                (routine_event_yield ? event_yield_count : host_yield_count) %
+                    dispatch_trace_every == 0u
             : dispatch_trace_every == 1u || dispatched <= 64u ||
                 dispatched % dispatch_trace_every == 0u;
         if (trace && (trace_stride_hit ||
-            (!ordinary_transition && !routine_event_yield) ||
-            (status != 1u && !routine_event_yield)))
+            (!ordinary_transition && !routine_event_yield &&
+                !routine_host_yield) ||
+            (status != 1u && !routine_event_yield && !routine_host_yield) ||
+            (routine_host_yield && status == 2u)))
         {
             ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::dispatch_trace_log);
             std::printf("dispatch=%llu pc=0x%08x -> 0x%08x reason=%s(%u) status=%u\n",
@@ -6659,7 +6671,7 @@ int main(int argc, char** argv)
             }
             ++completed_loop_yields;
             runtime.m_ee_cycle_scheduler.record_scheduler_yield();
-            if (trace)
+            if (trace && trace_stride_hit)
             {
                 std::printf(
                     "EE host loop resume: count=%u/%u total=%u "
@@ -7926,6 +7938,59 @@ int main(int argc, char** argv)
                         std::fprintf(stderr, "SetupThread HLE refused unbacked stack\n");
                         break;
                     }
+                    // Disc startup supplies argc, sixteen argv pointers,
+                    // and 256 bytes of strings in the CRT's argument area.
+                    const uint32_t args_address =
+                        static_cast<uint32_t>(cpu.m_gpr[7].m_lo);
+                    if (disc_folder_path != nullptr && args_address != 0u)
+                    {
+                        std::error_code error;
+                        const auto disc = std::filesystem::absolute(disc_folder_path, error);
+                        if (error)
+                        {
+                            std::fprintf(stderr, "SetupThread HLE could not resolve disc folder\n");
+                            break;
+                        }
+                        const auto elf = std::filesystem::absolute(elf_path, error);
+                        const auto relative = elf.lexically_normal()
+                            .lexically_relative(disc.lexically_normal());
+                        if (!error && !relative.empty() && relative != "." &&
+                            *relative.begin() != "..")
+                        {
+                            constexpr uint32_t strings_offset = 17u * 4u;
+                            constexpr uint32_t strings_capacity = 256u;
+                            constexpr uint32_t args_size = strings_offset + strings_capacity;
+                            std::string boot_path = relative.generic_string();
+                            std::replace(boot_path.begin(), boot_path.end(), '/', '\\');
+                            boot_path.insert(0u, "cdrom0:\\");
+                            if (!boot_path.ends_with(";1"))
+                            {
+                                boot_path += ";1";
+                            }
+                            if (boot_path.size() >= strings_capacity ||
+                                (args_address & 3u) != 0u ||
+                                !memory->contains(args_address, args_size))
+                            {
+                                std::fprintf(stderr, "SetupThread HLE refused disc boot argument area\n");
+                                break;
+                            }
+                            for (uint32_t offset = 0u; offset < args_size; offset += 4u)
+                            {
+                                memory->write32(args_address + offset, 0u);
+                            }
+                            memory->write32(args_address, 1u);
+                            memory->write32(args_address + 4u, args_address + strings_offset);
+                            for (uint32_t offset = 0u; offset < boot_path.size(); ++offset)
+                            {
+                                memory->write8(args_address + strings_offset + offset,
+                                    static_cast<uint8_t>(boot_path[offset]));
+                            }
+                            if (trace)
+                            {
+                                std::printf("HLE SetupThread disc argv[0]: %s\n", boot_path.c_str());
+                            }
+                        }
+                    }
                     startup_stack_top = new_stack;
                     startup_stack_size = requested_size;
                     startup_thread_set = true;
@@ -7947,20 +8012,20 @@ int main(int argc, char** argv)
                         static_cast<uint32_t>(cpu.m_gpr[4].m_lo);
                     const uint32_t request_size =
                         static_cast<uint32_t>(cpu.m_gpr[5].m_lo);
-                    const uint64_t aligned_base =
-                        (static_cast<uint64_t>(request_base) + 15u) & ~15ull;
-                    const uint64_t limit = startup_thread_set
-                        ? static_cast<uint64_t>(startup_stack_top - startup_stack_size)
-                        : k_ee_ram_size;
+                    const uint32_t stack_bottom = startup_stack_top - startup_stack_size;
                     const uint64_t heap_end = request_size == 0xffffffffu
-                        ? limit : aligned_base + request_size;
-
-                    if (!startup_thread_set ||
-                        aligned_base > limit ||
-                        heap_end < aligned_base ||
-                        heap_end > limit)
+                        ? stack_bottom : static_cast<uint64_t>(request_base) + request_size;
+                    // An explicitly sized heap may sit on either side of the
+                    // startup stack. Only the auto-sized heap ends at its base.
+                    const bool overlaps_stack = heap_end > request_base &&
+                        request_base < startup_stack_top && heap_end > stack_bottom;
+                    if (!startup_thread_set || heap_end < request_base ||
+                        heap_end > k_ee_ram_size || overlaps_stack)
                     {
-                        std::fprintf(stderr, "SetupHeap HLE refused overlapping heap/stack\n");
+                        std::fprintf(stderr,
+                            "SetupHeap HLE refused heap base=0x%08x size=0x%08x "
+                            "stack=[0x%08x,0x%08x)\n", request_base, request_size,
+                            stack_bottom, startup_stack_top);
                         break;
                     }
                     // SetupHeap records the process-wide EE heap boundary.
@@ -7985,8 +8050,7 @@ int main(int argc, char** argv)
                         std::printf(
                             "HLE SetupHeap: base=0x%08x end=0x%08x "
                             "size=0x%08x\n",
-                            static_cast<uint32_t>(aligned_base),
-                            static_cast<uint32_t>(heap_end), request_size
+                            request_base, heap_end32, request_size
                         );
                     }
                 }

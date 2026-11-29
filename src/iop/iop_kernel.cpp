@@ -978,13 +978,14 @@ s_guest_callback_origin c_kernel::make_guest_callback_origin(
 
 bool c_kernel::start_guest_callback(
     uint32_t callback, uint32_t gp, uint32_t argument,
-    const s_guest_callback_origin& origin
+    const s_guest_callback_origin& origin,
+    std::span<const uint32_t> packet
 )
 {
     const uint32_t region = callback & 0xe0000000u;
     const uint32_t physical = callback & 0x1fffffffu;
     uint32_t opcode = 0u;
-    if (m_rom0_boot_active || callback == 0u ||
+    if (m_rom0_boot_active || packet.size_bytes() > 112u || callback == 0u ||
         (callback & 3u) != 0u ||
         (region != 0u && region != 0x80000000u &&
          region != 0xa0000000u) ||
@@ -1003,8 +1004,26 @@ bool c_kernel::start_guest_callback(
     s_kernel_thread& thread = m_threads.at(id);
     thread.m_hle_guest_callback = true;
     thread.m_callback_origin = origin;
-    thread.m_cpu.m_gpr[31] = k_hle_callback_return_pc;
-    return start_thread(id);
+    if (!packet.empty())
+    {
+        // Each scheduled command owns its input even if another DMA
+        // overwrites the shared SIF command buffer before it runs.
+        const uint32_t address = thread.m_cpu.m_gpr[29] -
+            ((static_cast<uint32_t>(packet.size_bytes()) + 15u) & ~15u);
+        for (uint32_t index = 0u; index < packet.size(); ++index)
+        {
+            m_cpu.write32(address + index * 4u, packet[index]);
+        }
+        thread.m_cpu.m_gpr[29] = address - 16u;
+        thread.m_cpu.m_gpr[4] = address;
+        thread.m_cpu.m_gpr[5] = argument;
+    }
+    if (!start_thread(id))
+    {
+        (void)delete_thread(id);
+        return false;
+    }
+    return true;
 }
 
 bool c_kernel::set_alarm(
