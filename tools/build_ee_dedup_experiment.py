@@ -200,7 +200,7 @@ def main():
                         help="also link an experimental library in the new directory")
     args = parser.parse_args()
     try:
-        if os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             raise ValueError("disable native ALU certificates for this experiment")
         receipt = stage(args.ir, args.objects, args.shadow, args.output)
         print(f"EE dedup: {len(receipt['removed'])} modules excluded; "

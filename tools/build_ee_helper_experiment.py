@@ -278,7 +278,7 @@ def main():
                         help="extend a prior shared observation experiment with the reached counter")
     args = parser.parse_args()
     try:
-        if not 1 <= args.jobs <= 16 or os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if not 1 <= args.jobs <= 16 or os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             raise ValueError("invalid jobs or enabled native ALU certificates")
         receipt = stage(args.ir, args.experiment, args.inventory, args.output, args.jobs, args.share_counter)
         path = args.output / "helper-plan.json"

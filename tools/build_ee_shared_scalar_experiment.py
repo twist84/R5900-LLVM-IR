@@ -1396,7 +1396,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args()
     try:
-        if os.name != "nt" or not 1 <= args.jobs <= 16 or os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if os.name != "nt" or not 1 <= args.jobs <= 16 or os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             raise ValueError("Windows experiment requires 1–16 jobs and disabled certificates")
         result = stage(args)
         print(f"EE experiment: {result['executable_saving']:,} executable bytes saved", flush=True)

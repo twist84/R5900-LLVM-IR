@@ -89,9 +89,9 @@ def main():
     make_sif_handshake_elf(elf)
 
     env = os.environ.copy()
-    env["SDBZ_IOP_ROM0"] = str(rom0)
+    env["PS2_IOP_ROM0"] = str(rom0)
     # Verify the actual default, not a testing-only quantum override.
-    env.pop("SDBZ_IOP_ROM0_QUANTUM", None)
+    env.pop("PS2_IOP_ROM0_QUANTUM", None)
     command = [
         sys.executable, str(source / "tools" / "run_game.py"),
         str(elf), "--build-dir", str(build),

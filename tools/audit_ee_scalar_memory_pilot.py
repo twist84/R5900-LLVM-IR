@@ -527,7 +527,7 @@ def main():
         if linking:
             if args.expand_from and output.is_relative_to(args.expand_from.resolve()):
                 raise ValueError("use an output outside the scalar parent")
-            if os.name != "nt" or os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+            if os.name != "nt" or os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
                 raise ValueError("promotion requires Windows and disabled certificates")
             args.output = output
         report = audit(args)

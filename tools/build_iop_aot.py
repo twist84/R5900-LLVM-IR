@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Build one ahead-of-time library per IOP IRX module from a runner capture.
 
-1. Capture: run the game once with SDBZ_IOP_AOT_CAPTURE=CAPTURE_DIR. Every
+1. Capture: run the game once with PS2_IOP_AOT_CAPTURE=CAPTURE_DIR. Every
    loaded IRX writes NAME@BASE.bin (relocated, linked .text) and .json.
 2. This script: iop_recomp (C++) translates each module to LLVM IR
    (NAME@BASE.ll + NAME@BASE.table.ll), clang compiles the IR, and lld links
    OUT/modules/IRX_NAME.dll (.so elsewhere) -- one library per module.
    Multiple captured variants of one name receive collision suffixes.
    Modules are built in parallel.
-3. Run the game with SDBZ_IOP_AOT=OUT/modules. The runtime loads every
+3. Run the game with PS2_IOP_AOT=OUT/modules. The runtime loads every
    library in the directory; each module activates only when its bytes in
    IOP RAM match the capture, otherwise it is interpreted.
 

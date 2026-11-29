@@ -268,7 +268,7 @@ def main():
     parser.add_argument("--link", action="store_true")
     args = parser.parse_args()
     try:
-        if not 1 <= args.jobs <= 16 or os.name != "nt" or os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if not 1 <= args.jobs <= 16 or os.name != "nt" or os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             raise ValueError("Windows experiment requires 1–16 jobs and disabled certificates")
         receipt = stage(args.ir, args.experiment, args.counter_experiment, args.inventory, args.output, args.jobs)
         path = args.output / "helper-plan.json"

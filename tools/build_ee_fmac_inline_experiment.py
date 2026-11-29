@@ -103,7 +103,7 @@ def stage(selection, ir, profile, output, mode="inline", jobs=8):
     if (output.exists() or output.is_relative_to(ir.parent)
             or output.is_relative_to(profile)):
         raise ValueError("use a fresh output outside the translation cache")
-    if os.name != "nt" or os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+    if os.name != "nt" or os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
         raise ValueError("Windows native pilot requires disabled ALU certificates")
     meta_bytes = (ir / "ee_functions.json").read_bytes()
     translation = json.loads((profile / "translation-cache.json").read_bytes())

@@ -149,8 +149,8 @@ def main():
     make_guest_dma5_callback_elf(elf)
 
     env = os.environ.copy()
-    env["SDBZ_IOP_ROM0"] = str(rom0)
-    env.pop("SDBZ_IOP_ROM0_QUANTUM", None)
+    env["PS2_IOP_ROM0"] = str(rom0)
+    env.pop("PS2_IOP_ROM0_QUANTUM", None)
     command = [
         sys.executable, str(source / "tools" / "run_game.py"),
         str(elf), "--build-dir", str(build),
