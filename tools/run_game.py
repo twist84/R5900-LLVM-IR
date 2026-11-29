@@ -2034,15 +2034,11 @@ def main(argv=None):
                     replacement = session / f"game-translated-live-{sequence:04d}{suffix}"
                     # Never overwrite the DLL loaded by a running Windows
                     # process. Each new generation is a unique host library.
-                    # Live O5 batches may contain large guest functions.
-                    # Keep verification serial so --emit-jobs cannot multiply
-                    # peak memory across LLVM worker processes.
-                    live_emit_jobs = 1
                     if use_overlays:
                         # Emit only the new objects, then link them alone.
                         build_linked_library(
                             source_root, work, metadata_path, object_dir,
-                            None, args.emit_opt, emit_jobs=live_emit_jobs,
+                            None, args.emit_opt, emit_jobs=args.emit_jobs,
                             appended_ir=new_modules, emit_only=True,
                         )
                         build_overlay_library(
@@ -2054,7 +2050,7 @@ def main(argv=None):
                         build_linked_library(
                             source_root, work, metadata_path, object_dir,
                             replacement, args.emit_opt, pdb=args.pdb,
-                            emit_jobs=live_emit_jobs, appended_ir=new_modules,
+                            emit_jobs=args.emit_jobs, appended_ir=new_modules,
                             cache_base=library
                         )
                     if (translation_inputs(elf, recomp, source_root) != inputs or
