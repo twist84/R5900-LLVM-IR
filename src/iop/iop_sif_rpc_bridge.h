@@ -2,6 +2,7 @@
 
 #include "iop_disc_loader.h"
 #include "iop_cdvd.h"
+#include "iop_folder_sector_source.h"
 #include "iop_sifcmd_bridge.h"
 #include "ee_dmac.h"
 #include "ee_memory.h"
@@ -79,6 +80,9 @@ public:
         bool m_deferred_bind = false;
         bool m_missing_bind_server = false;
         uint32_t m_fileio_completion_area = 0u;
+        uint32_t m_fileio_semaphore = 0u;
+        uint32_t m_fileio_result_address = 0u;
+        uint32_t m_fileio_open_flags = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
         std::vector<uint8_t> m_cdvd_bytes;
@@ -260,6 +264,8 @@ private:
     bool m_loadfile_version_known = false;
     uint8_t m_loadfile_version[4]{};
     uint32_t m_fileio_completion_area = 0u;
+    // Open descriptors are backed by entries in the mounted disc catalogue.
+    std::map<uint32_t, s_folder_file_info> m_fileio_files;
     uint32_t m_cdvd_stream_position = 0u;
     std::deque<s_reply> m_replies;
     std::deque<s_deferred_bind> m_deferred_binds;
