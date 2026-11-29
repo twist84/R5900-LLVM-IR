@@ -7,9 +7,9 @@ SRCS="src/ee/decoder.cpp src/ee/opcode_tables.cpp src/ee/function_analyzer.cpp s
 INC="-Iinclude -Iinclude/ee -Isrc/llvm -Isrc/lift -Isrc/runtime"
 CXX=${CXX:-g++}
 mkdir -p build/recompiled
-$CXX -std=c++23 -O1 $INC -o build/ee_smoke_test tests/smoke/smoke_test.cpp tests/smoke/native_smoke.cpp $SRCS
-$CXX -std=c++23 -O1 $INC -o build/ee_recomp src/tools/ee_recomp_main.cpp src/ee/ee_recomp.cpp $SRCS
-$CXX -std=c++23 -O1 -Wall -Wextra $INC -o build/ee_decoder_test \
+$CXX -std=c++23 -O1 -Werror $INC -o build/ee_smoke_test tests/smoke/smoke_test.cpp tests/smoke/native_smoke.cpp $SRCS
+$CXX -std=c++23 -O1 -Werror $INC -o build/ee_recomp src/tools/ee_recomp_main.cpp src/ee/ee_recomp.cpp $SRCS
+$CXX -std=c++23 -O1 -Werror -Wall -Wextra $INC -o build/ee_decoder_test \
     tests/decoder/decoder_test.cpp src/ee/decoder.cpp \
     src/ee/function_analyzer.cpp src/ee/recompiled_functions.cpp \
     src/elf/elf_loader.cpp src/lift/instruction_lifter.cpp

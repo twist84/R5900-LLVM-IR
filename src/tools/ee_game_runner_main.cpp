@@ -2839,8 +2839,12 @@ int main(int argc, char** argv)
     }
 #endif
 #ifdef EE_ENABLE_WEBGPU
-    std::unique_ptr<FILE, decltype(&std::fclose)> gs_field_probe_file(
-        nullptr, &std::fclose);
+    const auto close_field_probe = [](FILE* file)
+    {
+        std::fclose(file);
+    };
+    std::unique_ptr<FILE, decltype(close_field_probe)> gs_field_probe_file(
+        nullptr, close_field_probe);
     s_gs_field_probe gs_field_probe{};
     if (gs_field_probe_path != nullptr)
     {

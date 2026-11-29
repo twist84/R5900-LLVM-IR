@@ -25,7 +25,7 @@ if(NOT TARGET mips_ir_lifter)
     include(FetchContent)
     FetchContent_Declare(mips_shared
         GIT_REPOSITORY https://github.com/twist84/MIPS-To-LLVM-IR-To-C.git
-        GIT_TAG 02ff87438ac8c9e8f3e532699ad9e123fa53303b
+        GIT_TAG 0ccb191e1fa08ce5ec5d4c937f92536dbff4ca32
         GIT_SUBMODULES ""
         SOURCE_SUBDIR common)
     FetchContent_MakeAvailable(mips_shared)
@@ -1292,15 +1292,10 @@ foreach(target IN LISTS EE_PROJECT_TARGETS)
     endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/W3>")
-        if(EE_MSVC_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/WX>")
-        endif()
-    elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$" AND EE_CLANG_WARNINGS_AS_ERRORS)
-        # clang-cl requires the MSVC driver spelling; clang++ uses -Werror.
-        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/WX>")
-        else()
-            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-Werror>")
-        endif()
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR "${EE_MSVC_WARNINGS_AS_ERRORS}")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR "${EE_CLANG_WARNINGS_AS_ERRORS}")
+    else()
+        set_property(TARGET ${target} PROPERTY COMPILE_WARNING_AS_ERROR ON)
     endif()
 endforeach()
