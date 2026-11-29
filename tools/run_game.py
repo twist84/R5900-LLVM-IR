@@ -2055,10 +2055,10 @@ def main(argv=None):
                 execution_finished = time.monotonic()
                 print(f"EE native process wall: {execution_finished - execution_started:.3f}s",
                       flush=True)
-                if overlay_count and result.returncode != 1:
-                    # The runner has exited and unloaded every module. Fold
-                    # the overlays into one full library exactly once; all of
-                    # its objects are re-verified against objects.json.
+                if overlay_count and result.returncode == 0:
+                    # Only a clean guest exit warrants consolidating overlays.
+                    # On an unsupported guest operation, preserve the verified
+                    # append-only data for recovery without linking the full DLL.
                     final_library = session / f"game-translated-live-final{library.suffix}"
                     build_linked_library(
                         source_root, work, metadata_path, object_dir,
@@ -2066,9 +2066,9 @@ def main(argv=None):
                         reuse_objects=True, cache_base=library,
                     )
                     last_library = final_library
-                if last_library is not None and result.returncode != 1:
-                    # The runner has exited and unloaded its modules. Publish
-                    # the latest linked library to the normal cache atomically.
+                if last_library is not None and result.returncode == 0:
+                    # The runner has exited cleanly and unloaded its modules.
+                    # Publish the latest linked library to the normal cache atomically.
                     staged = library.with_name(library.name + ".hot-new")
                     try:
                         shutil.copy2(last_library, staged)
@@ -2096,7 +2096,7 @@ def main(argv=None):
                     print(f"EE post-replay consolidation and cache publication: "
                           f"{time.monotonic() - execution_finished:.3f}s",
                           flush=True)
-                if (last_library is not None or overlay_count) and result.returncode == 1:
+                if (last_library is not None or overlay_count) and result.returncode != 0:
                     print("run_game: not publishing failed live expansion; "
                           "use cache recovery/relink on the next run",
                           file=sys.stderr, flush=True)
