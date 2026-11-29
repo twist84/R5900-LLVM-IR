@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 4.5.1)
 project(ps2_recompiler LANGUAGES C CXX)
 
+# The superproject may own the PS2 test suite and host tooling. Standalone
+# builds retain the local directories and their existing behaviour.
+set(R5900_TESTS_DIR "${PROJECT_SOURCE_DIR}/tests" CACHE PATH "R5900 test sources")
+set(R5900_TOOLS_DIR "${PROJECT_SOURCE_DIR}/tools" CACHE PATH "R5900 host tooling")
+set(R5900_WORKSPACE_DIR "${PROJECT_SOURCE_DIR}" CACHE PATH "R5900 workspace for generated assets")
+
 option(EE_MSVC_WARNINGS_AS_ERRORS "Treat project MSVC compiler warnings as errors" ON)
 option(EE_CLANG_WARNINGS_AS_ERRORS "Treat project Clang compiler warnings as errors" ON)
 
@@ -25,7 +31,7 @@ if(NOT TARGET mips_ir_lifter)
     include(FetchContent)
     FetchContent_Declare(mips_shared
         GIT_REPOSITORY https://github.com/twist84/MIPS-To-LLVM-IR-To-C.git
-        GIT_TAG 0ccb191e1fa08ce5ec5d4c937f92536dbff4ca32
+        GIT_TAG c428ddee638d036c6eb71cd5a576f26ed1855606
         GIT_SUBMODULES ""
         SOURCE_SUBDIR common)
     FetchContent_MakeAvailable(mips_shared)
@@ -112,83 +118,83 @@ add_library(iop_cpu STATIC
     src/iop/iop_sif_rpc_bridge.cpp
 )
 target_include_directories(iop_cpu PUBLIC ${PROJECT_SOURCE_DIR}/src/iop)
-add_executable(iop_cpu_test tests/smoke/iop_cpu_test.cpp)
+add_executable(iop_cpu_test ${R5900_TESTS_DIR}/smoke/iop_cpu_test.cpp)
 target_link_libraries(iop_cpu_test PRIVATE iop_cpu)
 add_executable(iop_guest_fault_probe_test
-    tests/smoke/iop_guest_fault_probe_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/iop_guest_fault_probe_test.cpp)
 target_link_libraries(iop_guest_fault_probe_test PRIVATE iop_cpu)
-add_executable(iop_rom0_boot_test tests/smoke/iop_rom0_boot_test.cpp)
+add_executable(iop_rom0_boot_test ${R5900_TESTS_DIR}/smoke/iop_rom0_boot_test.cpp)
 target_link_libraries(iop_rom0_boot_test PRIVATE iop_cpu)
-add_executable(iop_hw_test tests/smoke/iop_hw_test.cpp)
+add_executable(iop_hw_test ${R5900_TESTS_DIR}/smoke/iop_hw_test.cpp)
 target_link_libraries(iop_hw_test PRIVATE iop_cpu)
-add_executable(iop_timer5_exception_test tests/smoke/iop_timer5_exception_test.cpp)
+add_executable(iop_timer5_exception_test ${R5900_TESTS_DIR}/smoke/iop_timer5_exception_test.cpp)
 target_link_libraries(iop_timer5_exception_test PRIVATE iop_cpu)
-add_executable(iop_dma_icr_test tests/smoke/iop_dma_icr_test.cpp)
+add_executable(iop_dma_icr_test ${R5900_TESTS_DIR}/smoke/iop_dma_icr_test.cpp)
 target_link_libraries(iop_dma_icr_test PRIVATE iop_cpu)
-add_executable(iop_dma_global_enable_test tests/smoke/iop_dma_global_enable_test.cpp)
+add_executable(iop_dma_global_enable_test ${R5900_TESTS_DIR}/smoke/iop_dma_global_enable_test.cpp)
 target_link_libraries(iop_dma_global_enable_test PRIVATE iop_cpu)
-add_executable(iop_dma_sif_channels_test tests/smoke/iop_dma_sif_channels_test.cpp)
+add_executable(iop_dma_sif_channels_test ${R5900_TESTS_DIR}/smoke/iop_dma_sif_channels_test.cpp)
 target_link_libraries(iop_dma_sif_channels_test PRIVATE iop_cpu)
-add_executable(sif1_dma_registers_test tests/smoke/sif1_dma_registers_test.cpp)
+add_executable(sif1_dma_registers_test ${R5900_TESTS_DIR}/smoke/sif1_dma_registers_test.cpp)
 target_link_libraries(sif1_dma_registers_test PRIVATE iop_cpu ee_core)
-add_executable(sif1_ee_to_iop_test tests/smoke/sif1_ee_to_iop_test.cpp)
+add_executable(sif1_ee_to_iop_test ${R5900_TESTS_DIR}/smoke/sif1_ee_to_iop_test.cpp)
 target_link_libraries(sif1_ee_to_iop_test PRIVATE iop_cpu ee_core)
-add_executable(sif1_ee_chain_test tests/smoke/sif1_ee_chain_test.cpp)
+add_executable(sif1_ee_chain_test ${R5900_TESTS_DIR}/smoke/sif1_ee_chain_test.cpp)
 target_link_libraries(sif1_ee_chain_test PRIVATE iop_cpu ee_core)
-add_executable(sif0_iop_to_ee_test tests/smoke/sif0_iop_to_ee_test.cpp)
+add_executable(sif0_iop_to_ee_test ${R5900_TESTS_DIR}/smoke/sif0_iop_to_ee_test.cpp)
 target_link_libraries(sif0_iop_to_ee_test PRIVATE iop_cpu ee_core)
-add_executable(sif_dma_roundtrip_test tests/smoke/sif_dma_roundtrip_test.cpp)
+add_executable(sif_dma_roundtrip_test ${R5900_TESTS_DIR}/smoke/sif_dma_roundtrip_test.cpp)
 target_link_libraries(sif_dma_roundtrip_test PRIVATE iop_cpu ee_core)
-add_executable(sif0_dma_invalid_tags_test tests/smoke/sif0_dma_invalid_tags_test.cpp)
+add_executable(sif0_dma_invalid_tags_test ${R5900_TESTS_DIR}/smoke/sif0_dma_invalid_tags_test.cpp)
 target_link_libraries(sif0_dma_invalid_tags_test PRIVATE iop_cpu ee_core)
-add_executable(sif1_dma_invalid_tags_test tests/smoke/sif1_dma_invalid_tags_test.cpp)
+add_executable(sif1_dma_invalid_tags_test ${R5900_TESTS_DIR}/smoke/sif1_dma_invalid_tags_test.cpp)
 target_link_libraries(sif1_dma_invalid_tags_test PRIVATE iop_cpu ee_core)
-add_executable(iop_sif_handoff_test tests/smoke/iop_sif_handoff_test.cpp)
+add_executable(iop_sif_handoff_test ${R5900_TESTS_DIR}/smoke/iop_sif_handoff_test.cpp)
 target_link_libraries(iop_sif_handoff_test PRIVATE iop_cpu)
-add_executable(iop_sif_mmio_link_test tests/smoke/iop_sif_mmio_link_test.cpp)
+add_executable(iop_sif_mmio_link_test ${R5900_TESTS_DIR}/smoke/iop_sif_mmio_link_test.cpp)
 target_link_libraries(iop_sif_mmio_link_test PRIVATE iop_cpu ee_core)
 add_executable(iop_rom0_runner src/tools/iop_rom0_runner_main.cpp)
 target_link_libraries(iop_rom0_runner PRIVATE iop_cpu)
 add_executable(iop_rom0_sif_integration src/tools/iop_rom0_sif_integration_main.cpp)
 target_link_libraries(iop_rom0_sif_integration PRIVATE iop_cpu ee_core)
-add_executable(iop_irx_loader_test tests/smoke/iop_irx_loader_test.cpp)
+add_executable(iop_irx_loader_test ${R5900_TESTS_DIR}/smoke/iop_irx_loader_test.cpp)
 target_link_libraries(iop_irx_loader_test PRIVATE iop_cpu)
-add_executable(iop_irx_export_link_test tests/smoke/iop_irx_export_link_test.cpp)
+add_executable(iop_irx_export_link_test ${R5900_TESTS_DIR}/smoke/iop_irx_export_link_test.cpp)
 target_link_libraries(iop_irx_export_link_test PRIVATE iop_cpu)
-add_executable(iop_sysclib_memory_test tests/smoke/iop_sysclib_memory_test.cpp)
+add_executable(iop_sysclib_memory_test ${R5900_TESTS_DIR}/smoke/iop_sysclib_memory_test.cpp)
 target_link_libraries(iop_sysclib_memory_test PRIVATE iop_cpu)
-add_executable(iop_sysclib_string_test tests/smoke/iop_sysclib_string_test.cpp)
+add_executable(iop_sysclib_string_test ${R5900_TESTS_DIR}/smoke/iop_sysclib_string_test.cpp)
 target_link_libraries(iop_sysclib_string_test PRIVATE iop_cpu)
-add_executable(iop_sysclib_ctype_test tests/smoke/iop_sysclib_ctype_test.cpp)
+add_executable(iop_sysclib_ctype_test ${R5900_TESTS_DIR}/smoke/iop_sysclib_ctype_test.cpp)
 target_link_libraries(iop_sysclib_ctype_test PRIVATE iop_cpu)
-add_executable(iop_kernel_hle_bridge_test tests/smoke/iop_kernel_hle_bridge_test.cpp)
+add_executable(iop_kernel_hle_bridge_test ${R5900_TESTS_DIR}/smoke/iop_kernel_hle_bridge_test.cpp)
 target_link_libraries(iop_kernel_hle_bridge_test PRIVATE iop_cpu)
-add_executable(iop_scheduler_cache_test tests/smoke/iop_scheduler_cache_test.cpp)
+add_executable(iop_scheduler_cache_test ${R5900_TESTS_DIR}/smoke/iop_scheduler_cache_test.cpp)
 target_link_libraries(iop_scheduler_cache_test PRIVATE iop_cpu)
-add_executable(iop_kernel_test tests/smoke/iop_kernel_test.cpp)
+add_executable(iop_kernel_test ${R5900_TESTS_DIR}/smoke/iop_kernel_test.cpp)
 target_link_libraries(iop_kernel_test PRIVATE iop_cpu)
-add_executable(iop_sifman_bridge_test tests/smoke/iop_sifman_bridge_test.cpp)
+add_executable(iop_sifman_bridge_test ${R5900_TESTS_DIR}/smoke/iop_sifman_bridge_test.cpp)
 target_link_libraries(iop_sifman_bridge_test PRIVATE iop_cpu ee_core)
-add_executable(iop_sif_dma_test tests/smoke/iop_sif_dma_test.cpp)
+add_executable(iop_sif_dma_test ${R5900_TESTS_DIR}/smoke/iop_sif_dma_test.cpp)
 target_link_libraries(iop_sif_dma_test PRIVATE iop_cpu ee_core)
-add_executable(iop_sif1_bridge_test tests/smoke/iop_sif1_bridge_test.cpp)
+add_executable(iop_sif1_bridge_test ${R5900_TESTS_DIR}/smoke/iop_sif1_bridge_test.cpp)
 target_link_libraries(iop_sif1_bridge_test PRIVATE iop_cpu ee_core)
-add_executable(iop_sifcmd_bridge_test tests/smoke/iop_sifcmd_bridge_test.cpp)
+add_executable(iop_sifcmd_bridge_test ${R5900_TESTS_DIR}/smoke/iop_sifcmd_bridge_test.cpp)
 target_link_libraries(iop_sifcmd_bridge_test PRIVATE iop_cpu ee_core)
-add_executable(iop_disc_loader_test tests/smoke/iop_disc_loader_test.cpp)
+add_executable(iop_disc_loader_test ${R5900_TESTS_DIR}/smoke/iop_disc_loader_test.cpp)
 target_link_libraries(iop_disc_loader_test PRIVATE iop_cpu)
-add_executable(iop_cdvd_test tests/smoke/iop_cdvd_test.cpp)
+add_executable(iop_cdvd_test ${R5900_TESTS_DIR}/smoke/iop_cdvd_test.cpp)
 target_link_libraries(iop_cdvd_test PRIVATE iop_cpu)
-add_executable(iop_folder_sector_source_test tests/smoke/iop_folder_sector_source_test.cpp)
+add_executable(iop_folder_sector_source_test ${R5900_TESTS_DIR}/smoke/iop_folder_sector_source_test.cpp)
 target_link_libraries(iop_folder_sector_source_test PRIVATE iop_cpu)
-add_executable(iop_cdvdman_bridge_test tests/smoke/iop_cdvdman_bridge_test.cpp)
+add_executable(iop_cdvdman_bridge_test ${R5900_TESTS_DIR}/smoke/iop_cdvdman_bridge_test.cpp)
 target_link_libraries(iop_cdvdman_bridge_test PRIVATE iop_cpu ee_core)
-add_executable(iop_sif_rpc_bridge_test tests/smoke/iop_sif_rpc_bridge_test.cpp)
+add_executable(iop_sif_rpc_bridge_test ${R5900_TESTS_DIR}/smoke/iop_sif_rpc_bridge_test.cpp)
 target_link_libraries(iop_sif_rpc_bridge_test PRIVATE iop_cpu ee_core)
 
 add_executable(ee_smoke_test
-    tests/smoke/smoke_test.cpp
-    tests/smoke/native_smoke.cpp
+    ${R5900_TESTS_DIR}/smoke/smoke_test.cpp
+    ${R5900_TESTS_DIR}/smoke/native_smoke.cpp
 )
 target_link_libraries(ee_smoke_test PRIVATE ee_core)
 
@@ -196,7 +202,7 @@ target_link_libraries(ee_smoke_test PRIVATE ee_core)
 # deliberately not described as LLVM IR object emission: the actual LLVM text
 # path is verified separately by tools/verify_ir.py when llvmlite is available.
 add_library(ee_native_smoke_object OBJECT EXCLUDE_FROM_ALL
-    tests/smoke/native_smoke.cpp)
+    ${R5900_TESTS_DIR}/smoke/native_smoke.cpp)
 # Use the configured C++ language mode and compiler driver for this legacy
 # object too, instead of a separate GNU-only compiler command.
 add_custom_command(
@@ -214,66 +220,66 @@ add_custom_target(ee_emit_obj DEPENDS
 )
 
 add_executable(ee_multi_test
-    tests/smoke/multi_function_test.cpp
+    ${R5900_TESTS_DIR}/smoke/multi_function_test.cpp
 )
 target_link_libraries(ee_multi_test PRIVATE ee_core)
 
 # Function entry discovery, including conservative CFG constant propagation
 # for static JALR call targets.
 add_executable(ee_function_discovery_test
-    tests/smoke/function_discovery_test.cpp
+    ${R5900_TESTS_DIR}/smoke/function_discovery_test.cpp
 )
 target_link_libraries(ee_function_discovery_test PRIVATE ee_core)
 
 # Host-side PC-based dispatcher regression tests.
-add_executable(ee_dispatcher_test tests/smoke/dispatcher_test.cpp)
+add_executable(ee_dispatcher_test ${R5900_TESTS_DIR}/smoke/dispatcher_test.cpp)
 target_link_libraries(ee_dispatcher_test PRIVATE ee_core)
 
-add_executable(ee_dispatch_interrupt_test tests/smoke/ee_dispatch_interrupt_test.cpp)
+add_executable(ee_dispatch_interrupt_test ${R5900_TESTS_DIR}/smoke/ee_dispatch_interrupt_test.cpp)
 target_link_libraries(ee_dispatch_interrupt_test PRIVATE ee_core)
-add_executable(ee_cop0_write_test tests/smoke/ee_cop0_write_test.cpp)
+add_executable(ee_cop0_write_test ${R5900_TESTS_DIR}/smoke/ee_cop0_write_test.cpp)
 target_link_libraries(ee_cop0_write_test PRIVATE ee_core)
 
 # VU0 transfer scheduler contract and architectural state regression tests.
-add_executable(ee_vu0_runtime_test tests/smoke/vu0_runtime_test.cpp)
+add_executable(ee_vu0_runtime_test ${R5900_TESTS_DIR}/smoke/vu0_runtime_test.cpp)
 target_link_libraries(ee_vu0_runtime_test PRIVATE ee_core)
 
 # Authentic SDBZ US COP2 matrix macro and VU0 FMAC regression.
-add_executable(ee_vu0_macro_fmac_test tests/smoke/vu0_macro_fmac_test.cpp)
+add_executable(ee_vu0_macro_fmac_test ${R5900_TESTS_DIR}/smoke/vu0_macro_fmac_test.cpp)
 target_link_libraries(ee_vu0_macro_fmac_test PRIVATE ee_core)
 
 # Native-lowered VU0 indexed memory macros and fail-closed edge cases.
-add_executable(ee_vu0_indexed_macro_test tests/smoke/ee_vu0_indexed_macro_test.cpp)
+add_executable(ee_vu0_indexed_macro_test ${R5900_TESTS_DIR}/smoke/ee_vu0_indexed_macro_test.cpp)
 target_link_libraries(ee_vu0_indexed_macro_test PRIVATE ee_core)
 
-add_executable(ee_vsync_flag_test tests/smoke/ee_vsync_flag_test.cpp)
+add_executable(ee_vsync_flag_test ${R5900_TESTS_DIR}/smoke/ee_vsync_flag_test.cpp)
 target_link_libraries(ee_vsync_flag_test PRIVATE ee_core)
 
 # Cycle-driven GS field events, without a synthetic runtime VBlank producer.
-add_executable(ee_scanout_clock_test tests/smoke/ee_scanout_clock_test.cpp)
+add_executable(ee_scanout_clock_test ${R5900_TESTS_DIR}/smoke/ee_scanout_clock_test.cpp)
 target_link_libraries(ee_scanout_clock_test PRIVATE ee_core)
-add_executable(ee_host_timer_deadline_test tests/smoke/ee_host_timer_deadline_test.cpp)
+add_executable(ee_host_timer_deadline_test ${R5900_TESTS_DIR}/smoke/ee_host_timer_deadline_test.cpp)
 target_include_directories(ee_host_timer_deadline_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 target_link_libraries(ee_host_timer_deadline_test PRIVATE ee_core)
 
 # Isolated, uncalibrated R5900 issue-timing probe; never drives GS events.
-add_executable(ee_issue_timing_probe_test tests/smoke/ee_issue_timing_probe_test.cpp)
+add_executable(ee_issue_timing_probe_test ${R5900_TESTS_DIR}/smoke/ee_issue_timing_probe_test.cpp)
 target_link_libraries(ee_issue_timing_probe_test PRIVATE ee_core)
-add_executable(ee_runtime_profile_test tests/smoke/ee_runtime_profile_test.cpp)
-add_executable(ee_iop_service_attribution_test tests/smoke/ee_iop_service_attribution_test.cpp)
+add_executable(ee_runtime_profile_test ${R5900_TESTS_DIR}/smoke/ee_runtime_profile_test.cpp)
+add_executable(ee_iop_service_attribution_test ${R5900_TESTS_DIR}/smoke/ee_iop_service_attribution_test.cpp)
 target_link_libraries(ee_runtime_profile_test PRIVATE ee_core)
 
-add_executable(ee_cycle_scheduler_test tests/smoke/ee_cycle_scheduler_test.cpp)
+add_executable(ee_cycle_scheduler_test ${R5900_TESTS_DIR}/smoke/ee_cycle_scheduler_test.cpp)
 target_link_libraries(ee_cycle_scheduler_test PRIVATE ee_core)
 
-add_executable(ee_issue_trace_replay_test tests/smoke/ee_issue_trace_replay_test.cpp)
+add_executable(ee_issue_trace_replay_test ${R5900_TESTS_DIR}/smoke/ee_issue_trace_replay_test.cpp)
 target_link_libraries(ee_issue_trace_replay_test PRIVATE ee_core)
 
 add_executable(ee_issue_trace_candidate src/tools/ee_issue_trace_candidate_main.cpp)
 target_link_libraries(ee_issue_trace_candidate PRIVATE ee_core)
 
 # Emit a deterministic per-pair VU0 trace from the in-tree candidate runtime.
-add_executable(ee_vu0_trace_candidate tests/tools/vu0_trace_candidate.cpp)
+add_executable(ee_vu0_trace_candidate ${R5900_TESTS_DIR}/tools/vu0_trace_candidate.cpp)
 target_link_libraries(ee_vu0_trace_candidate PRIVATE ee_core)
 
 # Build the real runtime helper symbols into a loadable library so the LLVM
@@ -287,13 +293,13 @@ add_library(ee_cop0_jit_helpers SHARED src/runtime/ee_exceptions.cpp)
 set_target_properties(ee_cop0_jit_helpers PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 add_executable(ee_vu0_transfer_ir_fixture
-    tests/smoke/vu0_transfer_ir_fixture.cpp
+    ${R5900_TESTS_DIR}/smoke/vu0_transfer_ir_fixture.cpp
 )
 target_link_libraries(ee_vu0_transfer_ir_fixture PRIVATE ee_core)
 
 # Real decoded R5900 signed arithmetic and integer trap JIT fixture.
 add_executable(ee_checked_ir_fixture
-    tests/smoke/ee_checked_ir_fixture.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_checked_ir_fixture.cpp)
 target_link_libraries(ee_checked_ir_fixture PRIVATE ee_core)
 
 # Separate experimental strict native word ABI. Build a real helper
@@ -303,14 +309,14 @@ add_library(ee_strict_word_jit_helpers SHARED
     src/runtime/ee_memory.cpp
     src/runtime/ee_ram_interpreter.cpp
     src/runtime/ee_exceptions.cpp
-    tests/smoke/ee_strict_word_jit_helpers.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_strict_word_jit_helpers.cpp)
 set_target_properties(ee_strict_word_jit_helpers PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 target_link_libraries(ee_strict_word_jit_helpers PRIVATE Threads::Threads)
-add_executable(ee_strict_word_ir_fixture tests/smoke/ee_strict_word_ir_fixture.cpp)
+add_executable(ee_strict_word_ir_fixture ${R5900_TESTS_DIR}/smoke/ee_strict_word_ir_fixture.cpp)
 target_link_libraries(ee_strict_word_ir_fixture PRIVATE ee_core)
 
 add_executable(ee_min_test
-    tests/smoke/min_test.cpp
+    ${R5900_TESTS_DIR}/smoke/min_test.cpp
 )
 target_link_libraries(ee_min_test PRIVATE ee_core)
 
@@ -336,68 +342,68 @@ target_link_libraries(iop_ir_lifter PUBLIC mips_ir_lifter)
 add_executable(iop_recomp src/tools/iop_recomp_main.cpp)
 target_link_libraries(iop_recomp PRIVATE iop_cpu iop_ir_lifter)
 add_executable(iop_aot_test
-    tests/smoke/iop_aot_test.cpp
+    ${R5900_TESTS_DIR}/smoke/iop_aot_test.cpp
 )
 target_link_libraries(iop_aot_test PRIVATE iop_cpu iop_ir_lifter)
 add_test(NAME iop_aot COMMAND iop_aot_test ${PROJECT_BINARY_DIR}/iop-aot-test)
 
 # Standalone host for translated EE functions and optional, explicit
 # IOP IRX execution at SIF polling rendezvous points.
-add_executable(ee_gs_worker_test tests/smoke/ee_gs_worker_test.cpp)
+add_executable(ee_gs_worker_test ${R5900_TESTS_DIR}/smoke/ee_gs_worker_test.cpp)
 target_link_libraries(ee_gs_worker_test PRIVATE ee_core)
 
-add_executable(ee_hot_loop_diagnostics_test tests/smoke/ee_hot_loop_diagnostics_test.cpp)
+add_executable(ee_hot_loop_diagnostics_test ${R5900_TESTS_DIR}/smoke/ee_hot_loop_diagnostics_test.cpp)
 add_test(NAME ee_hot_loop_diagnostics COMMAND ee_hot_loop_diagnostics_test)
 add_test(NAME ee_gs_worker COMMAND ee_gs_worker_test)
 
 # Pure host watchdog gate: no guest IR, EE runtime or GPU dependency.
 add_executable(ee_host_loop_yield_budget_test
-    tests/smoke/ee_host_loop_yield_budget_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_host_loop_yield_budget_test.cpp)
 target_include_directories(ee_host_loop_yield_budget_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_host_loop_yield_budget COMMAND ee_host_loop_yield_budget_test)
 
 # Idle-loop skip eligibility and next-iteration prediction (host only).
 add_executable(ee_idle_loop_skip_test
-    tests/smoke/ee_idle_loop_skip_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_idle_loop_skip_test.cpp)
 target_include_directories(ee_idle_loop_skip_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_idle_loop_skip COMMAND ee_idle_loop_skip_test)
 
 # SDBZ_PAD0_SCRIPT controller-input script parsing (host only).
-add_executable(ee_pad_script_test tests/smoke/ee_pad_script_test.cpp)
+add_executable(ee_pad_script_test ${R5900_TESTS_DIR}/smoke/ee_pad_script_test.cpp)
 target_include_directories(ee_pad_script_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_pad_script COMMAND ee_pad_script_test)
 
 # Regression for Windows CRLF cache-miss replies: tests the same native parser
 # used by ee_game_runner with no game binaries or Python/Tk dependency.
 add_executable(ee_hot_expand_protocol_test
-    tests/smoke/ee_hot_expand_protocol_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_hot_expand_protocol_test.cpp)
 target_include_directories(ee_hot_expand_protocol_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_hot_expand_protocol COMMAND ee_hot_expand_protocol_test)
 
 add_executable(ee_kernel_thread_status_test
-    tests/smoke/ee_kernel_thread_status_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_kernel_thread_status_test.cpp)
 target_include_directories(ee_kernel_thread_status_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_kernel_thread_status COMMAND ee_kernel_thread_status_test)
 
 add_executable(ee_irq_syscall_services_test
-    tests/smoke/ee_irq_syscall_services_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_irq_syscall_services_test.cpp)
 target_include_directories(ee_irq_syscall_services_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_irq_syscall_services COMMAND ee_irq_syscall_services_test)
 
-add_executable(ee_isa_inventory_test tests/smoke/ee_isa_inventory_test.cpp)
+add_executable(ee_isa_inventory_test ${R5900_TESTS_DIR}/smoke/ee_isa_inventory_test.cpp)
 target_link_libraries(ee_isa_inventory_test PRIVATE ee_core)
 add_test(NAME ee_isa_inventory COMMAND ee_isa_inventory_test)
-add_executable(ee_pcsx2_timing_test tests/smoke/ee_pcsx2_timing_test.cpp)
+add_executable(ee_pcsx2_timing_test ${R5900_TESTS_DIR}/smoke/ee_pcsx2_timing_test.cpp)
 target_link_libraries(ee_pcsx2_timing_test PRIVATE ee_core)
 add_test(NAME ee_pcsx2_timing COMMAND ee_pcsx2_timing_test)
 
 add_executable(ee_reached_isa_inventory_test
-    tests/smoke/ee_reached_isa_inventory_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_reached_isa_inventory_test.cpp)
 target_link_libraries(ee_reached_isa_inventory_test PRIVATE ee_core)
 add_test(NAME ee_reached_isa_inventory COMMAND ee_reached_isa_inventory_test)
 
@@ -409,7 +415,7 @@ set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
 if(NOT ee_vu1_aot_manifest)
     set(ee_vu1_aot_default_manifest
-        "${CMAKE_CURRENT_SOURCE_DIR}/build/vu1-package-set/static/vu1-objects.cmake")
+        "${R5900_WORKSPACE_DIR}/build/vu1-package-set/static/vu1-objects.cmake")
     if(EXISTS "${ee_vu1_aot_default_manifest}")
         set(ee_vu1_aot_manifest "${ee_vu1_aot_default_manifest}")
     endif()
@@ -434,11 +440,11 @@ mips_add_pcm_output("${raylib_SOURCE_DIR}" "${raylib_BINARY_DIR}/ee_raudio")
 target_sources(ee_game_runner PRIVATE src/runtime/ee_host_audio.cpp)
 target_link_libraries(ee_game_runner PRIVATE mips_pcm_output)
 
-add_executable(ee_pcm_queue_test tests/smoke/ee_pcm_queue_test.cpp)
+add_executable(ee_pcm_queue_test ${R5900_TESTS_DIR}/smoke/ee_pcm_queue_test.cpp)
 target_link_libraries(ee_pcm_queue_test PRIVATE mips_pcm_output Threads::Threads)
 add_test(NAME ee_pcm_queue COMMAND ee_pcm_queue_test)
 
-add_executable(ee_frame_pacer_test tests/smoke/ee_frame_pacer_test.cpp)
+add_executable(ee_frame_pacer_test ${R5900_TESTS_DIR}/smoke/ee_frame_pacer_test.cpp)
 target_include_directories(ee_frame_pacer_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 target_link_libraries(ee_frame_pacer_test PRIVATE Threads::Threads)
 add_test(NAME ee_frame_pacer COMMAND ee_frame_pacer_test)
@@ -469,7 +475,7 @@ if(EE_ENABLE_WEBGPU)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         execute_process(
             COMMAND "${Python3_EXECUTABLE}"
-                    "${PROJECT_SOURCE_DIR}/tools/ensure_wgpu_native.py"
+                    "${R5900_TOOLS_DIR}/ensure_wgpu_native.py"
                     --root "${EE_WEBGPU_ROOT}"
             RESULT_VARIABLE EE_WEBGPU_BOOTSTRAP_RESULT
             OUTPUT_VARIABLE EE_WEBGPU_BOOTSTRAP_OUTPUT
@@ -568,63 +574,63 @@ if(WIN32)
     target_link_options(ee_game_runner PRIVATE "LINKER:/STACK:8388608")
 endif()
 
-add_executable(ee_ram_interpreter_test tests/smoke/ee_ram_interpreter_test.cpp)
+add_executable(ee_ram_interpreter_test ${R5900_TESTS_DIR}/smoke/ee_ram_interpreter_test.cpp)
 target_link_libraries(ee_ram_interpreter_test PRIVATE ee_core)
-add_executable(ee_scalar_constant_test tests/smoke/ee_scalar_constant_test.cpp)
+add_executable(ee_scalar_constant_test ${R5900_TESTS_DIR}/smoke/ee_scalar_constant_test.cpp)
 target_link_libraries(ee_scalar_constant_test PRIVATE ee_core)
 target_include_directories(ee_scalar_constant_test PRIVATE ${PROJECT_SOURCE_DIR}/src/architecture)
 add_executable(ee_rom0_fetch_probe src/tools/ee_rom0_fetch_probe_main.cpp)
 target_link_libraries(ee_rom0_fetch_probe PRIVATE ee_core)
-add_executable(ee_ram_tlb_test tests/smoke/ee_ram_tlb_test.cpp)
+add_executable(ee_ram_tlb_test ${R5900_TESTS_DIR}/smoke/ee_ram_tlb_test.cpp)
 target_link_libraries(ee_ram_tlb_test PRIVATE iop_cpu ee_core)
 add_executable(ee_iop_rom0_diagnostic src/tools/ee_iop_rom0_diagnostic_main.cpp)
 target_link_libraries(ee_iop_rom0_diagnostic PRIVATE iop_cpu ee_core)
 
-add_executable(ee_memory_alias_test tests/smoke/ee_memory_alias_test.cpp)
+add_executable(ee_memory_alias_test ${R5900_TESTS_DIR}/smoke/ee_memory_alias_test.cpp)
 target_link_libraries(ee_memory_alias_test PRIVATE ee_core)
 
-add_executable(ee_physical_bus_test tests/smoke/ee_physical_bus_test.cpp)
+add_executable(ee_physical_bus_test ${R5900_TESTS_DIR}/smoke/ee_physical_bus_test.cpp)
 target_link_libraries(ee_physical_bus_test PRIVATE ee_core)
 
-add_executable(ee_intc_test tests/smoke/ee_intc_test.cpp)
+add_executable(ee_intc_test ${R5900_TESTS_DIR}/smoke/ee_intc_test.cpp)
 target_link_libraries(ee_intc_test PRIVATE ee_core)
 
-add_executable(ee_dmac_gif_observer_test tests/smoke/ee_dmac_gif_observer_test.cpp)
+add_executable(ee_dmac_gif_observer_test ${R5900_TESTS_DIR}/smoke/ee_dmac_gif_observer_test.cpp)
 target_link_libraries(ee_dmac_gif_observer_test PRIVATE ee_core)
 add_test(NAME ee_dmac_gif_observer COMMAND ee_dmac_gif_observer_test)
 
-add_executable(ee_dmac_test tests/smoke/ee_dmac_test.cpp)
+add_executable(ee_dmac_test ${R5900_TESTS_DIR}/smoke/ee_dmac_test.cpp)
 target_link_libraries(ee_dmac_test PRIVATE ee_core)
-add_executable(ee_ipu_test tests/smoke/ee_ipu_test.cpp)
+add_executable(ee_ipu_test ${R5900_TESTS_DIR}/smoke/ee_ipu_test.cpp)
 target_link_libraries(ee_ipu_test PRIVATE ee_core)
 
-add_executable(ee_spr_dma_test tests/smoke/ee_spr_dma_test.cpp)
+add_executable(ee_spr_dma_test ${R5900_TESTS_DIR}/smoke/ee_spr_dma_test.cpp)
 target_link_libraries(ee_spr_dma_test PRIVATE ee_core)
 
-add_executable(ee_fromspr_chain_test tests/smoke/ee_fromspr_chain_test.cpp)
+add_executable(ee_fromspr_chain_test ${R5900_TESTS_DIR}/smoke/ee_fromspr_chain_test.cpp)
 target_link_libraries(ee_fromspr_chain_test PRIVATE ee_core)
 
-add_executable(ee_spr_interleave_test tests/smoke/ee_spr_interleave_test.cpp)
+add_executable(ee_spr_interleave_test ${R5900_TESTS_DIR}/smoke/ee_spr_interleave_test.cpp)
 target_link_libraries(ee_spr_interleave_test PRIVATE ee_core)
 
-add_executable(ee_tospr_chain_test tests/smoke/ee_tospr_chain_test.cpp)
+add_executable(ee_tospr_chain_test ${R5900_TESTS_DIR}/smoke/ee_tospr_chain_test.cpp)
 target_link_libraries(ee_tospr_chain_test PRIVATE ee_core)
 
-add_executable(ee_device_dma_test tests/smoke/ee_device_dma_test.cpp)
+add_executable(ee_device_dma_test ${R5900_TESTS_DIR}/smoke/ee_device_dma_test.cpp)
 target_link_libraries(ee_device_dma_test PRIVATE ee_core)
 
-add_executable(ee_gif_path3_test tests/smoke/ee_gif_path3_test.cpp)
+add_executable(ee_gif_path3_test ${R5900_TESTS_DIR}/smoke/ee_gif_path3_test.cpp)
 target_link_libraries(ee_gif_path3_test PRIVATE ee_core)
 
-add_executable(ee_vif1_chain_test tests/smoke/ee_vif1_chain_test.cpp)
+add_executable(ee_vif1_chain_test ${R5900_TESTS_DIR}/smoke/ee_vif1_chain_test.cpp)
 target_link_libraries(ee_vif1_chain_test PRIVATE ee_core)
 add_test(NAME ee_vif1_chain COMMAND ee_vif1_chain_test)
 
-add_executable(ee_vif1_device_test tests/smoke/ee_vif1_device_test.cpp)
+add_executable(ee_vif1_device_test ${R5900_TESTS_DIR}/smoke/ee_vif1_device_test.cpp)
 target_link_libraries(ee_vif1_device_test PRIVATE ee_core)
 add_test(NAME ee_vif1_device COMMAND ee_vif1_device_test)
 
-add_executable(ee_vu1_pipeline_test tests/smoke/ee_vu1_pipeline_test.cpp)
+add_executable(ee_vu1_pipeline_test ${R5900_TESTS_DIR}/smoke/ee_vu1_pipeline_test.cpp)
 target_link_libraries(ee_vu1_pipeline_test PRIVATE ee_core)
 add_test(NAME ee_vu1_pipeline COMMAND ee_vu1_pipeline_test)
 
@@ -632,148 +638,148 @@ add_test(NAME ee_vu1_pipeline COMMAND ee_vu1_pipeline_test)
 add_executable(ee_vu1_efu_probe EXCLUDE_FROM_ALL src/tools/ee_vu1_efu_probe.cpp)
 target_link_libraries(ee_vu1_efu_probe PRIVATE ee_core)
 
-add_executable(ee_vu1_worker_test tests/smoke/ee_vu1_worker_test.cpp)
+add_executable(ee_vu1_worker_test ${R5900_TESTS_DIR}/smoke/ee_vu1_worker_test.cpp)
 target_link_libraries(ee_vu1_worker_test PRIVATE ee_core)
 add_test(NAME ee_vu1_worker COMMAND ee_vu1_worker_test)
 
-add_executable(ee_vu1_ir_fixture tests/smoke/ee_vu1_ir_fixture.cpp)
+add_executable(ee_vu1_ir_fixture ${R5900_TESTS_DIR}/smoke/ee_vu1_ir_fixture.cpp)
 target_link_libraries(ee_vu1_ir_fixture PRIVATE ee_core)
 add_test(NAME ee_vu1_ir_rejection COMMAND ee_vu1_ir_fixture)
 
-add_executable(ee_vu1_aot_fixture tests/smoke/ee_vu1_aot_fixture.cpp)
+add_executable(ee_vu1_aot_fixture ${R5900_TESTS_DIR}/smoke/ee_vu1_aot_fixture.cpp)
 target_link_libraries(ee_vu1_aot_fixture PRIVATE ee_core)
 
-add_executable(ee_sdbz_dma_wait_probe_test tests/smoke/ee_sdbz_dma_wait_probe_test.cpp)
+add_executable(ee_sdbz_dma_wait_probe_test ${R5900_TESTS_DIR}/smoke/ee_sdbz_dma_wait_probe_test.cpp)
 target_link_libraries(ee_sdbz_dma_wait_probe_test PRIVATE ee_core)
 add_test(NAME ee_sdbz_dma_wait_probe COMMAND ee_sdbz_dma_wait_probe_test)
 
-add_executable(ee_sdbz_pad_return_probe_test tests/smoke/ee_sdbz_pad_return_probe_test.cpp)
+add_executable(ee_sdbz_pad_return_probe_test ${R5900_TESTS_DIR}/smoke/ee_sdbz_pad_return_probe_test.cpp)
 target_link_libraries(ee_sdbz_pad_return_probe_test PRIVATE ee_core)
 add_test(NAME ee_sdbz_pad_return_probe COMMAND ee_sdbz_pad_return_probe_test)
 
-add_executable(ee_gs_gif_diagnostics_test tests/smoke/ee_gs_gif_diagnostics_test.cpp)
+add_executable(ee_gs_gif_diagnostics_test ${R5900_TESTS_DIR}/smoke/ee_gs_gif_diagnostics_test.cpp)
 target_link_libraries(ee_gs_gif_diagnostics_test PRIVATE ee_core)
 add_test(NAME ee_gs_gif_diagnostics COMMAND ee_gs_gif_diagnostics_test)
 
 add_executable(ee_gs_presentation_probe_test
-    tests/smoke/ee_gs_presentation_probe_test.cpp)
+    ${R5900_TESTS_DIR}/smoke/ee_gs_presentation_probe_test.cpp)
 target_link_libraries(ee_gs_presentation_probe_test PRIVATE ee_core)
 add_test(NAME ee_gs_presentation_probe COMMAND ee_gs_presentation_probe_test)
 
-add_executable(ee_gs_state_test tests/smoke/ee_gs_state_test.cpp)
+add_executable(ee_gs_state_test ${R5900_TESTS_DIR}/smoke/ee_gs_state_test.cpp)
 target_link_libraries(ee_gs_state_test PRIVATE ee_core)
 
 # Compile the native GS event bridge with a fake GPU for CI,
 # without an adapter or wgpu-native.
 add_executable(ee_webgpu_bridge_test
-    tests/smoke/ee_webgpu_bridge_test.cpp
+    ${R5900_TESTS_DIR}/smoke/ee_webgpu_bridge_test.cpp
     src/runtime/ee_webgpu_bridge.cpp)
 target_link_libraries(ee_webgpu_bridge_test PRIVATE ee_core)
 
-add_executable(ee_gs_display_test tests/smoke/ee_gs_display_test.cpp)
+add_executable(ee_gs_display_test ${R5900_TESTS_DIR}/smoke/ee_gs_display_test.cpp)
 target_link_libraries(ee_gs_display_test PRIVATE ee_core)
 
-add_executable(ee_gs_vram_test tests/smoke/ee_gs_vram_test.cpp)
+add_executable(ee_gs_vram_test ${R5900_TESTS_DIR}/smoke/ee_gs_vram_test.cpp)
 target_link_libraries(ee_gs_vram_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmct24_test tests/smoke/ee_gs_psmct24_test.cpp)
+add_executable(ee_gs_psmct24_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmct24_test.cpp)
 target_link_libraries(ee_gs_psmct24_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmct16_test tests/smoke/ee_gs_psmct16_test.cpp)
+add_executable(ee_gs_psmct16_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmct16_test.cpp)
 target_link_libraries(ee_gs_psmct16_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmct16s_test tests/smoke/ee_gs_psmct16s_test.cpp)
+add_executable(ee_gs_psmct16s_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmct16s_test.cpp)
 target_link_libraries(ee_gs_psmct16s_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmt8_test tests/smoke/ee_gs_psmt8_test.cpp)
+add_executable(ee_gs_psmt8_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmt8_test.cpp)
 target_link_libraries(ee_gs_psmt8_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmt4_test tests/smoke/ee_gs_psmt4_test.cpp)
+add_executable(ee_gs_psmt4_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmt4_test.cpp)
 target_link_libraries(ee_gs_psmt4_test PRIVATE ee_core)
 
-add_executable(ee_gs_clut_test tests/smoke/ee_gs_clut_test.cpp)
+add_executable(ee_gs_clut_test ${R5900_TESTS_DIR}/smoke/ee_gs_clut_test.cpp)
 target_link_libraries(ee_gs_clut_test PRIVATE ee_core)
 
-add_executable(ee_gs_psmt_high_test tests/smoke/ee_gs_psmt_high_test.cpp)
+add_executable(ee_gs_psmt_high_test ${R5900_TESTS_DIR}/smoke/ee_gs_psmt_high_test.cpp)
 target_link_libraries(ee_gs_psmt_high_test PRIVATE ee_core)
 
-add_executable(ee_gs_depth_test tests/smoke/ee_gs_depth_test.cpp)
+add_executable(ee_gs_depth_test ${R5900_TESTS_DIR}/smoke/ee_gs_depth_test.cpp)
 target_link_libraries(ee_gs_depth_test PRIVATE ee_core)
 
-add_executable(ee_gs_local_copy_test tests/smoke/ee_gs_local_copy_test.cpp)
+add_executable(ee_gs_local_copy_test ${R5900_TESTS_DIR}/smoke/ee_gs_local_copy_test.cpp)
 target_link_libraries(ee_gs_local_copy_test PRIVATE ee_core)
 
-add_executable(ee_gs_download_test tests/smoke/ee_gs_download_test.cpp)
+add_executable(ee_gs_download_test ${R5900_TESTS_DIR}/smoke/ee_gs_download_test.cpp)
 target_link_libraries(ee_gs_download_test PRIVATE ee_core)
 
-add_executable(ee_gs_download_dma_test tests/smoke/ee_gs_download_dma_test.cpp)
+add_executable(ee_gs_download_dma_test ${R5900_TESTS_DIR}/smoke/ee_gs_download_dma_test.cpp)
 target_link_libraries(ee_gs_download_dma_test PRIVATE ee_core)
 
-add_executable(ee_gs_hwreg_test tests/smoke/ee_gs_hwreg_test.cpp)
+add_executable(ee_gs_hwreg_test ${R5900_TESTS_DIR}/smoke/ee_gs_hwreg_test.cpp)
 target_link_libraries(ee_gs_hwreg_test PRIVATE ee_core)
 
-add_executable(ee_gs_hwreg_gif_dma_test tests/smoke/ee_gs_hwreg_gif_dma_test.cpp)
+add_executable(ee_gs_hwreg_gif_dma_test ${R5900_TESTS_DIR}/smoke/ee_gs_hwreg_gif_dma_test.cpp)
 target_link_libraries(ee_gs_hwreg_gif_dma_test PRIVATE ee_core)
 
-add_executable(ee_scratchpad_test tests/smoke/ee_scratchpad_test.cpp)
+add_executable(ee_scratchpad_test ${R5900_TESTS_DIR}/smoke/ee_scratchpad_test.cpp)
 target_link_libraries(ee_scratchpad_test PRIVATE ee_core)
 
-add_executable(ee_vu0_memory_map_test tests/smoke/ee_vu0_memory_map_test.cpp)
+add_executable(ee_vu0_memory_map_test ${R5900_TESTS_DIR}/smoke/ee_vu0_memory_map_test.cpp)
 target_link_libraries(ee_vu0_memory_map_test PRIVATE ee_core)
 
-add_executable(ee_unaligned_memory_test tests/smoke/ee_unaligned_memory_test.cpp)
+add_executable(ee_unaligned_memory_test ${R5900_TESTS_DIR}/smoke/ee_unaligned_memory_test.cpp)
 target_link_libraries(ee_unaligned_memory_test PRIVATE ee_core)
 
 # Decoder regression test (MMI classification, VALID/UNSUPPORTED contract).
-add_executable(ee_decoder_test tests/decoder/decoder_test.cpp)
+add_executable(ee_decoder_test ${R5900_TESTS_DIR}/decoder/decoder_test.cpp)
 target_link_libraries(ee_decoder_test PRIVATE ee_core)
 
 # Emit a real LLVM module for a JIT-backed runtime test of HI1/LO1 transfers
 # and the four supported MMI logical operations. llvmlite is optional so the
 # core C++ build remains usable without the Python LLVM binding.
-add_executable(ee_mmi_ir_fixture tests/smoke/mmi_ir_fixture.cpp)
+add_executable(ee_mmi_ir_fixture ${R5900_TESTS_DIR}/smoke/mmi_ir_fixture.cpp)
 target_link_libraries(ee_mmi_ir_fixture PRIVATE ee_core)
 # Focused decoded MMI0, packed shifts and PLZCW JIT fixture.
 add_executable(ee_mmi0_extended_ir_fixture
-    tests/smoke/mmi0_extended_ir_fixture.cpp)
+    ${R5900_TESTS_DIR}/smoke/mmi0_extended_ir_fixture.cpp)
 target_link_libraries(ee_mmi0_extended_ir_fixture PRIVATE ee_core)
 
 # Exact five-mode PMFHL and partial-word PMTHL HI/LO register transfers.
 add_executable(ee_mmi_hilo_ir_fixture
-    tests/smoke/mmi_hilo_ir_fixture.cpp)
+    ${R5900_TESTS_DIR}/smoke/mmi_hilo_ir_fixture.cpp)
 target_link_libraries(ee_mmi_hilo_ir_fixture PRIVATE ee_core)
 
 # Exact MMI2/MMI3 full HI/LO moves, PMULTW/UW and PDIVW/UW.
 add_executable(ee_mmi_word_ir_fixture
-    tests/smoke/mmi_word_ir_fixture.cpp)
+    ${R5900_TESTS_DIR}/smoke/mmi_word_ir_fixture.cpp)
 target_link_libraries(ee_mmi_word_ir_fixture PRIVATE ee_core)
 
 # Dedicated JIT runtime coverage for the EE's second divide pipeline.
-add_executable(ee_div1_ir_fixture tests/smoke/div1_ir_fixture.cpp)
+add_executable(ee_div1_ir_fixture ${R5900_TESTS_DIR}/smoke/div1_ir_fixture.cpp)
 target_link_libraries(ee_div1_ir_fixture PRIVATE ee_core)
 
 # Dedicated JIT runtime coverage for exactly lowered MMI1 packed operations.
-add_executable(ee_mmi1_ir_fixture tests/smoke/mmi1_ir_fixture.cpp)
+add_executable(ee_mmi1_ir_fixture ${R5900_TESTS_DIR}/smoke/mmi1_ir_fixture.cpp)
 target_link_libraries(ee_mmi1_ir_fixture PRIVATE ee_core)
 
-add_executable(ee_mmi_ops_test tests/smoke/mmi_ops_test.cpp)
+add_executable(ee_mmi_ops_test ${R5900_TESTS_DIR}/smoke/mmi_ops_test.cpp)
 target_link_libraries(ee_mmi_ops_test PRIVATE ee_core)
 
 # JIT regressions for JAL/JALR/JR dispatch, link timing, and architectural delay slots.
-add_executable(ee_control_flow_ir_fixture tests/smoke/control_flow_ir_fixture.cpp)
+add_executable(ee_control_flow_ir_fixture ${R5900_TESTS_DIR}/smoke/control_flow_ir_fixture.cpp)
 target_link_libraries(ee_control_flow_ir_fixture PRIVATE ee_core)
 
 # Scalar 64-bit signed/unsigned comparison lowering regression.
-add_executable(ee_compare_ir_fixture tests/smoke/compare_ir_fixture.cpp)
+add_executable(ee_compare_ir_fixture ${R5900_TESTS_DIR}/smoke/compare_ir_fixture.cpp)
 target_link_libraries(ee_compare_ir_fixture PRIVATE ee_core)
-add_executable(ee_scalar_specialize_ir_fixture tests/smoke/scalar_specialize_ir_fixture.cpp)
+add_executable(ee_scalar_specialize_ir_fixture ${R5900_TESTS_DIR}/smoke/scalar_specialize_ir_fixture.cpp)
 target_link_libraries(ee_scalar_specialize_ir_fixture PRIVATE ee_core)
 
-add_executable(ee_cop0_write_ir_fixture tests/smoke/cop0_write_ir_fixture.cpp)
+add_executable(ee_cop0_write_ir_fixture ${R5900_TESTS_DIR}/smoke/cop0_write_ir_fixture.cpp)
 target_link_libraries(ee_cop0_write_ir_fixture PRIVATE ee_core)
 
 # R5900 single-precision FCC0 comparison normalization regression.
-add_executable(ee_fpu_compare_ir_fixture tests/smoke/fpu_compare_ir_fixture.cpp)
+add_executable(ee_fpu_compare_ir_fixture ${R5900_TESTS_DIR}/smoke/fpu_compare_ir_fixture.cpp)
 target_link_libraries(ee_fpu_compare_ir_fixture PRIVATE ee_core)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -796,22 +802,22 @@ enable_testing()
 if(Python3_Interpreter_FOUND)
     add_test(NAME ee_m2_dispatch_trace_analysis
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_analyze_m2_dispatch_trace.py)
+                ${R5900_TESTS_DIR}/tools/test_analyze_m2_dispatch_trace.py)
     add_test(NAME ee_sdbz_elf_hotspot_xrefs
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_inspect_sdbz_elf_hotspots.py)
+                ${R5900_TESTS_DIR}/tools/test_inspect_sdbz_elf_hotspots.py)
     add_test(NAME ee_wgpu_native_sdk_bootstrap
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ensure_wgpu_native.py)
+                ${R5900_TESTS_DIR}/tools/test_ensure_wgpu_native.py)
     add_test(NAME vu1_mul_profile_instrumentation
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_build_vu1_aot_profile.py)
+                ${R5900_TESTS_DIR}/tools/test_build_vu1_aot_profile.py)
 endif()
 
 # Real wgpu-native compute execution, independent of browser or window.
 if(EE_ENABLE_WEBGPU)
     add_executable(ee_webgpu_native_smoke
-        tests/smoke/ee_webgpu_native_smoke.cpp)
+        ${R5900_TESTS_DIR}/smoke/ee_webgpu_native_smoke.cpp)
     target_link_libraries(ee_webgpu_native_smoke PRIVATE ee_webgpu_native ee_core)
     add_test(NAME ee_webgpu_native_smoke COMMAND ee_webgpu_native_smoke)
     set_tests_properties(ee_webgpu_native_smoke
@@ -833,159 +839,159 @@ endif()
 if(Python3_Interpreter_FOUND)
     add_test(NAME ee_issue_microbench_comparison
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_issue_counter_comparison.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_issue_counter_comparison.py)
     add_test(NAME ee_issue_microbench_generation
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_issue_microbench.py
+                ${R5900_TESTS_DIR}/tools/test_ee_issue_microbench.py
                 $<TARGET_FILE:ee_issue_trace_candidate>)
     add_test(NAME ee_timing_differential
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_timing_differential.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_timing_differential.py)
     add_test(NAME ee_issue_trace_export
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_issue_trace_export.py
+                ${R5900_TESTS_DIR}/tools/test_ee_issue_trace_export.py
                 $<TARGET_FILE:ee_issue_trace_candidate>
-                ${PROJECT_SOURCE_DIR}/tests/fixtures/ee_issue_trace_candidate.csv)
+                ${R5900_TESTS_DIR}/fixtures/ee_issue_trace_candidate.csv)
     add_test(NAME iop_module_path_discovery
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_module_paths.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_module_paths.py)
     add_test(NAME iop_disc_catalog
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_disc_catalog.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_disc_catalog.py)
     add_test(NAME iop_irx_import_scan
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_irx_imports.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_irx_imports.py)
     add_test(NAME ps2_system_cnf_boot
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ps2_boot_elf.py)
+                ${R5900_TESTS_DIR}/tools/test_ps2_boot_elf.py)
     add_test(NAME boot_session_orchestration
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_boot_session.py)
+                ${R5900_TESTS_DIR}/tools/test_boot_session.py)
     add_test(NAME iop_aot_export_names
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_aot_names.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_aot_names.py)
     get_target_property(mips_common_source_dir mips_ir_lifter SOURCE_DIR)
     add_test(NAME iop_function_discovery
         COMMAND ${CMAKE_COMMAND} -E env "MIPS_COMMON_SOURCE_DIR=${mips_common_source_dir}"
                 ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_function_discovery.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_function_discovery.py)
     add_test(NAME iop_exit_ownership
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_exit_ownership.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_exit_ownership.py)
     add_test(NAME iop_chain_pilot
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_chain_pilot.py)
+                ${R5900_TESTS_DIR}/tools/test_iop_chain_pilot.py)
     # Rebuilding host-only probe headers must relink existing guest
     # objects, never force a fresh ELF-to-LLVM translation.
     add_test(NAME ee_translation_cache_input_split
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_translation_cache_input_split.py)
+                ${R5900_TESTS_DIR}/tools/test_translation_cache_input_split.py)
     add_test(NAME ee_interrupted_append_recovery
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_interrupted_append_recovery.py)
+                ${R5900_TESTS_DIR}/tools/test_interrupted_append_recovery.py)
     add_test(NAME ee_known_function_replays
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_known_replays.py)
+                ${R5900_TESTS_DIR}/tools/test_known_replays.py)
     add_test(NAME ee_live_cache_miss
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_live_cache_miss.py)
+                ${R5900_TESTS_DIR}/tools/test_live_cache_miss.py)
     add_test(NAME ee_launcher_cache_resume
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_launch_ps2_gui.py)
+                ${R5900_TESTS_DIR}/tools/test_launch_ps2_gui.py)
     add_test(NAME ee_known_cache_recovery
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_cache_recovery.py)
+                ${R5900_TESTS_DIR}/tools/test_cache_recovery.py)
     add_test(NAME iop_rom0_runner
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_iop_rom0_runner.py
+                ${R5900_TESTS_DIR}/tools/test_iop_rom0_runner.py
                 $<TARGET_FILE:iop_rom0_runner>)
     add_test(NAME recomp_discovery_cache
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_recomp_discovery_cache.py
+                ${R5900_TESTS_DIR}/tools/test_recomp_discovery_cache.py
                 $<TARGET_FILE:ee_recomp>)
     add_test(NAME ee_function_overlap
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_function_overlap.py
+                ${R5900_TESTS_DIR}/tools/test_ee_function_overlap.py
                 $<TARGET_FILE:ee_recomp> $<TARGET_FILE:ee_discovery_audit>)
     add_test(NAME ee_entry_shadow
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_entry_shadow.py
+                ${R5900_TESTS_DIR}/tools/test_ee_entry_shadow.py
                 $<TARGET_FILE:ee_recomp>)
     add_test(NAME ee_worker_isolation
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_worker_isolation.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_worker_isolation.py)
     add_test(NAME ee_dedup_experiment
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_dedup_experiment.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_dedup_experiment.py)
     add_test(NAME ee_dedup_replay
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_dedup_replay.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_dedup_replay.py)
     add_test(NAME ee_pointer_table_expansion
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_function_pointer_tables.py)
+                ${R5900_TESTS_DIR}/tools/test_function_pointer_tables.py)
     add_test(NAME ee_chunked_dispatcher
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_chunked_dispatcher.py)
+                ${R5900_TESTS_DIR}/tools/test_chunked_dispatcher.py)
     if(EE_HAVE_LLVM_JIT_TEST)
         add_test(NAME ee_scalar_memory_pilot
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_scalar_memory_pilot.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_scalar_memory_pilot.py)
         add_test(NAME ee_shared_cop1_add_experiment
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_shared_cop1_add.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_shared_cop1_add.py)
         add_test(NAME ee_shared_cop1_mul_experiment
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_shared_cop1_mul.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_shared_cop1_mul.py)
         add_test(NAME ee_shared_quadword_experiment
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_shared_quadword.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_shared_quadword.py)
         add_test(NAME ee_shared_observation_experiment
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_shared_observation.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_shared_observation.py)
         add_test(NAME ee_helper_inventory_llvm_coff
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_helper_inventory.py --llvm)
+                    ${R5900_TESTS_DIR}/tools/test_ee_helper_inventory.py --llvm)
         add_test(NAME ee_native_size_experiment
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_native_size_experiment.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_native_size_experiment.py)
         add_test(NAME ee_native_size_pilot
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_native_size_pilot.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_native_size_pilot.py)
         add_test(NAME ee_vector_discard
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_vector_discard.py)
+                    ${R5900_TESTS_DIR}/tools/test_ee_vector_discard.py)
         add_test(NAME verify_ir_incremental
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_verify_ir_incremental.py)
+                    ${R5900_TESTS_DIR}/tools/test_verify_ir_incremental.py)
     endif()
     add_test(NAME ee_lowering_cost_audit
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_lowering_cost.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_lowering_cost.py)
     add_test(NAME ee_helper_inventory
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_helper_inventory.py)
+                ${R5900_TESTS_DIR}/tools/test_ee_helper_inventory.py)
     add_test(NAME ee_instruction_trace_comparator
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_compare_ee_instruction_traces.py
-                ${PROJECT_SOURCE_DIR}/tools/compare_ee_instruction_traces.py)
+                ${R5900_TESTS_DIR}/tools/test_compare_ee_instruction_traces.py
+                ${R5900_TOOLS_DIR}/compare_ee_instruction_traces.py)
     add_test(NAME vu0_trace_comparator
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_compare_vu0_traces.py)
+                ${R5900_TESTS_DIR}/tools/test_compare_vu0_traces.py)
     add_test(NAME vu0_candidate_trace
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_vu0_trace_candidate.py
+                ${R5900_TESTS_DIR}/tools/test_vu0_trace_candidate.py
                 $<TARGET_FILE:ee_vu0_trace_candidate>
-                ${PROJECT_SOURCE_DIR}/tools/compare_vu0_traces.py)
+                ${R5900_TOOLS_DIR}/compare_vu0_traces.py)
     add_test(NAME vu0_differential_driver_help
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tools/vu0_diff/run_differential.py
+                ${R5900_TOOLS_DIR}/vu0_diff/run_differential.py
                 --help)
     add_test(NAME pcsx2_vu0_installer
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_pcsx2_vu0_installer.py)
+                ${R5900_TESTS_DIR}/tools/test_pcsx2_vu0_installer.py)
     add_test(NAME vu0_differential_x11_config
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_vu0_differential_x11_config.py)
+                ${R5900_TESTS_DIR}/tools/test_vu0_differential_x11_config.py)
 endif()
 add_test(NAME iop_cpu COMMAND iop_cpu_test)
 add_test(NAME iop_guest_fault_probe COMMAND iop_guest_fault_probe_test)
@@ -1070,7 +1076,7 @@ add_test(NAME ee_runtime_profile COMMAND ee_runtime_profile_test)
 add_test(NAME ee_iop_service_attribution COMMAND ee_iop_service_attribution_test)
 add_test(NAME ee_cycle_scheduler COMMAND ee_cycle_scheduler_test)
 add_test(NAME ee_issue_trace_replay COMMAND ee_issue_trace_replay_test)
-add_test(NAME ee_issue_trace_candidate COMMAND ee_issue_trace_candidate ${PROJECT_SOURCE_DIR}/tests/fixtures/ee_issue_trace_candidate.csv 1 3)
+add_test(NAME ee_issue_trace_candidate COMMAND ee_issue_trace_candidate ${R5900_TESTS_DIR}/fixtures/ee_issue_trace_candidate.csv 1 3)
 set_tests_properties(ee_issue_trace_candidate PROPERTIES PASS_REGULAR_EXPRESSION "candidate_issue_cycles=8")
 add_test(NAME multi_function COMMAND ee_multi_test)
 add_test(NAME function_discovery COMMAND ee_function_discovery_test)
@@ -1079,82 +1085,82 @@ add_test(NAME mmi_ops COMMAND ee_mmi_ops_test)
 if(Python3_EXECUTABLE)
     add_test(NAME ee_vu1_aot_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_vu1_aot_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_vu1_aot_runtime.py
                 $<TARGET_FILE:ee_vu1_aot_fixture>
                 $<TARGET_FILE:vu1_recomp>
-                ${PROJECT_SOURCE_DIR}/tools/build_vu1_aot.py)
+                ${R5900_TOOLS_DIR}/build_vu1_aot.py)
     set_tests_properties(ee_vu1_aot_runtime PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(EE_HAVE_LLVM_JIT_TEST)
     add_test(NAME ee_vu1_integer_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_vu1_integer_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_vu1_integer_ir_runtime.py
                 $<TARGET_FILE:ee_vu1_ir_fixture>)
     add_test(NAME fpu_compare_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_fpu_compare_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_fpu_compare_ir_runtime.py
                 $<TARGET_FILE:ee_fpu_compare_ir_fixture>)
     add_test(NAME vu0_transfer_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_vu0_transfer_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_vu0_transfer_ir_runtime.py
                 $<TARGET_FILE:ee_vu0_transfer_ir_fixture>
                 $<TARGET_FILE:ee_vu0_jit_helpers>)
     add_test(NAME vu0_quadword_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_vu0_quadword_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_vu0_quadword_ir_runtime.py
                 $<TARGET_FILE:ee_vu0_transfer_ir_fixture>
                 $<TARGET_FILE:ee_cop0_jit_helpers>)
     add_test(NAME ee_alignment_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_ee_alignment_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_ee_alignment_ir_runtime.py
                 $<TARGET_FILE:ee_vu0_transfer_ir_fixture>
                 $<TARGET_FILE:ee_cop0_jit_helpers>)
     add_test(NAME ee_strict_word_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_ee_strict_word_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_ee_strict_word_ir_runtime.py
                 $<TARGET_FILE:ee_strict_word_ir_fixture>
                 $<TARGET_FILE:ee_strict_word_jit_helpers>)
     add_test(NAME ee_checked_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_ee_checked_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_ee_checked_ir_runtime.py
                 $<TARGET_FILE:ee_checked_ir_fixture>
                 $<TARGET_FILE:ee_cop0_jit_helpers>)
     add_test(NAME compare_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_compare_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_compare_ir_runtime.py
                 $<TARGET_FILE:ee_compare_ir_fixture>)
     add_test(NAME scalar_specialize_ir_runtime
                 COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_scalar_specialize_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_scalar_specialize_ir_runtime.py
                 $<TARGET_FILE:ee_scalar_specialize_ir_fixture>)
     add_test(NAME ee_source_lowering_comparison
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_compare_ee_source_lowering.py)
+                ${R5900_TESTS_DIR}/tools/test_compare_ee_source_lowering.py)
     add_test(NAME ee_packed_native_audit
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_audit_ee_packed_native.py)
+                ${R5900_TESTS_DIR}/tools/test_audit_ee_packed_native.py)
     add_test(NAME cop0_write_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_cop0_write_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_cop0_write_ir_runtime.py
                 $<TARGET_FILE:ee_cop0_write_ir_fixture>
                 $<TARGET_FILE:ee_cop0_jit_helpers>)
     add_test(NAME object_emission_and_dispatch
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_object_emission.py
+                ${R5900_TESTS_DIR}/tools/test_object_emission.py
                 $<TARGET_FILE:ee_compare_ir_fixture>
-                ${PROJECT_SOURCE_DIR}/tools/verify_ir.py
-                ${PROJECT_SOURCE_DIR}/tools/link_native_objects.py
+                ${R5900_TOOLS_DIR}/verify_ir.py
+                ${R5900_TOOLS_DIR}/link_native_objects.py
                 ${PROJECT_SOURCE_DIR})
     add_test(NAME ee_timing_observer_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_ee_timing_observer_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_ee_timing_observer_ir_runtime.py
                 $<TARGET_FILE:ee_control_flow_ir_fixture>)
     # Independent synthetic ELF scenarios run in four parallel CI jobs;
     # omitting the optional argument still executes the complete suite.
     foreach(game_shard RANGE 0 3)
         add_test(NAME game_runner_end_to_end_${game_shard}
             COMMAND ${Python3_EXECUTABLE}
-                    ${PROJECT_SOURCE_DIR}/tests/tools/test_game_runner.py
+                    ${R5900_TESTS_DIR}/tools/test_game_runner.py
                     ${PROJECT_SOURCE_DIR}
                     ${PROJECT_BINARY_DIR}
                     $<TARGET_FILE:ee_game_runner>
@@ -1162,28 +1168,28 @@ if(EE_HAVE_LLVM_JIT_TEST)
     endforeach()
     add_test(NAME ps2autotests_harness
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ps2autotests_harness.py)
+                ${R5900_TESTS_DIR}/tools/test_ps2autotests_harness.py)
     add_test(NAME ee_native_thread_scheduler
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_thread_scheduler.py
+                ${R5900_TESTS_DIR}/tools/test_ee_thread_scheduler.py
                 --build-dir ${PROJECT_BINARY_DIR}
                 --work-dir ${PROJECT_BINARY_DIR}/ee-thread-scheduler-test)
     set_tests_properties(ee_native_thread_scheduler PROPERTIES TIMEOUT 180)
     add_test(NAME ee_r5900_mult_gpr
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_mult_gpr.py
+                ${R5900_TESTS_DIR}/tools/test_ee_mult_gpr.py
                 --build-dir ${PROJECT_BINARY_DIR}
                 --work-dir ${PROJECT_BINARY_DIR}/ee-mult-gpr-test)
     set_tests_properties(ee_r5900_mult_gpr PROPERTIES TIMEOUT 180)
     add_test(NAME ee_sif0_stop_dma
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_sif0_stop_dma.py
+                ${R5900_TESTS_DIR}/tools/test_ee_sif0_stop_dma.py
                 --build-dir ${PROJECT_BINARY_DIR}
                 --work-dir ${PROJECT_BINARY_DIR}/ee-sif0-stop-test)
     set_tests_properties(ee_sif0_stop_dma PROPERTIES TIMEOUT 180)
     add_test(NAME ee_memory_size_hle
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/tools/test_ee_memory_size.py
+                ${R5900_TESTS_DIR}/tools/test_ee_memory_size.py
                 --build-dir ${PROJECT_BINARY_DIR}
                 --work-dir ${PROJECT_BINARY_DIR}/ee-memory-size-test)
     set_tests_properties(ee_memory_size_hle PROPERTIES TIMEOUT 180)
@@ -1197,67 +1203,67 @@ if(EE_HAVE_LLVM_JIT_TEST)
 
     add_test(NAME control_flow_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_control_flow_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_control_flow_ir_runtime.py
                 $<TARGET_FILE:ee_control_flow_ir_fixture>)
     add_test(NAME guest_instruction_attempts_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_guest_instruction_attempts_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_guest_instruction_attempts_ir_runtime.py
                 $<TARGET_FILE:ee_control_flow_ir_fixture>)
     add_test(NAME guest_loop_yield_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_guest_loop_yield_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_guest_loop_yield_ir_runtime.py
                 $<TARGET_FILE:ee_control_flow_ir_fixture>)
     add_test(NAME ee_trace_helper_optimizer
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_trace_helper_optimizer.py
+                ${R5900_TESTS_DIR}/smoke/test_trace_helper_optimizer.py
                 $<TARGET_FILE:ee_mmi_ir_fixture>)
     add_test(NAME mmi_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_ir_fixture>)
     add_test(NAME mmi0_extended_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi0_extended_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi0_extended_ir_runtime.py
                 $<TARGET_FILE:ee_mmi0_extended_ir_fixture>)
     add_test(NAME mmi_hilo_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_hilo_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_hilo_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_hilo_ir_fixture>)
     add_test(NAME mmi_var_shift_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_var_shift_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_var_shift_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
     add_test(NAME mmi_psravw_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_var_shift_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_var_shift_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture> psravw)
     add_test(NAME mmi_interleave_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_interleave_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_interleave_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
     add_test(NAME mmi2_permute_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_permute_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_permute_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture> mmi2)
     add_test(NAME mmi3_permute_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_permute_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_permute_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture> mmi3)
     add_test(NAME mmi_divbw_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_divbw_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_divbw_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
     add_test(NAME mmi_halfword_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_halfword_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_halfword_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
     add_test(NAME mmi_mac_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_mac_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_mac_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
     add_test(NAME mmi_word_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi_word_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi_word_ir_runtime.py
                 $<TARGET_FILE:ee_mmi_word_ir_fixture>)
 else()
     message(STATUS "llvmlite not found: omitting mmi_ir_runtime CTest")
@@ -1265,11 +1271,11 @@ endif()
 if(EE_HAVE_LLVM_JIT_TEST)
     add_test(NAME div1_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_div1_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_div1_ir_runtime.py
                 $<TARGET_FILE:ee_div1_ir_fixture>)
     add_test(NAME mmi1_ir_runtime
         COMMAND ${Python3_EXECUTABLE}
-                ${PROJECT_SOURCE_DIR}/tests/smoke/test_mmi1_ir_runtime.py
+                ${R5900_TESTS_DIR}/smoke/test_mmi1_ir_runtime.py
                 $<TARGET_FILE:ee_mmi1_ir_fixture>)
 endif()
 set_tests_properties(multi_function smoke PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
