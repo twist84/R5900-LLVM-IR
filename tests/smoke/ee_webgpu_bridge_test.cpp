@@ -185,7 +185,14 @@ int main()
     }
     const auto automatic = select_field_presentation(e_deinterlace_mode::automatic, true, true, 2u, 1u, true);
     const auto off = select_field_presentation(e_deinterlace_mode::off, true, true, 2u, 1u, true);
-    if (automatic.m_method != e_field_method::blend || off.m_method != e_field_method::off ||
+    const auto automatic_gap = select_field_presentation(e_deinterlace_mode::automatic, true, true, 4u, 2u, true);
+    const auto automatic_full = select_field_presentation(e_deinterlace_mode::automatic, true, false, 2u, 1u, true);
+    const auto automatic_full_gap = select_field_presentation(e_deinterlace_mode::automatic, true, false, 4u, 2u, true);
+    if (automatic.m_method != e_field_method::legacy_average ||
+        automatic_gap.m_method != e_field_method::off ||
+        automatic_full.m_method != e_field_method::off ||
+        automatic_full_gap.m_method != e_field_method::off ||
+        off.m_method != e_field_method::off ||
         parse_deinterlace_mode("invalid") != e_deinterlace_mode::automatic)
     {
         fail("automatic/off deinterlace mode selection is incorrect");
