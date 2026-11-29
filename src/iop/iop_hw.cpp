@@ -250,7 +250,7 @@ bool c_hw::process_sio2_packet()
     }
     const bool card_present = port == 2u && m_memory_card != nullptr &&
         m_memory_card->exchange(m_sio2_pending_tx.data(), in_size, reply);
-    if (m_sio2_pending_tx[0u] == 0x81u && std::getenv("SDBZ_TRACE_MEMCARD") != nullptr)
+    if (m_sio2_pending_tx[0u] == 0x81u && std::getenv("PS2_TRACE_MEMCARD") != nullptr)
     {
         std::fprintf(stderr, "[mc] port=%u cmd=%02x in=%u out=%u response=%u\n",
             port, in_size >= 2u ? m_sio2_pending_tx[1u] : 0u,

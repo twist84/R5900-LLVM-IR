@@ -158,7 +158,7 @@ public:
     }
     void configure_sio2_pad0_cross_pulse(
         uint32_t first_poll, uint32_t poll_count);
-    // Optional scripted holds (SDBZ_PAD0_SCRIPT). Each step ORs its PS2
+    // Optional scripted holds (PS2_PAD0_SCRIPT). Each step ORs its PS2
     // button bits into authentic port-0 0x42 poll replies numbered
     // [first_poll, first_poll + poll_count). Poll numbering is shared with
     // the Cross pulse; configuring a script never queues a packet.
