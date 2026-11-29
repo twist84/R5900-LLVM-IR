@@ -1,6 +1,6 @@
 // iop_recomp: ahead-of-time translate captured IOP IRX modules to LLVM IR.
 //
-// The game runner writes CAPTURE_DIR with SDBZ_IOP_AOT_CAPTURE=DIR: for each
+// The game runner writes CAPTURE_DIR with PS2_IOP_AOT_CAPTURE=DIR: for each
 // loaded IRX, NAME@BASE.bin holds its relocated, import-linked .text exactly
 // as in IOP RAM and NAME@BASE.json its metadata. Translating the linked
 // bytes means relocations, import stubs and the load base are already
