@@ -68,15 +68,15 @@ inline s_field_presentation select_field_presentation(
     {
         if (!legacy_off)
         {
-            // Keep the original automatic blending policy for half-height
-            // scanout; use adaptive reconstruction for interlaced full frames.
-            if (legacy_force)
+            // Half-height scanout already repeats each source row. Blend
+            // matching rows across fields without reconstructing either parity.
+            if (legacy_force || (interlaced && halved))
             {
                 result.m_method = result.m_history ? e_field_method::legacy_average : e_field_method::off;
             }
             else if (interlaced)
             {
-                result.m_method = halved ? e_field_method::blend : e_field_method::adaptive;
+                result.m_method = e_field_method::adaptive;
             }
         }
     }
