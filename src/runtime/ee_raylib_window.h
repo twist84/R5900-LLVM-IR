@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mips/win32_window.h"
+
 #include "ee_gs_display.h"
 #include "ee_performance_overlay.h"
 
@@ -17,7 +19,6 @@ class c_ee_raylib_window final
 {
 public:
     c_ee_raylib_window() = default;
-    ~c_ee_raylib_window();
 
     c_ee_raylib_window(const c_ee_raylib_window&) = delete;
     c_ee_raylib_window& operator=(const c_ee_raylib_window&) = delete;
@@ -40,7 +41,6 @@ private:
     bool m_pc_profile_toggle_requested = false;
     uint64_t m_last_fields = 0u;
     double m_last_host_poll = 0.0;
-    void* m_parent_window_handle = nullptr;
-    void* m_native_window_handle = nullptr;
+    mips::c_win32_window m_window;
 };
 }
