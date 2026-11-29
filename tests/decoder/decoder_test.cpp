@@ -439,7 +439,7 @@ int main()
     static_assert(decoder_matches(R(0x1c,4,5,0,0xc,0x09), "pmultw", V), "pmultw zero rd");
     static_assert(decoder_matches(R(0x1c,4,5,0,0xc,0x29), "pmultuw", V), "pmultuw zero rd");
     // Signed/unsigned packed word accumulation: independent MAC class.
-    for (const auto encoding :
+    for (const auto& encoding :
          {std::pair<uint32_t,uint32_t>{0x09u, 0x00u},
           std::pair<uint32_t,uint32_t>{0x09u, 0x04u},
           std::pair<uint32_t,uint32_t>{0x29u, 0x00u}})

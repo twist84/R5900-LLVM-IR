@@ -260,15 +260,13 @@ bool elf_loader::parse_sections(const uint8_t* data, size_t size)
     return true;
 }
 
-bool elf_loader::parse_symbols(const uint8_t* data, size_t size)
+bool elf_loader::parse_symbols(const uint8_t* data, size_t)
 {
     const Elf32_Ehdr* hdr = reinterpret_cast<const Elf32_Ehdr*>(data);
     if (hdr->e_shoff == 0 || hdr->e_shnum == 0) return true;
 
     const Elf32_Shdr* shdrs = reinterpret_cast<const Elf32_Shdr*>(
         data + hdr->e_shoff);
-    const Elf32_Shdr& shstr = shdrs[hdr->e_shstrndx];
-    const char* shstrtab = reinterpret_cast<const char*>(data + shstr.sh_offset);
 
     for (Elf32_Half i = 0; i < hdr->e_shnum; ++i) {
         const Elf32_Shdr& sec = shdrs[i];
