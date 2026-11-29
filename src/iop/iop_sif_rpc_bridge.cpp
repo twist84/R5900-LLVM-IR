@@ -1501,7 +1501,7 @@ bool c_sif_rpc_bridge::queue_iop_guest_command(
     // SIF0 uses the same bounded, queued delivery path as RPC
     // replies, preserving receiver ownership and DMAC acknowledgments.
     if (!m_sifcmd.initialized() || words.size() < 4u ||
-        words.size() > 16u ||
+        words.size() > 28u ||
         (words[0] & 0xffu) != words.size() * 4u ||
         (words[0] >> 8u) != payload.size() ||
         words[1] != (payload.empty() ? 0u : ee_payload_destination) ||

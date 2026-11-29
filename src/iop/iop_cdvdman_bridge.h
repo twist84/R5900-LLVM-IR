@@ -46,6 +46,7 @@ private:
     c_kernel& m_kernel;
     c_folder_sector_source& m_source;
     bool m_read_pending = false;
+    bool m_break_pending = false;
     // Pending non-read N-command (SCECdFunc: 5 standby, 6 stop, 7 pause).
     uint32_t m_drive_command = 0u;
     uint32_t m_read_destination = 0u;

@@ -227,7 +227,7 @@ private:
 
     struct s_reply
     {
-        uint32_t m_words[16]{};
+        uint32_t m_words[28]{};
         uint32_t m_word_count = 12u;
         uint32_t m_extra_destination = 0u;
         std::vector<uint8_t> m_extra_data;

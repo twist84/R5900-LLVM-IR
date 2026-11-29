@@ -59,9 +59,9 @@ bool c_cdvdman_bridge::install()
 
     // Keep the original #10 address stable. Other CDVDMAN services have
     // distinct executable stubs in the reserved IOP kernel area.
-    constexpr std::array<uint16_t, 14u> ordinals = {
+    constexpr std::array<uint16_t, 15u> ordinals = {
         4u, 5u, 6u, 8u, 10u, 11u, 12u, 13u,
-        15u, 24u, 28u, 37u, 38u, 75u
+        15u, 24u, 28u, 37u, 38u, 39u, 75u
     };
     for (uint16_t ordinal : ordinals)
     {
@@ -75,6 +75,7 @@ bool c_cdvdman_bridge::install()
         }
     }
     m_read_pending = false;
+    m_break_pending = false;
     m_drive_command = 0u;
     m_read_destination = 0u;
     m_read_data.clear();
@@ -188,7 +189,7 @@ void c_cdvdman_bridge::complete_read()
     }
     // Copy only sectors already retrieved from the mounted disc.
     // The guest destination was validated before queueing the command.
-    if (!m_kernel.cpu().dma_write(
+    if (!m_break_pending && !m_kernel.cpu().dma_write(
             m_read_destination, m_read_data.data(),
             static_cast<uint32_t>(m_read_data.size())))
     {
@@ -197,7 +198,7 @@ void c_cdvdman_bridge::complete_read()
     m_read_data.clear();
     m_read_destination = 0u;
     m_read_pending = false;
-    finish_command(1u);
+    finish_command(std::exchange(m_break_pending, false) ? 8u : 1u);
 }
 
 bool c_cdvdman_bridge::start_drive_command(uint32_t function)
@@ -229,7 +230,7 @@ void c_cdvdman_bridge::complete_drive_command()
         return;
     }
     m_drive_command = 0u;
-    finish_command(function);
+    finish_command(std::exchange(m_break_pending, false) ? 8u : function);
 }
 
 void c_cdvdman_bridge::finish_command(uint32_t function)
@@ -461,6 +462,17 @@ bool c_cdvdman_bridge::handle_syscall(
 
     case k_service_base + 38u: // sceCdPause
         state.m_gpr[2] = start_drive_command(7u) ? 1u : 0u;
+        return true;
+
+    case k_service_base + 39u: // sceCdBreak
+        // Retire the interrupted operation at its queued service turn.
+        // Keeping it pending prevents an old completion from firing on
+        // a newly submitted read. A broken read never writes its data.
+        state.m_gpr[2] = busy() && !m_break_pending ? 1u : 0u;
+        if (state.m_gpr[2] != 0u)
+        {
+            m_break_pending = true;
+        }
         return true;
 
     case k_service_base + 75u: // sceCdMmode
