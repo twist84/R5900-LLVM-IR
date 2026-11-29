@@ -130,16 +130,16 @@ class TestOpenPS2BIOSBootstrap(unittest.TestCase):
             Path(__file__).resolve().parents[2] / "scripts" / "run_sdbz_native.bat"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            "if not defined SDBZ_IOP_ROM0 if not defined IOP_IRX "
+            "if not defined PS2_IOP_ROM0 if not defined IOP_IRX "
             "if not defined IOP_IRX_LIST (",
             script,
         )
         self.assertIn(
-            'set "SDBZ_IOP_ROM0=%CD%\\build\\openps2bios\\rom0.bin"',
+            'set "PS2_IOP_ROM0=%CD%\\build\\openps2bios\\rom0.bin"',
             script,
         )
         self.assertIn("python tools\\ensure_openps2bios.py", script)
-        self.assertIn('if not exist "%SDBZ_IOP_ROM0%" (', script)
+        self.assertIn('if not exist "%PS2_IOP_ROM0%" (', script)
 
 
 if __name__ == "__main__":

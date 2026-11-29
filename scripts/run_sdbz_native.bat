@@ -70,22 +70,22 @@ if errorlevel 1 goto :failed
 
 :repository_ready
 rem Use the newest stable official OpenPS2BIOS 4 MiB release by default.
-rem A caller-provided SDBZ_IOP_ROM0 always wins (and is never replaced).
+rem A caller-provided PS2_IOP_ROM0 always wins (and is never replaced).
 rem Explicit IRX bootstrap remains a separate, opt-in compatibility mode.
 rem Verify the upstream checksum and cache the last verified release for
 rem offline reuse; do not run an unchecked or partial BIOS image.
-if not defined SDBZ_IOP_ROM0 if not defined IOP_IRX if not defined IOP_IRX_LIST (
+if not defined PS2_IOP_ROM0 if not defined IOP_IRX if not defined IOP_IRX_LIST (
     echo === Resolving latest official OpenPS2BIOS ROM0 ===
     python tools\ensure_openps2bios.py --cache-dir "build\openps2bios"
     if errorlevel 1 goto :failed
-    set "SDBZ_IOP_ROM0=%CD%\build\openps2bios\rom0.bin"
+    set "PS2_IOP_ROM0=%CD%\build\openps2bios\rom0.bin"
 )
-if defined SDBZ_IOP_ROM0 (
-    if not exist "%SDBZ_IOP_ROM0%" (
-        echo ERROR: SDBZ_IOP_ROM0 does not exist: "%SDBZ_IOP_ROM0%"
+if defined PS2_IOP_ROM0 (
+    if not exist "%PS2_IOP_ROM0%" (
+        echo ERROR: PS2_IOP_ROM0 does not exist: "%PS2_IOP_ROM0%"
         goto :failed
     )
-    echo IOP ROM0 image: "%SDBZ_IOP_ROM0%"
+    echo IOP ROM0 image: "%PS2_IOP_ROM0%"
 ) else (
     echo IOP ROM0 automatic bootstrap skipped: explicit IRX mode
 )
@@ -94,8 +94,8 @@ if defined SDBZ_IOP_ROM0 (
 rem Identify candidate IOP module path strings from this *local* game ELF.
 rem This is static evidence only; SIF LOADFILE RPC events will still need
 rem to be traced before declaring a genuine module load sequence.
-if not defined SDBZ_IOP_DISCOVERY set "SDBZ_IOP_DISCOVERY=1"
-if "%SDBZ_IOP_DISCOVERY%"=="1" (
+if not defined PS2_IOP_DISCOVERY set "PS2_IOP_DISCOVERY=1"
+if "%PS2_IOP_DISCOVERY%"=="1" (
     echo === Discovering static IOP IRX path candidates from the US ELF ===
     python tools\analyze_iop_module_paths.py "%ELF%" ^
         --json "%WORK_DIR%\iop-module-paths.json"
@@ -202,10 +202,10 @@ rem LOOP_BUDGET at 0x0018e194. The watchpoint identified the
 rem formatter's resumed PC 0x00194478 as the first writer of the
 rem suspicious I/O-vector length word 0x01ffec14. Trace its saved
 rem registers and stack vector just before the writer runs.
-rem Set SDBZ_BOOT_DIAGNOSTICS=0 to disable these defaults.
+rem Set PS2_BOOT_DIAGNOSTICS=0 to disable these defaults.
 rem Explicit EE_TRACE_ENTRY / EE_WATCH_WORD / EE_TRACE_STORE / EE_TRACE_V0 values take precedence.
-if not defined SDBZ_BOOT_DIAGNOSTICS set "SDBZ_BOOT_DIAGNOSTICS=1"
-if "%SDBZ_BOOT_DIAGNOSTICS%"=="1" (
+if not defined PS2_BOOT_DIAGNOSTICS set "PS2_BOOT_DIAGNOSTICS=1"
+if "%PS2_BOOT_DIAGNOSTICS%"=="1" (
     if not defined EE_TRACE_ENTRY set "EE_TRACE_ENTRY=0x00194478"
     if not defined EE_WATCH_WORD set "EE_WATCH_WORD=0x01ffec14"
     if not defined EE_TRACE_STORE set "EE_TRACE_STORE=0x01ffec14"

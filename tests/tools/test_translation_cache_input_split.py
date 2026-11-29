@@ -92,9 +92,9 @@ def verify_preservation_when_host_only_inputs_change():
             legacy_guest, run_game.ir_generation_inputs(elf, source_root))
         from unittest.mock import patch
         import os
-        with patch.dict(os.environ, {"SDBZ_NATIVE_ALU_CERTIFICATES": "0"}):
+        with patch.dict(os.environ, {"PS2_NATIVE_ALU_CERTIFICATES": "0"}):
             disabled = run_game.translation_inputs(elf, recomp, source_root)
-        with patch.dict(os.environ, {"SDBZ_NATIVE_ALU_CERTIFICATES": "1"}):
+        with patch.dict(os.environ, {"PS2_NATIVE_ALU_CERTIFICATES": "1"}):
             enabled = run_game.translation_inputs(elf, recomp, source_root)
             assert run_game.ir_generation_inputs(elf, source_root) == initial_guest
         assert {key for key in enabled if enabled[key] != disabled[key]} == {

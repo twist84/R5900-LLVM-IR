@@ -173,9 +173,9 @@ def validate_raster_outputs(directory, tile8=False, async_raster=False, lean=Fal
 
 
 LEAN_DIAGNOSTICS = {
-    "hotspots": "SDBZ_REPORT_HOTSPOTS",
-    "boundary": "SDBZ_REPORT_BOUNDARY_TIMING",
-    "overlap": "SDBZ_VU1_NATIVE_OVERLAP_PROFILE",
+    "hotspots": "PS2_REPORT_HOTSPOTS",
+    "boundary": "PS2_REPORT_BOUNDARY_TIMING",
+    "overlap": "PS2_VU1_NATIVE_OVERLAP_PROFILE",
 }
 
 
@@ -428,22 +428,22 @@ def replay_environment(root):
     # Match the P40 preset's core runtime options, while leaving opt-in
     # memory/IOP/diagnostic choices from the caller intact.
     env.update({
-        "SDBZ_SPEED_PERCENT": "0", "SDBZ_HOST_AUDIO": "0",
-        "SDBZ_TRACE_BUFFERED": "1", "SDBZ_REPORT_SNAPSHOT_MS": "2000",
-        "SDBZ_REPORT_PROGRESS_EVERY": "8192", "SDBZ_DISPATCH_TRACE_EVERY": "1024",
-        "SDBZ_WINDOW_PUMP_STRIDE": "64", "SDBZ_EE_DIRECT_DISPATCH": "1",
-        "SDBZ_VU1_ASYNC": "1", "SDBZ_GS_ASYNC": "1", "SDBZ_GS_GPU_VRAM": "1",
-        "SDBZ_GIF_IMAGE_DIGEST": "0", "SDBZ_NATIVE_ALU_CERTIFICATES": "0",
+        "PS2_SPEED_PERCENT": "0", "PS2_HOST_AUDIO": "0",
+        "PS2_TRACE_BUFFERED": "1", "PS2_REPORT_SNAPSHOT_MS": "2000",
+        "PS2_REPORT_PROGRESS_EVERY": "8192", "PS2_DISPATCH_TRACE_EVERY": "1024",
+        "PS2_WINDOW_PUMP_STRIDE": "64", "PS2_EE_DIRECT_DISPATCH": "1",
+        "PS2_VU1_ASYNC": "1", "PS2_GS_ASYNC": "1", "PS2_GS_GPU_VRAM": "1",
+        "PS2_GIF_IMAGE_DIGEST": "0", "PS2_NATIVE_ALU_CERTIFICATES": "0",
         "PS2_SCALE": "1",
     })
-    env.setdefault("SDBZ_RUNTIME_PROFILE", "1")
-    env.setdefault("SDBZ_IDLE_SKIP", "1")
-    env.setdefault("SDBZ_RTC_FIXED_UTC", "1167609600")
-    env.setdefault("SDBZ_VU1_AOT", str(root / "build" / "vu1-native-v20"))
-    for key in ("SDBZ_PAD0_CROSS_FIRST_POLL", "SDBZ_PAD0_CROSS_POLL_COUNT",
-                "SDBZ_PAD0_SCRIPT", "SDBZ_PAD0_RECORD", "SDBZ_PAD0_REPLAY",
-                "SDBZ_VU1_AOT_CAPTURE", "SDBZ_VU1_AOT_CAPTURE_MISSES",
-                "SDBZ_IOP_AOT_CAPTURE", "SDBZ_IOP_AOT_BUILD_OUT"):
+    env.setdefault("PS2_RUNTIME_PROFILE", "1")
+    env.setdefault("PS2_IDLE_SKIP", "1")
+    env.setdefault("PS2_RTC_FIXED_UTC", "1167609600")
+    env.setdefault("PS2_VU1_AOT", str(root / "build" / "vu1-native-v20"))
+    for key in ("PS2_PAD0_CROSS_FIRST_POLL", "PS2_PAD0_CROSS_POLL_COUNT",
+                "PS2_PAD0_SCRIPT", "PS2_PAD0_RECORD", "PS2_PAD0_REPLAY",
+                "PS2_VU1_AOT_CAPTURE", "PS2_VU1_AOT_CAPTURE_MISSES",
+                "PS2_IOP_AOT_CAPTURE", "PS2_IOP_AOT_BUILD_OUT"):
         env.pop(key, None)
     return env
 
@@ -592,16 +592,16 @@ def main():
                     args.experiment, prior_dir, candidate, baseline, hashes)
         env = replay_environment(Path(__file__).resolve().parents[1])
         if args.sync:
-            env.update(SDBZ_VU1_ASYNC="0", SDBZ_GS_ASYNC="0")
+            env.update(PS2_VU1_ASYNC="0", PS2_GS_ASYNC="0")
         elif async_mode:
-            env.update(SDBZ_VU1_ASYNC="1", SDBZ_GS_ASYNC="1")
+            env.update(PS2_VU1_ASYNC="1", PS2_GS_ASYNC="1")
         if raster_mode:
             env.update(PS2_RASTER_LAZY_SETUP="0", PS2_RASTER_EARLY_DEPTH="0",
                        PS2_RASTER_BILINEAR_COORDS="0", PS2_RASTER_PLOT_ADDRESS_CACHE="0",
                        PS2_GPU_REGULAR_TIMESTAMPS="1", PS2_RASTER_DENSE_WORKGROUP="0",
                        PS2_GS_PACKED_DIRECT="0",
-                       SDBZ_RUNTIME_PROFILE="0",
-                       SDBZ_PROFILE_PCS="0")
+                       PS2_RUNTIME_PROFILE="0",
+                       PS2_PROFILE_PCS="0")
             env.pop("PS2_GPU_PROFILE", None)
         if args.raster_tile8 or strict_raster or lean_mode:
             env.update(PS2_RASTER_TILE="16", PS2_RASTER_WORKGROUP="16")
@@ -610,10 +610,10 @@ def main():
             env.update(lean_overrides("boundary"))
             # No deferred worker exists in synchronous runs. Its report
             # retains the default true flag, but collects no overlap data.
-            env["SDBZ_VU1_NATIVE_OVERLAP_PROFILE"] = "1"
+            env["PS2_VU1_NATIVE_OVERLAP_PROFILE"] = "1"
         if lean_mode:
-            env.update(SDBZ_REPORT_HOTSPOTS="1", SDBZ_REPORT_BOUNDARY_TIMING="1",
-                       SDBZ_VU1_NATIVE_OVERLAP_PROFILE="1")
+            env.update(PS2_REPORT_HOTSPOTS="1", PS2_REPORT_BOUNDARY_TIMING="1",
+                       PS2_VU1_NATIVE_OVERLAP_PROFILE="1")
         candidate_env = dict(env)
         if args.raster_lazy_setup:
             candidate_env["PS2_RASTER_LAZY_SETUP"] = "1"
@@ -646,12 +646,12 @@ def main():
             inputs["prior_source_comparison_sha256"] = sha(args.prior_source_comparison)
         if verify_inventory:
             from replay_ee_graphics_sweep import aot_identity
-            vu1_directory = Path(env["SDBZ_VU1_AOT"]).resolve()
+            vu1_directory = Path(env["PS2_VU1_AOT"]).resolve()
             inputs["vu1_inventory"] = aot_identity(vu1_directory)
         if args.recording:
             inputs["recording_sha256"] = sha(args.recording)
             external_polls = record_count(args.recording)
-        card = env.get("SDBZ_MEMCARD")
+        card = env.get("PS2_MEMCARD")
         if card:
             inputs["memcard_sha256"] = sha(Path(card))
         receipt = {"inputs": inputs, "environment": {
@@ -685,7 +685,7 @@ def main():
                 receipt["recorded_polls"] = external_polls
                 print("Baseline: replaying the existing PAD0 recording.", flush=True)
                 receipt["baseline"] = run_one(args, baseline, args.output / "baseline",
-                                              dict(env, SDBZ_PAD0_REPLAY=str(recording)))
+                                              dict(env, PS2_PAD0_REPLAY=str(recording)))
                 summary = replay_summary(args.output / "baseline" / "stderr.log")
                 receipt["baseline_pad_replay"] = summary
                 if (not summary or not summary["valid"] or
@@ -694,7 +694,7 @@ def main():
             else:
                 print("Baseline: play to the dispatch limit; PAD0 input is recorded.", flush=True)
                 receipt["baseline"] = run_one(args, baseline, args.output / "baseline",
-                                              dict(env, SDBZ_PAD0_RECORD="1"))
+                                              dict(env, PS2_PAD0_RECORD="1"))
                 recording = args.output / "baseline" / "stderr.log"
                 receipt["recorded_polls"] = record_count(recording)
             if receipt["baseline"]["returncode"] != 4 or not terminal_budget(args.output / "baseline", args.max_dispatches):
@@ -702,7 +702,7 @@ def main():
             if args.control:
                 print("Control: replaying the recording on the original DLL.", flush=True)
                 receipt["control"] = run_one(args, baseline, args.output / "control",
-                                             dict(env, SDBZ_PAD0_REPLAY=str(recording)))
+                                             dict(env, PS2_PAD0_REPLAY=str(recording)))
                 receipt["control_pad_replay"] = replay_summary(args.output / "control" / "stderr.log")
                 receipt["control_trace"] = trace_comparison(
                     args.output / "baseline" / "stdout.log", args.output / "control" / "stdout.log")
@@ -713,7 +713,7 @@ def main():
             if prior_library is not None:
                 print("Prior experiment: replaying the recorded PAD0 polls.", flush=True)
                 receipt["prior"] = run_one(args, prior_library, args.output / "prior",
-                                           dict(env, SDBZ_PAD0_REPLAY=str(recording)))
+                                           dict(env, PS2_PAD0_REPLAY=str(recording)))
                 receipt["prior_pad_replay"] = replay_summary(args.output / "prior" / "stderr.log")
                 receipt["prior_trace"] = trace_comparison(
                     args.output / "baseline" / "stdout.log", args.output / "prior" / "stdout.log")
@@ -721,7 +721,7 @@ def main():
                     args.output / "prior", args.max_dispatches)
             print("Candidate: replaying the recorded PAD0 polls.", flush=True)
             receipt["dedup"] = run_one(args, candidate, args.output / "dedup",
-                                       dict(candidate_env, SDBZ_PAD0_REPLAY=str(recording)))
+                                       dict(candidate_env, PS2_PAD0_REPLAY=str(recording)))
             receipt["pad_replay"] = replay_summary(args.output / "dedup" / "stderr.log")
             receipt["dedup_trace"] = trace_comparison(
                 args.output / "baseline" / "stdout.log", args.output / "dedup" / "stdout.log")

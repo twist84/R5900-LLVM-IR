@@ -492,9 +492,9 @@ bool c_sifcmd_bridge::handle_rpc_syscall(uint32_t ordinal)
             thread_id, server->second.m_handler, argument,
             server->second.m_buffer, request.m_bytes.size(),
             static_cast<unsigned long long>(m_kernel.cycles()));
-        // SDBZ_TRACE_RPC_ARGS=<server id> dumps that server's request bytes
+        // PS2_TRACE_RPC_ARGS=<server id> dumps that server's request bytes
         // (host-only diagnostic; never alters the guest buffer or reply).
-        static const char* trace_server = std::getenv("SDBZ_TRACE_RPC_ARGS");
+        static const char* trace_server = std::getenv("PS2_TRACE_RPC_ARGS");
         if (trace_server != nullptr && !request.m_bytes.empty() &&
             std::strtoul(trace_server, nullptr, 0) == request.m_server_id &&
             request.m_method != 2u)

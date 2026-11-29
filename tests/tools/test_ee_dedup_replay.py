@@ -165,8 +165,8 @@ def test_graphics_ee_comparison(root):
         return root / "baseline.dll", image, {"dedup": sha(image)}
 
     def replay(args, image, directory, env):
-        calls.append((directory.name, image.name, env["SDBZ_VU1_AOT"],
-                      env["SDBZ_RUNTIME_PROFILE"]))
+        calls.append((directory.name, image.name, env["PS2_VU1_AOT"],
+                      env["PS2_RUNTIME_PROFILE"]))
         directory.mkdir()
         return {"wall_seconds": 2.0 if image.name == "control.dll" else 1.0}
 
@@ -206,7 +206,7 @@ def test_graphics_ee_comparison(root):
     def replay_runner(args, image, directory, env):
         assert image == root / "control.dll"
         calls.append((directory.name, args.runner.name,
-                      env["SDBZ_VU1_AOT"], env["SDBZ_RUNTIME_PROFILE"]))
+                      env["PS2_VU1_AOT"], env["PS2_RUNTIME_PROFILE"]))
         directory.mkdir()
         return {"wall_seconds": 2.0 if args.runner.name == "runner" else 1.0}
 
@@ -253,26 +253,26 @@ def test_graphics_ee_comparison(root):
 
     def replay_iop(args, image, directory, env):
         assert args.runner == root / "runner" and image == root / "control.dll"
-        assert env["SDBZ_RUNTIME_PROFILE"] == "0"
-        assert "SDBZ_IOP_AOT_VERIFY" not in env
+        assert env["PS2_RUNTIME_PROFILE"] == "0"
+        assert "PS2_IOP_AOT_VERIFY" not in env
         calls.append(directory.name)
         directory.mkdir()
         stderr = directory / "stderr.log"
         stderr.write_text("")
         if directory.name == "capture-1":
-            assert env["SDBZ_IOP_AOT_CAPTURE"] == str(capture_dir)
-            assert "SDBZ_IOP_AOT" not in env
+            assert env["PS2_IOP_AOT_CAPTURE"] == str(capture_dir)
+            assert "PS2_IOP_AOT" not in env
             (capture_dir / "test.bin").write_bytes(b"a")
             (capture_dir / "test.json").write_text(json.dumps(
                 {"text_size": 1, "hash": "af63dc4c8601ec8c"}))
         elif directory.name.startswith("candidate"):
-            assert env["SDBZ_IOP_AOT"] == str(library_dir)
-            assert "SDBZ_IOP_AOT_CAPTURE" not in env
+            assert env["PS2_IOP_AOT"] == str(library_dir)
+            assert "PS2_IOP_AOT_CAPTURE" not in env
             stderr.write_text("IOP AOT: modules=1 active=1 entries=3 "
                               "instructions=42 translated_ms=0.1 refresh_ms=0.2\n")
         else:
-            assert "SDBZ_IOP_AOT" not in env
-            assert "SDBZ_IOP_AOT_CAPTURE" not in env
+            assert "PS2_IOP_AOT" not in env
+            assert "PS2_IOP_AOT_CAPTURE" not in env
         return {"wall_seconds": 1.0, "returncode": 4}
 
     iop_args = args[:args.index("--candidate-source")]
@@ -286,8 +286,8 @@ def test_graphics_ee_comparison(root):
             read_json=lambda path: (json.loads(path.read_text())
                                     if path.parent == capture_dir else report),
             record_count=lambda path: 1,
-            replay_environment=lambda path: {"SDBZ_IOP_AOT": "stale",
-                                             "SDBZ_IOP_AOT_VERIFY": "1"},
+            replay_environment=lambda path: {"PS2_IOP_AOT": "stale",
+                                             "PS2_IOP_AOT_VERIFY": "1"},
             run_one=replay_iop, validate_run=lambda *args: {},
             require_match=lambda *args: None, extract_profile=lambda *args: None):
         with patch.object(sys, "argv", iop_args + ["--capture-iop", str(capture_dir)]):

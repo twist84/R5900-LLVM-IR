@@ -170,9 +170,9 @@ def main():
             "reference_screen": sha(args.reference / "gs-webgpu.ppm"),
         }
         env = replay_environment(Path(__file__).resolve().parents[1])
-        env.update(SDBZ_VU1_ASYNC="0", SDBZ_GS_ASYNC="0", SDBZ_RUNTIME_PROFILE="0",
-                   SDBZ_PAD0_REPLAY=str(args.recording))
-        card = env.get("SDBZ_MEMCARD")
+        env.update(PS2_VU1_ASYNC="0", PS2_GS_ASYNC="0", PS2_RUNTIME_PROFILE="0",
+                   PS2_PAD0_REPLAY=str(args.recording))
+        card = env.get("PS2_MEMCARD")
         if card:
             identities["memcard"] = sha(Path(card))
         arms = {
@@ -202,7 +202,7 @@ def main():
                     arm_args.runner = runner
                     print(f"Graphics sweep {name} {repetition + 1}/{args.repeats}", flush=True)
                     run = run_one(arm_args, library, directory,
-                                  dict(env, SDBZ_VU1_AOT=str(aot)))
+                                  dict(env, PS2_VU1_AOT=str(aot)))
                     receipt["runs"][name].append(run)
                     run.update(validate_run(args, directory, args.reference,
                                             args.recording, polls, run))

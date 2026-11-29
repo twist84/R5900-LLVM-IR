@@ -250,7 +250,7 @@ def main():
     try:
         if not 1 <= args.jobs <= 16 or not 1 <= args.max_guest_pcs:
             raise ValueError("invalid worker count or guest-PC threshold")
-        if os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1":
+        if os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1":
             raise ValueError("disable native ALU certificates for experiment")
         receipt = stage(args.ir, args.objects, args.baseline, args.pilot,
                         args.output, None if args.all_modules else args.max_guest_pcs,

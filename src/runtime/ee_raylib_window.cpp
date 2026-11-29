@@ -73,8 +73,8 @@ bool c_ee_raylib_window::initialize()
         return true;
     }
 
-    if (!m_window.open(960, 720, "Super Dragon Ball Z - native WebGPU",
-            std::getenv("SDBZ_GS_PARENT_HWND")))
+    if (!m_window.open(960, 720, "PlayStation 2 - native WebGPU",
+            std::getenv("PS2_GS_PARENT_HWND")))
     {
         return false;
     }

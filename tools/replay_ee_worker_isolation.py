@@ -210,16 +210,16 @@ def main():
         library, _, hashes = validate_raster_library(args.profile, args.elf)
         env = replay_environment(Path(__file__).resolve().parents[1])
         env.update(lean_overrides("all"))
-        env.update(SDBZ_RUNTIME_PROFILE="0", SDBZ_PROFILE_PCS="0",
+        env.update(PS2_RUNTIME_PROFILE="0", PS2_PROFILE_PCS="0",
                    PS2_RASTER_TILE="16", PS2_RASTER_WORKGROUP="16",
                    PS2_RASTER_LAZY_SETUP="0", PS2_RASTER_EARLY_DEPTH="0",
                    PS2_RASTER_BILINEAR_COORDS="0", PS2_RASTER_PLOT_ADDRESS_CACHE="0",
                    PS2_RASTER_DENSE_WORKGROUP="0", PS2_GS_PACKED_DIRECT="0",
-                   PS2_GPU_REGULAR_TIMESTAMPS="1", SDBZ_PAD0_REPLAY=str(args.recording))
+                   PS2_GPU_REGULAR_TIMESTAMPS="1", PS2_PAD0_REPLAY=str(args.recording))
         env.pop("PS2_GPU_PROFILE", None)
-        env["SDBZ_VU1_WORKER_PROFILE"] = "0"
-        env.pop("SDBZ_VU1_WORKER_PROFILE_WINDOW", None)
-        vu1_dir = Path(env["SDBZ_VU1_AOT"]).resolve()
+        env["PS2_VU1_WORKER_PROFILE"] = "0"
+        env.pop("PS2_VU1_WORKER_PROFILE_WINDOW", None)
+        vu1_dir = Path(env["PS2_VU1_AOT"]).resolve()
         inventory = aot_identity(vu1_dir)
         protected = (args.profile, args.disc, vu1_dir, args.recording, args.runner, args.elf)
         if (args.output.exists() or args.output.with_suffix(".zip").exists() or
@@ -229,7 +229,7 @@ def main():
         if not args.runner.is_file() or not args.disc.is_dir():
             raise ValueError("runner or disc missing")
         polls = record_count(args.recording)
-        card = Path(env["SDBZ_MEMCARD"]).resolve() if env.get("SDBZ_MEMCARD") else None
+        card = Path(env["PS2_MEMCARD"]).resolve() if env.get("PS2_MEMCARD") else None
         inputs = {"runner": sha(args.runner), "elf": sha(args.elf),
                   "library": hashes["baseline"], "recording": sha(args.recording),
                   "vu1": inventory, "memcard": sha(card) if card else None}
@@ -241,12 +241,12 @@ def main():
         args.output.mkdir(parents=True)
         try:
             for name, vu1, gs in (PROFILE_ARMS if args.profile_vu1 else ARMS):
-                settings = dict(env, SDBZ_VU1_ASYNC=str(int(vu1)), SDBZ_GS_ASYNC=str(int(gs)))
+                settings = dict(env, PS2_VU1_ASYNC=str(int(vu1)), PS2_GS_ASYNC=str(int(gs)))
                 profiled = name == "profiled"
                 if profiled:
-                    settings["SDBZ_VU1_WORKER_PROFILE"] = "1"
+                    settings["PS2_VU1_WORKER_PROFILE"] = "1"
                     end = args.max_dispatches // 8192 * 8192
-                    settings["SDBZ_VU1_WORKER_PROFILE_WINDOW"] = f"{args.combat_start},{end}"
+                    settings["PS2_VU1_WORKER_PROFILE_WINDOW"] = f"{args.combat_start},{end}"
                 print("Worker isolation:", name, flush=True)
                 directory = args.output / name
                 arm = {"vu1_async": vu1, "gs_async": gs, "vu1_profile": profiled}

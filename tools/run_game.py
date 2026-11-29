@@ -93,7 +93,7 @@ def translation_inputs(elf, recomp, source_root):
     inputs = shared_ir.fingerprint_sources(paths, binary_keys={"ELF", "ee_recomp"})
     # Certificate mode changes only the linked host library. Never reuse
     # a DLL from the opposite mode as if it contained the requested table.
-    mode = b"1" if os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES") == "1" else b"0"
+    mode = b"1" if os.environ.get("PS2_NATIVE_ALU_CERTIFICATES") == "1" else b"0"
     inputs["native_alu_certificate_mode"] = hashlib.sha256(mode).hexdigest()
     return inputs
 

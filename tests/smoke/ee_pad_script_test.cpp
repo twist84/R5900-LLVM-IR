@@ -1,4 +1,4 @@
-// SDBZ_PAD0_SCRIPT parsing: poll windows and PS2 pad button bits.
+// PS2_PAD0_SCRIPT parsing: poll windows and PS2 pad button bits.
 
 #include "ee_pad_script.h"
 

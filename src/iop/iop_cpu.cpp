@@ -853,7 +853,7 @@ s_run_result c_cpu::run(uint32_t instruction_budget)
                 // Legacy CPU/RAM verification cannot restore device
                 // state or retirement clocks. Never replay on live hardware.
                 static const bool verify_requested =
-                    std::getenv("SDBZ_IOP_AOT_VERIFY") != nullptr;
+                    std::getenv("PS2_IOP_AOT_VERIFY") != nullptr;
                 const bool verify = verify_requested && m_hardware == nullptr;
                 s_cpu_state verify_state{};
                 std::vector<uint8_t> verify_ram;
@@ -864,7 +864,7 @@ s_run_result c_cpu::run(uint32_t instruction_budget)
                 }
                 const uint32_t entry_pc = m_state.m_pc;
                 static const bool chain_enabled =
-                    std::getenv("SDBZ_IOP_AOT_CHAIN") != nullptr;
+                    std::getenv("PS2_IOP_AOT_CHAIN") != nullptr;
                 t_iop_aot_entry entry = module->m_entry;
                 if (chain_enabled && chain_safe && !verify && context.m_budget > 1u)
                 {
@@ -948,7 +948,7 @@ s_run_result c_cpu::run(uint32_t instruction_budget)
                 m_state.m_gpr[0] = 0u;
                 m_aot->record(context.m_executed);
                 static const bool exit_profile =
-                    std::getenv("SDBZ_IOP_AOT_EXIT_PROFILE") != nullptr;
+                    std::getenv("PS2_IOP_AOT_EXIT_PROFILE") != nullptr;
                 if (exit_profile)
                 {
                     m_aot->record_exit(*module, entry_pc, context, reason,

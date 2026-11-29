@@ -196,7 +196,7 @@ def compare(args, report):
         raise ValueError("candidate work directory already exists; use --resume-from or choose a fresh path")
     if args.resume_from is not None and not work.is_dir():
         raise ValueError("resume requires the original candidate work directory")
-    if os.environ.get("SDBZ_NATIVE_ALU_CERTIFICATES", "0") != "0":
+    if os.environ.get("PS2_NATIVE_ALU_CERTIFICATES", "0") != "0":
         raise ValueError("disable native ALU certificates for comparable O5 output")
 
     manifest_path = profile / "translation-cache.json"

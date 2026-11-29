@@ -5,7 +5,7 @@ The current latest non-prerelease GitHub release is checked at each launch.
 Only the upstream 4 MiB .bin asset is accepted, verified against its
 published .sha256 companion (or GitHub's sha256 asset digest). No private
 or Sony BIOS files are downloaded. Existing verified cache is usable offline.
-An explicit SDBZ_IOP_ROM0 environment override is handled by the caller.
+An explicit PS2_IOP_ROM0 environment override is handled by the caller.
 """
 
 import argparse

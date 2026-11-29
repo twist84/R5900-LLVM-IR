@@ -370,7 +370,7 @@ target_include_directories(ee_idle_loop_skip_test PRIVATE
     ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_idle_loop_skip COMMAND ee_idle_loop_skip_test)
 
-# SDBZ_PAD0_SCRIPT controller-input script parsing (host only).
+# PS2_PAD0_SCRIPT controller-input script parsing (host only).
 add_executable(ee_pad_script_test ${R5900_TESTS_DIR}/smoke/ee_pad_script_test.cpp)
 target_include_directories(ee_pad_script_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 add_test(NAME ee_pad_script COMMAND ee_pad_script_test)
@@ -411,15 +411,8 @@ add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
 set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
-    "Override the VU1 static object manifest from build/vu1-package-set")
+    "Static VU1 manifest selected for the current ELF by the parent launcher")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
-if(NOT ee_vu1_aot_manifest)
-    set(ee_vu1_aot_default_manifest
-        "${R5900_WORKSPACE_DIR}/build/vu1-package-set/static/vu1-objects.cmake")
-    if(EXISTS "${ee_vu1_aot_default_manifest}")
-        set(ee_vu1_aot_manifest "${ee_vu1_aot_default_manifest}")
-    endif()
-endif()
 if(ee_vu1_aot_manifest)
     include("${ee_vu1_aot_manifest}")
     set_source_files_properties(${EE_VU1_AOT_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE)

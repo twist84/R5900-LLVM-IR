@@ -217,8 +217,8 @@ bool c_sif_rpc_bridge::prepare_command(
         {
             *rejected_reason = reason;
         }
-        // SDBZ_TRACE_RPC_REJECT: dump the refused SIF command words.
-        static const bool trace = std::getenv("SDBZ_TRACE_RPC_REJECT") != nullptr;
+        // PS2_TRACE_RPC_REJECT: dump the refused SIF command words.
+        static const bool trace = std::getenv("PS2_TRACE_RPC_REJECT") != nullptr;
         if (trace)
         {
             std::fprintf(stderr,
@@ -1035,7 +1035,7 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
         case 0x0du:
         {
             static const bool trace_cdvd =
-                std::getenv("SDBZ_TRACE_CDVD") != nullptr;
+                std::getenv("PS2_TRACE_CDVD") != nullptr;
             if (trace_cdvd)
             {
                 std::fprintf(stderr,

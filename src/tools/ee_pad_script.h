@@ -1,6 +1,6 @@
 #pragma once
 
-// SDBZ_PAD0_SCRIPT: scripted, deterministic port-0 controller holds counted in
+// PS2_PAD0_SCRIPT: scripted, deterministic port-0 controller holds counted in
 // authentic SIO2 0x42 pad polls, e.g. "740:8:cross,2900:8:cross,3500:4:start".
 // Each step is FIRST_POLL:HOLD_POLLS:BUTTON[+BUTTON...]. Names use the PS2
 // pad button bits (active-high here; the pad model inverts them on the wire).

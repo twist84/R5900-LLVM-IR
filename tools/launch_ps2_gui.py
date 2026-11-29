@@ -37,8 +37,8 @@ SESSION_MODES = {
 }
 PAD_PROFILES = {"Neutral": "--neutral", "Cross replay": "--cross", "Custom": None, "Scripted": None}
 NUMERIC_SETTINGS = {
-    "Cross first poll": ("SDBZ_PAD0_CROSS_FIRST_POLL", 1, 0xFFFFFFFF),
-    "Cross poll count": ("SDBZ_PAD0_CROSS_POLL_COUNT", 1, 120),
+    "Cross first poll": ("PS2_PAD0_CROSS_FIRST_POLL", 1, 0xFFFFFFFF),
+    "Cross poll count": ("PS2_PAD0_CROSS_POLL_COUNT", 1, 120),
     "Expansion dispatch limit": ("MAX_EXPANSION_DISPATCHES", 1, 0xFFFFFFFF),
     "Replay dispatch limit": ("MAX_REPLAY_DISPATCHES", 1, 0xFFFFFFFF),
     "Timeout (seconds)": ("BOOT_TIMEOUT_SECONDS", 1, None),
@@ -47,33 +47,33 @@ NUMERIC_SETTINGS = {
     "Compile jobs": ("EMIT_JOBS", 1, None),
     "SIF poll limit": ("SIF_POLL_LIMIT", 1, 0xFFFFFFFF),
     "Loop watchdog resumes": ("LOOP_YIELD_RESUMES", 0, 0xFFFFFFFF),
-    "Trace every N dispatches": ("SDBZ_DISPATCH_TRACE_EVERY", 1, 0xFFFFFFFF),
-    "Report snapshot interval (ms)": ("SDBZ_REPORT_SNAPSHOT_MS", 0, 60000),
+    "Trace every N dispatches": ("PS2_DISPATCH_TRACE_EVERY", 1, 0xFFFFFFFF),
+    "Report snapshot interval (ms)": ("PS2_REPORT_SNAPSHOT_MS", 0, 60000),
 }
 COMMAND_TOOLS = ("Boot session", "Game runner (Python)", "Native runner")
 
 DIAGNOSTIC_SETTINGS = {
-    "Watch guest word": ("SDBZ_WATCH_WORD", "word"),
-    "Trace guest stores": ("SDBZ_TRACE_STORE", "word"),
-    "Trace V0 writes": ("SDBZ_TRACE_V0", "range"),
+    "Watch guest word": ("PS2_WATCH_WORD", "word"),
+    "Trace guest stores": ("PS2_TRACE_STORE", "word"),
+    "Trace V0 writes": ("PS2_TRACE_V0", "range"),
 }
 
  
 RUNTIME_SETTINGS = {
-    "idle_skip": ("SDBZ_IDLE_SKIP", True, "Accelerate idle polling loops"),
-    "pad_script": ("SDBZ_PAD0_SCRIPT", "200:8:cross", "Pad script"),
-    "iop_aot": ("SDBZ_IOP_AOT", str(ROOT / "build" / "iop-aot" / "modules"), "IOP AOT library or directory"),
-    "iop_capture": ("SDBZ_IOP_AOT_CAPTURE", str(ROOT / "build" / "iop-capture"), "Capture linked IRX modules"),
-    "iop_verify": ("SDBZ_IOP_AOT_VERIFY", False, "Verify IOP AOT (diagnostic only)"),
-    "trace_ipu": ("SDBZ_TRACE_IPU", False, "Trace IPU"),
-    "trace_cdvd": ("SDBZ_TRACE_CDVD", False, "Trace CDVD"),
-    "trace_rpc_reject": ("SDBZ_TRACE_RPC_REJECT", False, "Trace rejected RPC commands"),
-    "trace_iop_threads": ("SDBZ_TRACE_IOP_THREADS", False, "Dump IOP threads at exit"),
-    "trace_iop_sema": ("SDBZ_TRACE_IOP_SEMA", "128", "IOP semaphore trace limit"),
-    "trace_rpc_args": ("SDBZ_TRACE_RPC_ARGS", "0x80000593", "Trace RPC server ID"),
-    "frame_dir": ("SDBZ_FRAME_DUMP", str(ROOT / "build" / "ps2-game-hle" / "frames"), "Frame dump directory"),
+    "idle_skip": ("PS2_IDLE_SKIP", True, "Accelerate idle polling loops"),
+    "pad_script": ("PS2_PAD0_SCRIPT", "200:8:cross", "Pad script"),
+    "iop_aot": ("PS2_IOP_AOT", str(ROOT / "build" / "iop-aot" / "modules"), "IOP AOT library or directory"),
+    "iop_capture": ("PS2_IOP_AOT_CAPTURE", str(ROOT / "build" / "iop-capture"), "Capture linked IRX modules"),
+    "iop_verify": ("PS2_IOP_AOT_VERIFY", False, "Verify IOP AOT (diagnostic only)"),
+    "trace_ipu": ("PS2_TRACE_IPU", False, "Trace IPU"),
+    "trace_cdvd": ("PS2_TRACE_CDVD", False, "Trace CDVD"),
+    "trace_rpc_reject": ("PS2_TRACE_RPC_REJECT", False, "Trace rejected RPC commands"),
+    "trace_iop_threads": ("PS2_TRACE_IOP_THREADS", False, "Dump IOP threads at exit"),
+    "trace_iop_sema": ("PS2_TRACE_IOP_SEMA", "128", "IOP semaphore trace limit"),
+    "trace_rpc_args": ("PS2_TRACE_RPC_ARGS", "0x80000593", "Trace RPC server ID"),
+    "frame_dir": ("PS2_FRAME_DUMP", str(ROOT / "build" / "ps2-game-hle" / "frames"), "Frame dump directory"),
     "frame_interval": (None, "60", "Frame dump interval (fields)"),
-    "dump_ram": ("SDBZ_DUMP_RAM", str(ROOT / "build" / "ps2-game-hle" / "ee-ram.bin"), "EE RAM dump file"),
+    "dump_ram": ("PS2_DUMP_RAM", str(ROOT / "build" / "ps2-game-hle" / "ee-ram.bin"), "EE RAM dump file"),
 }
 
 # A populated value is not an opt-in. These switches are persisted separately
@@ -114,9 +114,9 @@ def runtime_overrides(mode, pad, window, snapshot, values):
     if mode == "Recover translation cache":
         return {}
     values = {**{key: default for key, (_, default, _) in RUNTIME_SETTINGS.items()}, **values}
-    env = {"SDBZ_IDLE_SKIP": str(int(values["idle_skip"]))}
+    env = {"PS2_IDLE_SKIP": str(int(values["idle_skip"]))}
     if mode != "Matched neutral/Cross" and pad == "Scripted":
-        env["SDBZ_PAD0_SCRIPT"] = validate_pad_script(values["pad_script"].strip())
+        env["PS2_PAD0_SCRIPT"] = validate_pad_script(values["pad_script"].strip())
     for key in ("trace_ipu", "trace_cdvd", "trace_rpc_reject", "trace_iop_threads"):
         if values[key]:
             env[RUNTIME_SETTINGS[key][0]] = "1"
@@ -148,17 +148,17 @@ def runtime_overrides(mode, pad, window, snapshot, values):
             path.is_dir() and any(p.is_file() for p in path.glob(f"*{suffix}"))
         )
         if has_libraries:
-            env["SDBZ_IOP_AOT"] = str(path)
+            env["PS2_IOP_AOT"] = str(path)
         elif capture_enabled and path.name == "modules" and (not path.exists() or path.is_dir()):
             if values["iop_verify"]:
                 raise ValueError("Disable IOP AOT verification until the first capture has been compiled.")
-            env["SDBZ_IOP_AOT_BUILD_OUT"] = str(path.parent)
+            env["PS2_IOP_AOT_BUILD_OUT"] = str(path.parent)
         else:
             raise ValueError("No IOP AOT libraries found. Enable IRX capture and use an OUT/modules directory for the first build.")
     if values["iop_verify"]:
-        if "SDBZ_IOP_AOT" not in env:
+        if "PS2_IOP_AOT" not in env:
             raise ValueError("IOP AOT verification requires an existing AOT library.")
-        env["SDBZ_IOP_AOT_VERIFY"] = "1"
+        env["PS2_IOP_AOT_VERIFY"] = "1"
     # Output-producing probes are excluded from matched runs to avoid one
     # replay overwriting the other. Capture is supported in ordinary sessions.
     if mode != "Matched neutral/Cross":
@@ -186,20 +186,20 @@ def runtime_overrides(mode, pad, window, snapshot, values):
             interval = values["frame_interval"].strip()
             if not interval.isascii() or not interval.isdecimal() or not 1 <= int(interval) <= 0xffffffff:
                 raise ValueError("Frame dump interval must be 1–4294967295 fields.")
-            env["SDBZ_FRAME_DUMP"] = f"{path}:{int(interval)}"
+            env["PS2_FRAME_DUMP"] = f"{path}:{int(interval)}"
     return env
 
 
 def prepare_runtime_outputs(env):
     """Create only the directories requested by enabled output probes."""
-    for key in ("SDBZ_IOP_AOT_CAPTURE", "SDBZ_FRAME_DUMP", "SDBZ_DUMP_RAM"):
+    for key in ("PS2_IOP_AOT_CAPTURE", "PS2_FRAME_DUMP", "PS2_DUMP_RAM"):
         if key not in env:
             continue
         path = env[key]
-        if key == "SDBZ_FRAME_DUMP":
+        if key == "PS2_FRAME_DUMP":
             path = path.rsplit(":", 1)[0]
         directory = Path(path)
-        if key == "SDBZ_DUMP_RAM":
+        if key == "PS2_DUMP_RAM":
             directory = directory.parent
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -392,8 +392,8 @@ def default_settings():
         "arguments": "",
         "tool_options": {},
         "numeric": {
-            "SDBZ_PAD0_CROSS_FIRST_POLL": "200",
-            "SDBZ_PAD0_CROSS_POLL_COUNT": "8",
+            "PS2_PAD0_CROSS_FIRST_POLL": "200",
+            "PS2_PAD0_CROSS_POLL_COUNT": "8",
             "MAX_EXPANSION_DISPATCHES": dispatches,
             "MAX_REPLAY_DISPATCHES": dispatches,
             "BOOT_TIMEOUT_SECONDS": timeout,
@@ -402,8 +402,8 @@ def default_settings():
             "EMIT_JOBS": "",
             "SIF_POLL_LIMIT": "2048",
             "LOOP_YIELD_RESUMES": "16",
-            "SDBZ_DISPATCH_TRACE_EVERY": "1024",
-            "SDBZ_REPORT_SNAPSHOT_MS": "2000",
+            "PS2_DISPATCH_TRACE_EVERY": "1024",
+            "PS2_REPORT_SNAPSHOT_MS": "2000",
         },
     }
 
@@ -589,7 +589,7 @@ def launcher_options(mode, pad, accept_new_ir, window, snapshot, values,
 
     for label, (key, minimum, maximum) in NUMERIC_SETTINGS.items():
         value = values[label].strip()
-        if key.startswith("SDBZ_PAD0_CROSS_") and not (uses_pad_profile and pad == "Custom"):
+        if key.startswith("PS2_PAD0_CROSS_") and not (uses_pad_profile and pad == "Custom"):
             continue
         if not value:
             continue
@@ -601,7 +601,7 @@ def launcher_options(mode, pad, accept_new_ir, window, snapshot, values,
             raise ValueError(f"{label} must be {limit}.")
         env[key] = str(number)
     if uses_pad_profile and pad == "Custom":
-        if not all(key in env for key in ("SDBZ_PAD0_CROSS_FIRST_POLL", "SDBZ_PAD0_CROSS_POLL_COUNT")):
+        if not all(key in env for key in ("PS2_PAD0_CROSS_FIRST_POLL", "PS2_PAD0_CROSS_POLL_COUNT")):
             raise ValueError("Set both values for the custom Cross pulse.")
     env.update(runtime_overrides(mode, pad, window, snapshot, runtime or {}))
     return args, env
@@ -613,11 +613,11 @@ def configure_game_window_environment(env, parent_handle=None):
     Batch/Python boot layers inherit the environment and do not need an
     additional CLI argument. Never inherit a stale handle from a prior run.
     """
-    env.pop("SDBZ_GS_PARENT_HWND", None)
+    env.pop("PS2_GS_PARENT_HWND", None)
     if parent_handle is not None:
         if isinstance(parent_handle, bool) or not isinstance(parent_handle, int) or parent_handle <= 0:
             raise ValueError("Game window parent must be a valid Win32 HWND.")
-        env["SDBZ_GS_PARENT_HWND"] = str(parent_handle)
+        env["PS2_GS_PARENT_HWND"] = str(parent_handle)
 
 
 def direct_command(tool, executable, arguments, help_only=False):
@@ -743,7 +743,7 @@ def request_embedded_close(parent_handle):
     post_message = user32.PostMessageW
     post_message.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
     post_message.restype = wintypes.BOOL
-    child = find_window(parent_handle, None, None, "Super Dragon Ball Z - native WebGPU")
+    child = find_window(parent_handle, None, None, "PlayStation 2 - native WebGPU")
     return bool(child and post_message(child, 0x0010, 0, 0))  # WM_CLOSE
 
 
@@ -1419,10 +1419,10 @@ class Launcher(ttk.Frame):
         for key, _, _ in RUNTIME_SETTINGS.values():
             if key is not None:
                 env.pop(key, None)
-        env.pop("SDBZ_IOP_AOT_BUILD_OUT", None)
+        env.pop("PS2_IOP_AOT_BUILD_OUT", None)
         prepare_runtime_outputs(overrides)
-        env.update(overrides, SDBZ_DISC_ROOT=str(disc),
-                   SDBZ_SPEED_PERCENT=str(SPEEDS[self.speed.get()]),
+        env.update(overrides, PS2_DISC_ROOT=str(disc),
+                   PS2_SPEED_PERCENT=str(SPEEDS[self.speed.get()]),
                    EE_WEBGPU_ASPECT=DISPLAY_ASPECTS[self.fields["display_aspect"].get()],
                    EE_WEBGPU_DEINTERLACE=DEINTERLACE_MODES[self.fields["deinterlace"].get()])
         return ["cmd.exe", "/d", "/c", r"scripts\run_ps2_game.bat", *args]
@@ -1516,11 +1516,11 @@ class Launcher(ttk.Frame):
             return
         try:
             env = os.environ.copy()
-            env["SDBZ_LAUNCHER_LIVE_PROGRESS"] = "1"
+            env["PS2_LAUNCHER_LIVE_PROGRESS"] = "1"
             is_direct = self.tabs.select() == str(self.direct)
             if is_direct:
                 numeric = default_settings()["numeric"]
-                for key in ("SDBZ_DISPATCH_TRACE_EVERY", "SDBZ_REPORT_SNAPSHOT_MS"):
+                for key in ("PS2_DISPATCH_TRACE_EVERY", "PS2_REPORT_SNAPSHOT_MS"):
                     env.setdefault(key, numeric[key])
                 tool = self.tool.get()
                 arguments = [] if help_only else tool_arguments(
@@ -1547,12 +1547,12 @@ class Launcher(ttk.Frame):
                 configure_game_window_environment(env)
             if not help_only:
                 card_text = self.card.get().strip()
-                env.pop("SDBZ_MEMCARD", None)
+                env.pop("PS2_MEMCARD", None)
                 if card_text and (is_direct or self.mode.get() != "Recover translation cache"):
                     card = Path(card_text).expanduser().resolve()
                     if not card.is_file() or card.stat().st_size != 8_650_752:
                         raise ValueError("Choose an 8,650,752-byte raw PS2 memory card image.")
-                    env["SDBZ_MEMCARD"] = str(card)
+                    env["PS2_MEMCARD"] = str(card)
                 self.persist_settings()
             LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             env.pop("EE_WEBGPU_DEINTERLACE_FILE", None)

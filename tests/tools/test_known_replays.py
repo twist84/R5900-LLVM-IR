@@ -359,11 +359,11 @@ def test_replay_pair_is_cpu_only_and_uses_one_library():
             assert "--disc-folder" in command
             report = Path(command[command.index("--report") + 1])
             trace = Path(command[command.index("--trace-instructions") + 1])
-            cross = env.get("SDBZ_PAD0_CROSS_FIRST_POLL")
+            cross = env.get("PS2_PAD0_CROSS_FIRST_POLL")
             if cross:
-                assert cross == "200" and env["SDBZ_PAD0_CROSS_POLL_COUNT"] == "8"
+                assert cross == "200" and env["PS2_PAD0_CROSS_POLL_COUNT"] == "8"
             else:
-                assert "SDBZ_PAD0_CROSS_POLL_COUNT" not in env
+                assert "PS2_PAD0_CROSS_POLL_COUNT" not in env
             report.write_text(json.dumps({"dispatches": 6000000, "final_pc": 0x100008}))
             trace.write_text(
                 "attempt,pc,opcode_word,kind,reference_slot,hle_service\n" +
@@ -374,8 +374,8 @@ def test_replay_pair_is_cpu_only_and_uses_one_library():
             return type("Result", (), {"returncode": 4})()
         with patch.object(known.subprocess, "run", side_effect=fake_run), \
              patch.dict(known.os.environ, {
-                 "SDBZ_PAD0_CROSS_FIRST_POLL": "999",
-                 "SDBZ_PAD0_CROSS_POLL_COUNT": "99",
+                 "PS2_PAD0_CROSS_FIRST_POLL": "999",
+                 "PS2_PAD0_CROSS_POLL_COUNT": "99",
              }):
             result = known.replay_pair(elf, disc, root, "Release", work,
                                        root / "output", 6000000, 600, 8)
