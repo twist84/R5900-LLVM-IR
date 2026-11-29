@@ -25,7 +25,7 @@ if(NOT TARGET mips_ir_lifter)
     include(FetchContent)
     FetchContent_Declare(mips_shared
         GIT_REPOSITORY https://github.com/twist84/MIPS-To-LLVM-IR-To-C.git
-        GIT_TAG f25fa3ebed9bab5d598904f892e1c5a4f478df60
+        GIT_TAG 1e45c619583efced1553c7f3ce2b7d6f4fa67e06
         GIT_SUBMODULES ""
         SOURCE_SUBDIR common)
     FetchContent_MakeAvailable(mips_shared)
@@ -430,30 +430,12 @@ FetchContent_Declare(raylib
     GIT_CONFIG core.autocrlf=false
     SOURCE_SUBDIR ee_source_only)
 FetchContent_MakeAvailable(raylib)
-include(cmake/prepare_raudio.cmake)
-set(EE_RAUDIO_DIR "${raylib_BINARY_DIR}/ee_raudio")
-ee_prepare_raudio("${raylib_SOURCE_DIR}" "${EE_RAUDIO_DIR}" EE_RAUDIO_SOURCE)
-add_library(ee_raudio STATIC "${EE_RAUDIO_SOURCE}")
-set_target_properties(ee_raudio PROPERTIES C_EXTENSIONS ON)
-target_compile_definitions(ee_raudio PRIVATE RAUDIO_STANDALONE
-    SUPPORT_MODULE_RAUDIO AUDIO_DEVICE_SAMPLE_RATE=48000)
-target_include_directories(ee_raudio PUBLIC "${EE_RAUDIO_DIR}"
-    PRIVATE "${raylib_SOURCE_DIR}/src")
-target_link_libraries(ee_raudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
-if(WIN32)
-    target_compile_definitions(ee_raudio PRIVATE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(ee_raudio PUBLIC winmm ole32 uuid)
-elseif(UNIX AND NOT APPLE)
-    target_link_libraries(ee_raudio PUBLIC m)
-elseif(APPLE)
-    target_link_libraries(ee_raudio PUBLIC "-framework CoreAudio"
-        "-framework AudioToolbox" "-framework CoreFoundation")
-endif()
+mips_add_pcm_output("${raylib_SOURCE_DIR}" "${raylib_BINARY_DIR}/ee_raudio")
 target_sources(ee_game_runner PRIVATE src/runtime/ee_host_audio.cpp)
-target_link_libraries(ee_game_runner PRIVATE ee_raudio)
+target_link_libraries(ee_game_runner PRIVATE mips_pcm_output)
 
 add_executable(ee_pcm_queue_test tests/smoke/ee_pcm_queue_test.cpp)
-target_link_libraries(ee_pcm_queue_test PRIVATE Threads::Threads)
+target_link_libraries(ee_pcm_queue_test PRIVATE mips_pcm_output Threads::Threads)
 add_test(NAME ee_pcm_queue COMMAND ee_pcm_queue_test)
 
 add_executable(ee_frame_pacer_test tests/smoke/ee_frame_pacer_test.cpp)
@@ -560,13 +542,10 @@ if(EE_ENABLE_WEBGPU)
     target_compile_definitions(ee_game_runner PRIVATE EE_ENABLE_WEBGPU=1)
     target_link_libraries(ee_game_runner PRIVATE ee_webgpu_native)
     if(EE_ENABLE_RAYLIB_WINDOW)
-        include(cmake/configure_raylib_window.cmake)
-        ee_configure_raylib_window("${raylib_SOURCE_DIR}" "${raylib_BINARY_DIR}")
-        target_sources(ee_game_runner PRIVATE
-            src/runtime/ee_raylib_window.cpp
-            src/runtime/ee_raylib_win32.cpp)
+        mips_add_win32_window("${raylib_SOURCE_DIR}" "${raylib_BINARY_DIR}")
+        target_sources(ee_game_runner PRIVATE src/runtime/ee_raylib_window.cpp)
         target_compile_definitions(ee_game_runner PRIVATE EE_ENABLE_RAYLIB_WINDOW=1)
-        target_link_libraries(ee_game_runner PRIVATE raylib)
+        target_link_libraries(ee_game_runner PRIVATE mips_win32_window)
     endif()
     if(WIN32)
         find_file(EE_WGPU_NATIVE_DLL NAMES wgpu_native.dll
@@ -1298,7 +1277,7 @@ set_tests_properties(multi_function smoke PROPERTIES WORKING_DIRECTORY ${PROJECT
 # Apply warning policy only to project targets, not FetchContent raylib/GLFW.
 get_property(EE_PROJECT_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS EE_PROJECT_TARGETS)
-    if(target STREQUAL "ee_raudio")
+    if(target STREQUAL "mips_raudio")
         continue()
     endif()
     get_target_property(target_type ${target} TYPE)

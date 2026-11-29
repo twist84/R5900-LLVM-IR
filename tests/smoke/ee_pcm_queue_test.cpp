@@ -1,4 +1,4 @@
-#include "ee_pcm_queue.h"
+#include "mips/pcm_queue.h"
 #include "../../src/iop/iop_audio_profile.h"
 
 #include <atomic>
@@ -27,7 +27,7 @@ int main()
         iop::c_audio_profile_scope enabled(true, counter);
     }
     CHECK(counter.m_calls == 1u && counter.m_ns == counter.m_max_ns);
-    ee::c_ee_pcm_queue<4u> queue;
+    mips::c_pcm_queue<4u> queue;
     const int16_t first[] = {1, -1, 2, -2, 3, -3, 4, -4, 5, -5};
     int16_t out[12]{};
     CHECK(queue.pop(out, 2u) == 0u);
@@ -59,7 +59,7 @@ int main()
     CHECK(stats.discarded == 2u && stats.underrun == 5u);
     CHECK(stats.depth == 0u && stats.max_depth == 4u && stats.callbacks == 5u);
 
-    ee::c_ee_pcm_queue<8u, 4u> buffered;
+    mips::c_pcm_queue<8u, 4u> buffered;
     CHECK(buffered.push(first, 2u) == 2u);
     CHECK(buffered.pop(out, 2u) == 0u);
     CHECK(out[0] == 0 && out[3] == 0);
@@ -94,7 +94,7 @@ int main()
     CHECK(buffered_stats.queued == buffered_stats.consumed +
         buffered_stats.discarded + buffered_stats.depth);
 
-    ee::c_ee_pcm_queue<64u> concurrent;
+    mips::c_pcm_queue<64u> concurrent;
     constexpr uint32_t k_frames = 100000u;
     std::atomic<bool> failed{false};
     std::thread producer([&]()
