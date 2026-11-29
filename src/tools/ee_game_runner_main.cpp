@@ -3710,7 +3710,15 @@ int main(int argc, char** argv)
     // Observe guest EE stack bytes only; do not alter device responses.
     ee::c_ee_sdbz_pad_return_probe pad_return_probe{};
     ee::c_ee_sdbz_spawn_probe spawn_probe{};
-    spawn_probe.initialize(memory.get());
+    std::string diagnostic_profile_storage;
+    const char* diagnostic_profile = read_host_environment(
+        "PS2_DIAGNOSTIC_PROFILE", &diagnostic_profile_storage);
+    const bool game_specific_probes = diagnostic_profile != nullptr &&
+        std::strcmp(diagnostic_profile, "sdbz-us") == 0;
+    if (game_specific_probes)
+    {
+        spawn_probe.initialize(memory.get());
+    }
 
     struct s_kernel_thread
     {
@@ -3893,7 +3901,7 @@ int main(int argc, char** argv)
     {
         // Observe only the identified VIF1 handler while the retail
         // wait is suspended, with a fixed log bound per replay.
-        slot_callback_armed = report_path != nullptr &&
+        slot_callback_armed = game_specific_probes && report_path != nullptr &&
             slot_callback_samples < k_slot_callback_limit &&
             ee::c_ee_sdbz_slot_callback_probe::is_slot_callback(
                 irq_callback_is_intc, irq_callback_cause,
@@ -5583,7 +5591,7 @@ int main(int argc, char** argv)
                 }
             }
         }
-        if (report_path != nullptr)
+        if (game_specific_probes && report_path != nullptr)
         {
             spawn_probe.observe(from_pc, dispatched + 1u, cpu, memory.get());
             const bool sampled = pad_return_probe.observe(
@@ -5602,7 +5610,7 @@ int main(int argc, char** argv)
                     sample.m_bytes[2], sample.m_bytes[3]);
             }
         }
-        if (report_path != nullptr &&
+        if (game_specific_probes && report_path != nullptr &&
             dma_wait_probe.observe(
                 from_pc, dispatched + 1u, current_thread_id,
                 memory.get(), &hardware.dmac()))
