@@ -86,6 +86,9 @@ public:
         uint32_t m_fileio_fd = 0u;
         int32_t m_fileio_seek_offset = 0;
         uint32_t m_fileio_seek_whence = 0u;
+        uint32_t m_fileio_read_address = 0u;
+        uint32_t m_fileio_read_physical = 0u;
+        uint32_t m_fileio_read_size = 0u;
         std::vector<uint8_t> m_fileio_console_bytes;
         std::vector<uint8_t> m_guest_rpc_bytes;
         std::vector<uint8_t> m_cdvd_bytes;
@@ -228,6 +231,8 @@ private:
         uint32_t m_word_count = 12u;
         uint32_t m_extra_destination = 0u;
         std::vector<uint8_t> m_extra_data;
+        uint32_t m_fileio_read_destination = 0u;
+        std::vector<uint8_t> m_fileio_read_data;
         // True only for a reply backed by an actual guest _start return.
         bool m_module_start_reply = false;
         uint32_t m_module_start_id = 0u;

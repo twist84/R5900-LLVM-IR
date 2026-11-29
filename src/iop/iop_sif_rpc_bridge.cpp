@@ -396,12 +396,15 @@ bool c_sif_rpc_bridge::prepare_command(
             }
             candidate.m_fileio_completion_area = completion_area;
         }
-        else if ((method == 0u || method == 4u) && m_fileio_completion_area != 0u)
+        else if ((method <= 2u || method == 4u) && m_fileio_completion_area != 0u)
         {
             // The SCE completion-record requests share {sema, result address, size}.
             // OPEN follows with flags, mode, path[1024], request index.
             // LSEEK follows with fd, signed offset, whence, request index.
-            const uint32_t request_size = method == 0u ? 0x418u : 0x1cu;
+            // CLOSE takes fd and request index. READ takes fd, buffer,
+            // size, and two trailing request words.
+            constexpr uint32_t request_sizes[] = {0x418u, 0x14u, 0x20u, 0u, 0x1cu};
+            const uint32_t request_size = request_sizes[method];
             if (packet[9] != request_size || packet[11] != 4u ||
                 !m_ee_ram.contains(result, 4u) ||
                 !m_ee_ram.contains(payload_source, packet[9]) ||
@@ -432,9 +435,26 @@ bool c_sif_rpc_bridge::prepare_command(
             else
             {
                 candidate.m_fileio_fd = m_ee_ram.read32(payload_source + 12u);
-                candidate.m_fileio_seek_offset =
-                    static_cast<int32_t>(m_ee_ram.read32(payload_source + 16u));
-                candidate.m_fileio_seek_whence = m_ee_ram.read32(payload_source + 20u);
+                if (method == 4u)
+                {
+                    candidate.m_fileio_seek_offset =
+                        static_cast<int32_t>(m_ee_ram.read32(payload_source + 16u));
+                    candidate.m_fileio_seek_whence = m_ee_ram.read32(payload_source + 20u);
+                }
+                else if (method == 2u)
+                {
+                    candidate.m_fileio_read_address = m_ee_ram.read32(payload_source + 16u);
+                    candidate.m_fileio_read_size = m_ee_ram.read32(payload_source + 20u);
+                    if (candidate.m_fileio_read_size != 0u &&
+                        (!normalize_ee_ram(candidate.m_fileio_read_address,
+                                          &candidate.m_fileio_read_physical) ||
+                         candidate.m_fileio_read_physical == 0u ||
+                         !m_ee_ram.contains(candidate.m_fileio_read_physical,
+                                            candidate.m_fileio_read_size)))
+                    {
+                        return refuse(e_rpc_rejection::invalid_arguments);
+                    }
+                }
             }
             candidate.m_fileio_semaphore = m_ee_ram.read32(payload_source);
             candidate.m_fileio_result_address = result_address;
@@ -1046,7 +1066,7 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
             std::fprintf(stderr, "IOP HLE FILEIO open: path=%s flags=0x%08x result=%d\n",
                 request.m_guest_path.c_str(), request.m_fileio_open_flags, result);
         }
-        else
+        else if (method == 4u)
         {
             const auto file = m_fileio_files.find(request.m_fileio_fd);
             result = -9; // EBADF
@@ -1070,22 +1090,83 @@ void c_sif_rpc_bridge::commit_command(const s_request& request)
                 request.m_fileio_seek_whence, result);
         }
 
-        constexpr uint32_t record_size = 20u;
+        else if (method == 1u)
+        {
+            result = m_fileio_files.erase(request.m_fileio_fd) != 0u ? 0 : -9;
+        }
+
+        constexpr uint32_t record_header_size = 20u;
+        constexpr uint32_t remainder_size = 144u;
+        const uint32_t record_size = record_header_size + (method == 2u ? remainder_size : 0u);
+        fileio_completion.m_extra_data.resize(record_size);
+        const auto put_word = [&](uint32_t offset, uint32_t word)
+        {
+            for (uint32_t shift = 0u; shift < 32u; shift += 8u)
+            {
+                fileio_completion.m_extra_data[offset + shift / 8u] =
+                    static_cast<uint8_t>(word >> shift);
+            }
+        };
+        if (method == 2u)
+        {
+            const auto entry = m_fileio_files.find(request.m_fileio_fd);
+            result = -9; // EBADF
+            if (entry != m_fileio_files.end())
+            {
+                auto& file = entry->second;
+                const uint32_t count = std::min(request.m_fileio_read_size,
+                    file.m_file.m_size - file.m_position);
+                result = 0;
+                if (count != 0u)
+                {
+                    constexpr uint32_t sector_size = c_iso_sector_source::k_sector_size;
+                    const uint32_t start = file.m_position % sector_size;
+                    const uint32_t sectors = (start + count + sector_size - 1u) / sector_size;
+                    std::vector<uint8_t> bytes;
+                    if (!m_sectors->read_sectors(file.m_file.m_lba + file.m_position / sector_size,
+                                                sectors, bytes) || bytes.size() < start + count)
+                    {
+                        result = -5; // EIO
+                    }
+                    else
+                    {
+                        constexpr uint32_t alignment = 64u;
+                        const uint32_t mask = alignment - 1u;
+                        const uint32_t address = request.m_fileio_read_address;
+                        const uint32_t head = std::min(count, (0u - address) & mask);
+                        const uint32_t middle = (count - head) & ~mask;
+                        const uint32_t tail = count - head - middle;
+                        put_word(record_header_size, head);
+                        put_word(record_header_size + 4u, tail);
+                        put_word(record_header_size + 8u, address);
+                        put_word(record_header_size + 12u, address + head + middle);
+                        const auto first = bytes.begin() + start;
+                        auto remainder = fileio_completion.m_extra_data.begin() +
+                            record_header_size + 16u;
+                        std::copy_n(first, head, remainder);
+                        std::copy_n(first + head + middle, tail, remainder + alignment);
+                        fileio_completion.m_fileio_read_destination =
+                            request.m_fileio_read_physical + head;
+                        fileio_completion.m_fileio_read_data.assign(
+                            first + head, first + head + middle);
+                        file.m_position += count;
+                        result = static_cast<int32_t>(count);
+                    }
+                }
+            }
+            std::fprintf(stderr, "IOP HLE FILEIO read: fd=%u requested=%u result=%d\n",
+                request.m_fileio_fd, request.m_fileio_read_size, result);
+        }
         fileio_completion.m_word_count = 4u;
         fileio_completion.m_words[0] = (record_size << 8u) | 16u;
         fileio_completion.m_words[1] = request.m_fileio_completion_area;
         fileio_completion.m_words[2] = 0x80000011u;
         fileio_completion.m_extra_destination = request.m_fileio_completion_area;
-        const uint32_t record[] = {request.m_fileio_semaphore, method,
-            request.m_fileio_result_address, 4u, static_cast<uint32_t>(result)};
-        for (const uint32_t word : record)
-        {
-            for (uint32_t shift = 0u; shift < 32u; shift += 8u)
-            {
-                fileio_completion.m_extra_data.push_back(
-                    static_cast<uint8_t>(word >> shift));
-            }
-        }
+        put_word(0u, request.m_fileio_semaphore);
+        put_word(4u, method);
+        put_word(8u, request.m_fileio_result_address);
+        put_word(12u, 4u);
+        put_word(16u, static_cast<uint32_t>(result));
         m_ee_ram.write32(request.m_result_destination, 1u);
     }
     else if (request.m_words[2] == k_call_cid &&
@@ -1651,6 +1732,14 @@ bool c_sif_rpc_bridge::pump_pending()
         return false;
     }
 
+    if (!reply.m_fileio_read_data.empty())
+    {
+        for (uint32_t index = 0u; index < reply.m_fileio_read_data.size(); ++index)
+        {
+            m_ee_ram.write8(reply.m_fileio_read_destination + index,
+                            reply.m_fileio_read_data[index]);
+        }
+    }
     if (!reply.m_extra_data.empty())
     {
         if (!m_ee_ram.contains(
