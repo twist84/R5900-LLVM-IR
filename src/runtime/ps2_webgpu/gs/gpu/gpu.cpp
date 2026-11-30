@@ -74,8 +74,8 @@ namespace {
 
 s_native_viewport g_present_viewport;
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -99,7 +99,13 @@ constexpr std::uint32_t kGpuBinTiles = 1024u;
 // queue order after each raster dispatch.
 constexpr std::uint32_t kGpuBinWords = 256u * 1024u;
 constexpr std::uint32_t kGpuBinBase = kDecodedWords;
-bool g_gpu_binning = false;
+// Active tile map followed by (x,y,z) indirect workgroup counts.
+constexpr std::uint32_t kGpuActiveBase = kGpuBinBase + kGpuBinWords;
+constexpr std::uint32_t kGpuIndirectBase = kGpuActiveBase + kGpuBinTiles;
+constexpr std::uint32_t kGpuCompactWords = kGpuBinTiles + 3u;
+bool g_gpu_binning = false, g_gpu_indirect = false;
+WGPUBuffer g_bin_indirect = nullptr;
+std::uint64_t g_indirect_rasters = 0u;
 
 Mode g_mode = Mode::off;
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
@@ -233,6 +239,7 @@ struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
     std::uint32_t param;
+    bool indirect = false;
 };
 
 struct CommandInfo {
@@ -819,19 +826,26 @@ void flush_batch() {
         const auto bin_param = push_params({prim_offset, prims, tile_x0,
             tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride});
         g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
+        const auto subtiles = g_raster_tile / g_raster_workgroup;
+        if (g_gpu_indirect)
+        {
+            const auto compact_param = push_params({kGpuBinBase, bin_stride,
+                candidate_tiles, kGpuActiveBase, kGpuIndirectBase, subtiles * subtiles});
+            g_commands.push_back({kCompactTiles, 1u, 1u, compact_param});
+        }
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run);
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
-            snapshot_stride, snapshot_run, 1u, tile_x0, tile_y0, tile_width, bin_stride});
+            snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
-        const auto subtiles = g_raster_tile / g_raster_workgroup;
         const auto groups = candidate_tiles * subtiles * subtiles;
         g_commands.push_back({kRaster, std::min(groups, 1024u),
-            (groups + 1023u) / 1024u, param});
+            (groups + 1023u) / 1024u, param, g_gpu_indirect});
     }
     else
     {
@@ -1147,7 +1161,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
     for (int i = 0; i < kPipelines; ++i) {
         if ((i == kRasterDense && !g_raster_dense_workgroup) ||
-            (i == kBinTiles && !g_gpu_binning))
+            (i == kBinTiles && !g_gpu_binning) ||
+            (i == kCompactTiles && !g_gpu_indirect))
         {
             continue;
         }
@@ -1174,7 +1189,7 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[5].value = g_raster_bilinear_coords ? 1.0 : 0.0;
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
-        cd.compute.constantCount = i == kBinTiles ? 0u :
+        cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles) ? 0u :
             (i == kRaster || i == kRasterDense) ? 7u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -1364,11 +1379,24 @@ bool profile_submit(WGPUTextureView present_view)
             writes.endOfPassWriteIndex = i * 2u + 1u;
             WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
             cd.timestampWrites = &writes;
+            if (c.indirect)
+            {
+                wgpuCommandEncoderCopyBufferToBuffer(enc, g_decoded,
+                    static_cast<std::uint64_t>(kGpuIndirectBase) * 4u, g_bin_indirect, 0u, 12u);
+            }
             WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
             wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
             const std::uint32_t offset = c.param * kParamStride;
             wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
-            wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+            if (c.indirect)
+            {
+                wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, g_bin_indirect, 0u);
+                ++g_indirect_rasters;
+            }
+            else
+            {
+                wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+            }
             wgpuComputePassEncoderEnd(pass);
             wgpuComputePassEncoderRelease(pass);
             ++g_dispatches[c.pipeline];
@@ -1469,23 +1497,61 @@ void submit(WGPUTextureView present_view = nullptr) {
     writes.beginningOfPassWriteIndex = measure ? query_index * 2u : 0u;
     writes.endOfPassWriteIndex = measure ? query_index * 2u + 1u : 1u;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-    if (measure) cd.timestampWrites = &writes;
+    const bool split = std::any_of(g_commands.begin(), g_commands.end(),
+        [](const Command& command) { return command.indirect; });
+    if (measure)
+    {
+        // An indirect argument copy must be outside the compute pass.
+        // Keep the regular timing interval spanning all compute passes.
+        if (split)
+        {
+            writes.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        }
+        cd.timestampWrites = &writes;
+    }
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     Pipeline current = kPipelines;
     ++g_submits;
     ++g_total_passes;
     for (const Command &c : g_commands) {
         ++g_dispatches[c.pipeline];
+        if (c.indirect)
+        {
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            wgpuCommandEncoderCopyBufferToBuffer(enc, g_decoded,
+                static_cast<std::uint64_t>(kGpuIndirectBase) * 4u, g_bin_indirect, 0u, 12u);
+            pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+            ++g_total_passes;
+            current = kPipelines;
+        }
         if (c.pipeline != current) {
             wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
             current = c.pipeline;
         }
         const std::uint32_t offset = c.param * kParamStride;
         wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
-        wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        if (c.indirect)
+        {
+            wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, g_bin_indirect, 0u);
+            ++g_indirect_rasters;
+        }
+        else
+        {
+            wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        }
     }
     wgpuComputePassEncoderEnd(pass);
     wgpuComputePassEncoderRelease(pass);
+    if (measure && split)
+    {
+        writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        writes.endOfPassWriteIndex = query_index * 2u + 1u;
+        pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+        wgpuComputePassEncoderEnd(pass);
+        wgpuComputePassEncoderRelease(pass);
+        ++g_total_passes;
+    }
     if (measure) {
         auto& slot = g_timestamp_slots[query_index];
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, query_index * 2u, 2u,
@@ -1744,6 +1810,11 @@ std::uint64_t gpu_binning_dispatches()
     return g_dispatches[kBinTiles];
 }
 
+std::uint64_t gpu_indirect_dispatches()
+{
+    return g_indirect_rasters;
+}
+
 s_block_feedback_stats block_feedback_stats()
 {
     return g_block_feedback_stats;
@@ -1969,7 +2040,22 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] gpu_binning=%u (bounded native-scale pilot)\n", g_gpu_binning ? 1u : 0u);
+    g_gpu_indirect = false;
+    g_indirect_rasters = 0u;
+    if (const char* indirect = std::getenv("PS2_GS_GPU_INDIRECT"))
+    {
+        if (std::strcmp(indirect, "1") == 0 && g_gpu_binning)
+        {
+            g_gpu_indirect = true;
+        }
+        else if (std::strcmp(indirect, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_INDIRECT requires 0 or 1 with GPU binning enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u (bounded native-scale pilot)\n",
+        g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u);
     g_scale = 1u;
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4));
     while (g_scale > 1 && (8ull << 20) * g_scale * g_scale > std::min(supported.maxBufferSize, supported.maxStorageBufferBindingSize)) --g_scale;
@@ -2038,7 +2124,17 @@ bool init(Mode m) {
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords +
-        (g_gpu_binning ? kGpuBinWords : 0u)) * 4u, WGPUBufferUsage_Storage);
+        (g_gpu_binning ? kGpuBinWords : 0u) +
+        (g_gpu_indirect ? kGpuCompactWords : 0u)) * 4u,
+        WGPUBufferUsage_Storage | (g_gpu_indirect ? WGPUBufferUsage_CopySrc : 0u));
+    if (g_gpu_indirect)
+    {
+        g_bin_indirect = make_buffer(12u, WGPUBufferUsage_Indirect | WGPUBufferUsage_CopyDst);
+        if (!g_bin_indirect || !g_decoded)
+        {
+            return false;
+        }
+    }
     const std::uint64_t native_slot_bytes = static_cast<std::uint64_t>(kNativeAtlasPixels) * 4;
     const std::uint64_t native_limit = std::min(supported.maxBufferSize,
         supported.maxStorageBufferBindingSize);

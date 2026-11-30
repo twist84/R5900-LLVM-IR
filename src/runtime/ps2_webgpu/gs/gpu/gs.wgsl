@@ -1312,16 +1312,37 @@ fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
     }
 }
 
+// Compact active tile IDs in deterministic row-major order. The bounded
+// serial scan is an initial pilot (at most 1024 count loads), separate
+// from primitive compaction. Indirect arguments are copied on GPU.
+@compute @workgroup_size(1)
+fn compact_tiles() {
+    var count = 0u;
+    for (var tile = 0u; tile < prm(2u); tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            decoded[prm(3u) + count] = tile;
+            count = count + 1u;
+        }
+    }
+    let args = prm(4u);
+    decoded[args] = count * prm(5u);
+    decoded[args + 1u] = 1u;
+    decoded[args + 2u] = 1u;
+}
+
 @compute @workgroup_size(RASTER_WORKGROUP, RASTER_WORKGROUP)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let linear = wid.x + wid.y * 1024u;
     let subtiles = RASTER_TILE / RASTER_WORKGROUP;
-    let index = linear / (subtiles * subtiles);
+    var index = linear / (subtiles * subtiles);
     let subtile = linear % (subtiles * subtiles);
     if (index >= prm(3u)) {
         return;
     }
     let gpu_bins = prm(9u) != 0u;
+    if (prm(9u) == 2u) {
+        index = decoded[prm(14u) + index];
+    }
     let tile = prm(0u) + index * 2u;
     var origin = 0u;
     if (gpu_bins) {
