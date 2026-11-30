@@ -3,6 +3,7 @@
 #include "../../../ee_performance_overlay.h"
 #include "native_viewport.hpp"
 #include "native_deinterlace.hpp"
+#include "ordered_tile_bins.hpp"
 // Native-only WebGPU backend adapted from ps2-web-recomp:SDBZ (MIT).
 // No PS2 runtime, browser, frontend, resource-pack, or font dependency.
 #include <webgpu/webgpu.h>
@@ -334,8 +335,7 @@ std::vector<PreOp> g_pre;
 std::vector<Range> g_batch_reads;
 
 int g_tiles_per_row = 128;
-std::vector<std::uint32_t> g_tile_count(128 * 128), g_tile_fill(128 * 128);
-std::vector<std::uint32_t> g_touched;
+c_ordered_tile_bins g_tile_bins{128u};
 
 WGPUStringView view(const char *s) { return WGPUStringView{s, WGPU_STRLEN}; }
 
@@ -743,7 +743,7 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    g_touched.clear();
+    g_tile_bins.begin();
     g_spans.clear();
     g_span_start.resize(prims + 1);
     for (std::uint32_t i = 0; i < prims; ++i) {
@@ -751,9 +751,7 @@ void flush_batch() {
         add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
         for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
             const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t)
-                if (!g_tile_count[t]++) g_touched.push_back(t);
+            g_tile_bins.count_span(sp.ty, sp.tx0, sp.tx1);
         }
     }
     g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
@@ -761,34 +759,19 @@ void flush_batch() {
     const std::uint32_t prim_offset = arena_append(b.prims.data(), b.prims.size() * 4);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
-    std::uint32_t total = 0;
-    for (std::uint32_t t : g_touched) total += g_tile_count[t];
-    const std::uint32_t tiles = static_cast<std::uint32_t>(g_touched.size());
+    const std::uint32_t total = g_tile_bins.entry_count();
+    const std::uint32_t tiles = g_tile_bins.tile_count();
     const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
-    const std::uint32_t list_offset = tile_offset + tiles * 2 + 2;
-    const std::uint32_t list_words = (total + 1) / 2;
-    std::uint32_t *grown = g_arena.grow(tiles * 2 + 2 + list_words);
-    if (list_words) grown[tiles * 2 + 2 + list_words - 1] = 0;
-    std::uint32_t cursor = 0;
-    for (std::uint32_t i = 0; i < tiles; ++i) {
-        const std::uint32_t t = g_touched[i];
-        grown[i * 2] = (t % static_cast<std::uint32_t>(g_tiles_per_row)) | ((t / static_cast<std::uint32_t>(g_tiles_per_row)) << 16);
-        grown[i * 2 + 1] = cursor;
-        g_tile_fill[t] = cursor;
-        cursor += g_tile_count[t];
-    }
-    grown[tiles * 2] = 0;
-    grown[tiles * 2 + 1] = cursor;
-    auto *halves = reinterpret_cast<unsigned char *>(grown + tiles * 2 + 2);
+    const std::uint32_t list_offset = tile_offset + g_tile_bins.header_words();
+    std::uint32_t *grown = g_arena.grow(g_tile_bins.storage_words());
+    g_tile_bins.write_headers(grown);
     for (std::uint32_t i = 0; i < prims; ++i) {
         const auto index = static_cast<std::uint16_t>(i);
         for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
             const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t) std::memcpy(halves + 2u * g_tile_fill[t]++, &index, 2);
+            g_tile_bins.write_span(grown + g_tile_bins.header_words(), sp.ty, sp.tx0, sp.tx1, index);
         }
     }
-    for (std::uint32_t t : g_touched) g_tile_count[t] = 0;
     std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
@@ -1847,8 +1830,7 @@ bool init(Mode m) {
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_tiles_per_row = (2048 * static_cast<int>(g_scale) + static_cast<int>(g_raster_tile) - 1) /
         static_cast<int>(g_raster_tile);
-    g_tile_count.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
-    g_tile_fill.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
+    g_tile_bins.reset_grid(static_cast<std::uint32_t>(g_tiles_per_row));
     g_field_words = (1u << 19) * g_scale * g_scale;
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables;
@@ -2840,9 +2822,7 @@ bool change_render_scale(std::uint32_t scale)
     g_field_words = (1u << 19) * scale * scale;
     g_tiles_per_row = (2048 * static_cast<int>(scale) + static_cast<int>(g_raster_tile) - 1) /
         static_cast<int>(g_raster_tile);
-    g_tile_count.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
-    g_tile_fill.assign(g_tile_count.size(), 0);
-    g_touched.clear();
+    g_tile_bins.reset_grid(static_cast<std::uint32_t>(g_tiles_per_row));
     for (int i = 0; i < kPipelines; ++i)
     {
         if (g_pipelines[i])
