@@ -83,6 +83,7 @@ std::uint64_t gpu_parallel_compaction_dispatches();
 std::uint64_t gpu_triangle_setup_dispatches();
 // Owner-thread count of batches admitted to register-resident raster.
 std::uint64_t register_resident_batches();
+std::uint64_t register_resident_textured_batches();
 // Diagnostic only; read counts after submitting the last GPU-binned batch.
 // Available with triangle culling enabled, never called by production raster.
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts);

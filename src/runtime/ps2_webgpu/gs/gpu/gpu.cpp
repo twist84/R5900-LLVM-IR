@@ -145,8 +145,8 @@ bool g_raster_lazy_setup = false;
 bool g_raster_early_depth = false;
 bool g_raster_bilinear_coords = false;
 bool g_raster_plot_address_cache = false;
-bool g_raster_resident = false;
-std::uint64_t g_resident_batches = 0u;
+bool g_raster_resident = false, g_raster_resident_textured = false;
+std::uint64_t g_resident_batches = 0u, g_resident_textured_batches = 0u;
 bool g_raster_dense_workgroup = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 
@@ -358,9 +358,14 @@ bool g_block_feedback_hazards = false;
 s_block_feedback_stats g_block_feedback_stats{};
 std::vector<std::uint32_t> g_hazard_tables;
 
+bool track_texture_blocks()
+{
+    return g_block_batch_hazards || g_block_feedback_hazards || g_raster_resident_textured;
+}
+
 bool track_batch_blocks()
 {
-    return (g_block_batch_hazards || g_block_feedback_hazards) && g_scale == 1u;
+    return track_texture_blocks() && g_scale == 1u;
 }
 
 // Only a complete disjointness proof can bypass legacy feedback rules.
@@ -833,9 +838,9 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
 }
 
 // Each pixel must own its full 32-bit colour/depth words for the whole
-// dispatch. Reject packed formats, texture reads, narrow stride, wrapping
-// and any colour/depth page overlap, including read-only depth aliases.
-bool register_resident_batch(const Batch& b, std::uint32_t prims)
+// dispatch. Reject packed targets, narrow stride, wrapping, colour/depth
+// aliases and any texture access not proven physically disjoint.
+bool register_resident_batch(Batch& b, std::uint32_t prims)
 {
     if (!g_raster_resident || g_scale != 1u || prims < 2u ||
         b.fpsm != PSMCT32 || b.fbw == 0u ||
@@ -843,12 +848,10 @@ bool register_resident_batch(const Batch& b, std::uint32_t prims)
     {
         return false;
     }
-    for (std::size_t i = 0u; i < b.setups.size(); i += kSetupWords)
+    const bool textured = !g_batch_reads.empty();
+    if (textured && !g_raster_resident_textured)
     {
-        if ((b.setups[i] & 2u) != 0u)
-        {
-            return false;
-        }
+        return false;
     }
     const auto fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     if (fb.hi > kMemorySize)
@@ -863,6 +866,36 @@ bool register_resident_batch(const Batch& b, std::uint32_t prims)
         }
         const auto z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
         if (z.hi > kMemorySize || fb.overlaps(z.lo, z.hi))
+        {
+            return false;
+        }
+    }
+    if (textured)
+    {
+        // The full nominal texture plus region clamp/repeat extent is
+        // included even for decoded/atlas textures. Inverted region clamp
+        // is undefined in WGSL, so fail closed for those setups.
+        for (std::size_t i = 0u; i < b.setups.size(); i += kSetupWords)
+        {
+            const auto* w = b.setups.data() + i;
+            if ((w[0] & 2u) == 0u)
+            {
+                continue;
+            }
+            for (std::uint32_t axis = 0u; axis < 2u; ++axis)
+            {
+                const auto mode = (w[7] >> (24u + axis * 2u)) & 3u;
+                const auto limits = w[18u + axis];
+                if (mode == 2u && (limits & 0x3ffu) > (limits >> 16u))
+                {
+                    return false;
+                }
+            }
+        }
+        batch_ranges();
+        if (!b.texture_blocks_valid || !b.fb_blocks_valid ||
+            b.texture_blocks.intersects(b.fb_blocks) ||
+            (b.zte && (!b.z_blocks_valid || b.texture_blocks.intersects(b.z_blocks))))
         {
             return false;
         }
@@ -883,6 +916,10 @@ void flush_batch() {
     if (resident)
     {
         ++g_resident_batches;
+        if (!g_batch_reads.empty())
+        {
+            ++g_resident_textured_batches;
+        }
     }
     const auto triangle_stride = g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride;
     std::uint32_t triangle_base = 0u;
@@ -1953,6 +1990,11 @@ std::uint64_t register_resident_batches()
     return g_resident_batches;
 }
 
+std::uint64_t register_resident_textured_batches()
+{
+    return g_resident_textured_batches;
+}
+
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
 {
     counts.clear();
@@ -2181,8 +2223,22 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] raster resident=%u (untextured 32-bit pilot)\n",
-        g_raster_resident ? 1u : 0u);
+    g_raster_resident_textured = false;
+    g_resident_textured_batches = 0u;
+    if (const char* textured = std::getenv("PS2_GS_RASTER_RESIDENT_TEXTURED"))
+    {
+        if (std::strcmp(textured, "1") == 0 && g_raster_resident)
+        {
+            g_raster_resident_textured = true;
+        }
+        else if (std::strcmp(textured, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_RASTER_RESIDENT_TEXTURED requires 0 or 1 with resident raster enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] raster resident=%u textured=%u (32-bit pilot)\n",
+        g_raster_resident ? 1u : 0u, g_raster_resident_textured ? 1u : 0u);
     g_raster_tile = 16u;
     if (const char* size = std::getenv("PS2_RASTER_TILE"))
     {
@@ -2330,7 +2386,7 @@ bool init(Mode m) {
         g_block_feedback_hazards ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || g_block_batch_hazards || g_block_feedback_hazards)
+    if (g_block_upload_hazards || track_texture_blocks())
     {
         g_hazard_tables = std::move(tables);
     }
@@ -2510,7 +2566,7 @@ void draw(const State &st, const Vertex *v, int count) {
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
-            if (g_block_batch_hazards || g_block_feedback_hazards)
+            if (track_texture_blocks())
             {
                 cache.tex_blocks.clear();
                 const auto umax = c_vram_block_mask::texture_axis_max(tw, (w[7] >> 24u) & 3u, w[18]);
@@ -2653,7 +2709,7 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zte = false;
         b.zwrite = false;
         b.rx1 = -2;
-        if (g_block_batch_hazards || g_block_feedback_hazards)
+        if (track_texture_blocks())
         {
             b.texture_blocks.clear();
             b.texture_blocks_valid = true;
@@ -2668,7 +2724,7 @@ void draw(const State &st, const Vertex *v, int count) {
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
-        if ((g_block_batch_hazards || g_block_feedback_hazards) && (flags & 2u))
+        if (track_texture_blocks() && (flags & 2u))
         {
             b.texture_blocks_valid = b.texture_blocks_valid && cache.tex_blocks_valid;
             if (cache.tex_blocks_valid)
