@@ -45,6 +45,10 @@ public:
     {
         return m_vertex_pair_stats;
     }
+    s_vertex_pair_stats vertex_triplet_stats() const
+    {
+        return m_vertex_triplet_stats;
+    }
     // Opt-in only, after adapter and any native window are initialized.
     bool enable_async();
     bool worker_healthy() const;
@@ -103,7 +107,9 @@ public:
 private:
     void consume_now(const s_ee_gif_event* events, size_t count,
         const uint8_t* data, uint32_t qwc);
-    bool try_vertex_pair(const s_ee_gif_event& color, const s_ee_gif_event& position);
+    void vertex_coordinate(const s_ee_gif_event& coordinate);
+    bool try_vertex_pair(const s_ee_gif_event& color, const s_ee_gif_event& position,
+        const s_ee_gif_event* coordinate = nullptr, bool coordinate_first = false);
     void refresh_clut(uint64_t tex0);
     void register_write(uint32_t reg, uint64_t value);
     void packed_write(uint32_t reg, uint64_t low, uint64_t high);
@@ -113,6 +119,8 @@ private:
     bool m_packed_direct = false;
     bool m_vertex_pairs = false;
     s_vertex_pair_stats m_vertex_pair_stats{};
+    bool m_vertex_triplets = false;
+    s_vertex_pair_stats m_vertex_triplet_stats{};
     bool m_state_write_reuse = false;
     s_state_write_stats m_state_write_stats{};
     uint64_t m_draw_count = 0u;

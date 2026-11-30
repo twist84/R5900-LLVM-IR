@@ -130,6 +130,20 @@ bool c_ee_webgpu_bridge::init()
         }
     }
     std::fprintf(stderr, "[gpu] gs vertex_pairs=%u\n", m_vertex_pairs ? 1u : 0u);
+    m_vertex_triplets = false;
+    if (const char* triplets = std::getenv("PS2_GS_VERTEX_TRIPLETS"))
+    {
+        if (std::strcmp(triplets, "1") == 0)
+        {
+            m_vertex_triplets = true;
+        }
+        else if (std::strcmp(triplets, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_VERTEX_TRIPLETS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs vertex_triplets=%u\n", m_vertex_triplets ? 1u : 0u);
     // Native WebGPU compute mode, no window, SDL, JavaScript, or browser.
     m_ready = ps2::gs::gpu::init(ps2::gs::gpu::Mode::primary);
     if (m_ready)
@@ -642,10 +656,33 @@ void c_ee_webgpu_bridge::consume(
     m_host_failed = true;
 }
 
-bool c_ee_webgpu_bridge::try_vertex_pair(
-    const s_ee_gif_event& color, const s_ee_gif_event& position)
+void c_ee_webgpu_bridge::vertex_coordinate(const s_ee_gif_event& coordinate)
 {
-    // Only adjacent RGBAQ/XYZ events of the same encoding are admitted.
+    if (coordinate.m_register == 0x02u)
+    {
+        m_state.st = coordinate.m_word0;
+        if (coordinate.m_type == e_ee_gif_event_type::packed)
+        {
+            m_state.q = float_bits(static_cast<uint32_t>(coordinate.m_word1));
+        }
+    }
+    else if (coordinate.m_type == e_ee_gif_event_type::packed)
+    {
+        m_state.uv = (coordinate.m_word0 & 0x3fffu) |
+            ((coordinate.m_word0 >> 16u) & 0x3fff0000u);
+    }
+    else
+    {
+        m_state.uv = coordinate.m_word0;
+    }
+}
+
+bool c_ee_webgpu_bridge::try_vertex_pair(
+    const s_ee_gif_event& color, const s_ee_gif_event& position,
+    const s_ee_gif_event* coordinate, bool coordinate_first)
+{
+    // Only adjacent same-encoding vertex attributes are admitted.
+    // Validate the entire sequence before mutating any renderer state.
     // Never cross a tag, PRE, image, register side effect or batch boundary.
     if (color.m_register != 0x01u || color.m_type != position.m_type)
     {
@@ -655,6 +692,21 @@ bool c_ee_webgpu_bridge::try_vertex_pair(
     if (reg != 0x04u && reg != 0x05u && reg != 0x0cu && reg != 0x0du)
     {
         return false;
+    }
+    if (coordinate != nullptr &&
+        (coordinate->m_type != color.m_type ||
+            (coordinate->m_register != 0x02u && coordinate->m_register != 0x03u)))
+    {
+        return false;
+    }
+    if (color.m_type != e_ee_gif_event_type::packed &&
+        color.m_type != e_ee_gif_event_type::reglist)
+    {
+        return false;
+    }
+    if (coordinate != nullptr && coordinate_first)
+    {
+        vertex_coordinate(*coordinate);
     }
     const bool fog = reg == 0x04u || reg == 0x0cu;
     if (color.m_type == e_ee_gif_event_type::packed)
@@ -666,6 +718,11 @@ bool c_ee_webgpu_bridge::try_vertex_pair(
             ((color.m_word1 & 0xffu) << 16u) |
             ((color.m_word1 >> 8u) & 0xff000000u) |
             (static_cast<uint64_t>(qbits) << 32u);
+        // Packed STQ updates the Q latch, not the already written RGBAQ.
+        if (coordinate != nullptr && !coordinate_first)
+        {
+            vertex_coordinate(*coordinate);
+        }
         const auto low = position.m_word0;
         const auto high = position.m_word1;
         const auto z = static_cast<uint32_t>(high);
@@ -675,12 +732,23 @@ bool c_ee_webgpu_bridge::try_vertex_pair(
             fog ? static_cast<uint8_t>(high >> 36u) :
                 static_cast<uint8_t>(m_state.fog >> 56u),
             (reg == 0x04u || reg == 0x05u) && ((high >> 47u) & 1u) == 0u);
-        ++m_vertex_pair_stats.m_packed;
+        if (coordinate != nullptr)
+        {
+            ++m_vertex_triplet_stats.m_packed;
+        }
+        else
+        {
+            ++m_vertex_pair_stats.m_packed;
+        }
         return true;
     }
     if (color.m_type == e_ee_gif_event_type::reglist)
     {
         m_state.rgbaq = color.m_word0;
+        if (coordinate != nullptr && !coordinate_first)
+        {
+            vertex_coordinate(*coordinate);
+        }
         const auto value = position.m_word0;
         const auto z = static_cast<uint32_t>(value >> 32u);
         vertex(static_cast<uint32_t>(value) & 0xffffu,
@@ -689,7 +757,14 @@ bool c_ee_webgpu_bridge::try_vertex_pair(
             fog ? static_cast<uint8_t>(value >> 56u) :
                 static_cast<uint8_t>(m_state.fog >> 56u),
             reg == 0x04u || reg == 0x05u);
-        ++m_vertex_pair_stats.m_reglist;
+        if (coordinate != nullptr)
+        {
+            ++m_vertex_triplet_stats.m_reglist;
+        }
+        else
+        {
+            ++m_vertex_pair_stats.m_reglist;
+        }
         return true;
     }
     return false;
@@ -710,6 +785,19 @@ void c_ee_webgpu_bridge::consume_now(
     for (size_t i = 0u; i < count; ++i)
     {
         const auto& e = events[i];
+        if (m_vertex_triplets && count - i >= 3u)
+        {
+            const auto& middle = events[i + 1u];
+            const auto& position = events[i + 2u];
+            // STQ/UV, RGBAQ, XYZ or RGBAQ, STQ/UV, XYZ.
+            const bool color_first = e.m_register == 0x01u;
+            if (try_vertex_pair(color_first ? e : middle, position,
+                    color_first ? &middle : &e, !color_first))
+            {
+                i += 2u;
+                continue;
+            }
+        }
         if (m_vertex_pairs && i + 1u < count && try_vertex_pair(e, events[i + 1u]))
         {
             ++i;
