@@ -1395,8 +1395,9 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = prm(0u) + gid.x + gid.y * 64u * 1024u;
-    if (i >= 1048576u) {
+    let relative = gid.x + gid.y * 64u * 1024u;
+    let i = prm(0u) + relative;
+    if (relative >= prm(1u) || i >= 1048576u) {
         return;
     }
     scratch[i] = atomicLoad(&vram[i * SCALE * SCALE]);

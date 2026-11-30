@@ -156,6 +156,20 @@ bool g_raster_resident = false, g_raster_resident_textured = false;
 std::uint64_t g_resident_batches = 0u, g_resident_textured_batches = 0u;
 bool g_raster_dense_workgroup = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
+constexpr std::uint32_t kResolveCacheBytes = 64u * 1024u;
+bool g_resolve_reuse = false;
+std::uint32_t g_resolve_cache_offset = 0u;
+std::vector<std::uint8_t> g_resolve_cache;
+s_resolve_reuse_stats g_resolve_reuse_stats{};
+
+void invalidate_resolve_cache()
+{
+    if (!g_resolve_cache.empty())
+    {
+        g_resolve_cache.clear();
+        ++g_resolve_reuse_stats.m_invalidations;
+    }
+}
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
@@ -1332,6 +1346,10 @@ void emit_all() {
 }
 
 void queue_pre(PreOp op) {
+    if (!op.clut)
+    {
+        invalidate_resolve_cache();
+    }
     if (!op.clut && g_clut_reuse_valid)
     {
         c_vram_block_mask blocks;
@@ -2764,6 +2782,21 @@ bool init(Mode m) {
         g_gpu_triangle_setup ? 1u : 0u, g_gpu_triangle_cull ? 1u : 0u);
     std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
         g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
+    g_resolve_reuse = false;
+    g_resolve_cache.clear();
+    g_resolve_reuse_stats = {};
+    if (const char* reuse = std::getenv("PS2_GS_RESOLVE_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            g_resolve_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_RESOLVE_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_scale = 1u;
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4));
     while (g_scale > 1 && (8ull << 20) * g_scale * g_scale > std::min(supported.maxBufferSize, supported.maxStorageBufferBindingSize)) --g_scale;
@@ -3031,6 +3064,7 @@ void invalidate_native_atlases()
 }
 
 void draw(const State &st, const Vertex *v, int count) {
+    invalidate_resolve_cache();
     // Initially reject all intervening raster work, even disjoint draws.
     invalidate_clut_reuse();
     ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::webgpu_draw_cpu);
@@ -3272,6 +3306,7 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
 }
 
 void local_copy(const State &s) {
+    invalidate_resolve_cache();
     invalidate_clut_reuse();
     flush_all();
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
@@ -3391,7 +3426,7 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
         g_pending.buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     }
     flush_all();
-    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
+    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4, bytes / 4}));
     submit();
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scale == 1 ? g_vram : g_scratch, offset, g_pending.buffer, 0, bytes);
@@ -3436,9 +3471,41 @@ bool download_checked(std::uint8_t *memory, std::uint32_t offset, std::uint32_t 
         submit();
         return read_back(g_vram, bytes, memory + offset, offset);
     }
-    dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
+    // flush_all above materializes pending uploads before cache admission.
+    // The host cache is independent of scratch, which display and copies
+    // may overwrite. No asynchronous readback populates this cache.
+    if (g_resolve_reuse && bytes <= kResolveCacheBytes)
+    {
+        ++g_resolve_reuse_stats.m_requested;
+        if (offset >= g_resolve_cache_offset &&
+            static_cast<std::uint64_t>(offset) + bytes <=
+                static_cast<std::uint64_t>(g_resolve_cache_offset) + g_resolve_cache.size())
+        {
+            submit();
+            std::memcpy(memory + offset,
+                g_resolve_cache.data() + offset - g_resolve_cache_offset, bytes);
+            ++g_resolve_reuse_stats.m_hits;
+            return true;
+        }
+        ++g_resolve_reuse_stats.m_misses;
+    }
+    dispatch_linear(kResolve, bytes / 4, push_params({offset / 4, bytes / 4}));
     submit();
-    return read_back(g_scratch, bytes, memory + offset, offset);
+    if (!read_back(g_scratch, bytes, memory + offset, offset))
+    {
+        return false;
+    }
+    if (g_resolve_reuse && bytes <= kResolveCacheBytes)
+    {
+        g_resolve_cache.assign(memory + offset, memory + offset + bytes);
+        g_resolve_cache_offset = offset;
+    }
+    return true;
+}
+
+s_resolve_reuse_stats resolve_reuse_stats()
+{
+    return g_resolve_reuse_stats;
 }
 
 void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes)
@@ -3469,6 +3536,7 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+    invalidate_resolve_cache();
     invalidate_clut_reuse();
     wait_idle();
     invalidate_persistent_decodes();
@@ -3910,6 +3978,7 @@ bool change_render_scale(std::uint32_t scale)
 
     // Finish all old-scale draws and pending reads before replacing resources.
     // EE/IOP/game state is untouched; only the GPU sample grid is rebuilt.
+    invalidate_resolve_cache();
     invalidate_clut_reuse();
     wait_idle();
     invalidate_persistent_decodes();
