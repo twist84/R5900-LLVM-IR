@@ -241,6 +241,18 @@ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nu
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
+bool g_persistent_decode = false;
+constexpr std::uint32_t kPersistentSlots = 8u;
+constexpr std::uint32_t kPersistentSlotWords = 65536u;
+std::uint32_t g_persistent_base = 0u, g_persistent_next = 0u;
+std::uint64_t g_persistent_hits = 0u, g_persistent_misses = 0u, g_persistent_invalidations = 0u;
+struct s_persistent_decode
+{
+    bool m_valid = false;
+    std::array<std::uint32_t, 9> m_key{};
+    c_vram_block_mask m_blocks;
+};
+std::array<s_persistent_decode, kPersistentSlots> g_persistent_decodes{};
 std::uint64_t g_params_size = 0, g_data_size = 0;
 WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
@@ -715,12 +727,101 @@ struct Decode {
 };
 std::vector<Decode> g_decodes;
 
+void invalidate_persistent_decodes(const c_vram_block_mask* blocks = nullptr)
+{
+    if (!g_persistent_decode)
+    {
+        return;
+    }
+    for (auto& entry : g_persistent_decodes)
+    {
+        if (entry.m_valid && (!blocks || entry.m_blocks.intersects(*blocks)))
+        {
+            entry.m_valid = false;
+            ++g_persistent_invalidations;
+        }
+    }
+}
+
+void invalidate_persistent_rect(std::uint32_t bp, std::uint32_t bw,
+    std::uint32_t psm, std::uint32_t x0, std::uint32_t y0,
+    std::uint32_t x1, std::uint32_t y1)
+{
+    if (!g_persistent_decode ||
+        std::none_of(g_persistent_decodes.begin(), g_persistent_decodes.end(),
+            [](const s_persistent_decode& entry) { return entry.m_valid; }))
+    {
+        return;
+    }
+    c_vram_block_mask blocks;
+    const bool valid = blocks.add_upload_rect(g_hazard_tables, bp, bw, psm, x0, y0, x1, y1);
+    invalidate_persistent_decodes(valid ? &blocks : nullptr);
+}
+
+// Slots used by the current batch cannot be replaced before its raster
+// dispatch. Across batches, GPU command order makes replacement safe.
+bool plan_persistent_decode(std::uint32_t* w, std::uint32_t setup,
+    std::uint32_t words, std::uint32_t& pinned)
+{
+    if (!g_persistent_decode || g_scale != 1u || words > kPersistentSlotWords)
+    {
+        return false;
+    }
+    const std::array<std::uint32_t, 9> key{
+        w[0] & 32768u, w[12], w[13], w[14], w[15], w[16], w[17], w[20], w[22]};
+    for (std::uint32_t i = 0u; i < kPersistentSlots; ++i)
+    {
+        if (g_persistent_decodes[i].m_valid && g_persistent_decodes[i].m_key == key)
+        {
+            pinned |= 1u << i;
+            w[24] = g_persistent_base + i * kPersistentSlotWords;
+            ++g_persistent_hits;
+            return true;
+        }
+    }
+    c_vram_block_mask blocks;
+    if (!blocks.add_upload_rect(g_hazard_tables, w[12], w[13], w[14], 0u, 0u,
+        (1u << (w[15] & 0xffu)) - 1u, (1u << (w[15] >> 8u)) - 1u))
+    {
+        return false;
+    }
+    std::uint32_t slot = kPersistentSlots;
+    for (std::uint32_t i = 0u; i < kPersistentSlots; ++i)
+    {
+        const auto candidate = (g_persistent_next + i) % kPersistentSlots;
+        if ((pinned & (1u << candidate)) == 0u)
+        {
+            if (slot == kPersistentSlots)
+            {
+                slot = candidate;
+            }
+            if (!g_persistent_decodes[candidate].m_valid)
+            {
+                slot = candidate;
+                break;
+            }
+        }
+    }
+    if (slot == kPersistentSlots)
+    {
+        return false;
+    }
+    g_persistent_next = (slot + 1u) % kPersistentSlots;
+    g_persistent_decodes[slot] = {true, key, blocks};
+    pinned |= 1u << slot;
+    w[24] = g_persistent_base + slot * kPersistentSlotWords;
+    g_decodes.push_back({setup, w[24], words});
+    ++g_persistent_misses;
+    return true;
+}
+
 void plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     if (!g_decode || prims <= kDecodePrims) return;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+    std::uint32_t pinned = 0u;
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
@@ -741,6 +842,7 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
+        if (plan_persistent_decode(w, i, words, pinned)) continue;
         if (g_decoded_used + words > kDecodedWords) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
         w[24] = g_decoded_used;
@@ -1039,6 +1141,11 @@ void flush_batch() {
         const std::uint32_t groups = tiles * subtiles * subtiles;
         g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
     }
+    invalidate_persistent_rect(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (b.zwrite)
+    {
+        invalidate_persistent_rect(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    }
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     b.prims.clear();
@@ -1116,6 +1223,21 @@ void emit_pre() {
             if (!clut) {
                 records[(k - i) * 12 + 11] = total;
                 total += g_pre[k].rec[7];
+                const auto& op = g_pre[k];
+                if (op.blocks)
+                {
+                    invalidate_persistent_decodes(op.blocks.get());
+                }
+                else
+                {
+                    invalidate_persistent_rect(op.rec[0], op.rec[1], op.rec[2],
+                        op.x0, op.y0, op.x1, op.y1);
+                }
+            }
+            else
+            {
+                // CLUT slot contents can be overwritten after ring wrap.
+                invalidate_persistent_decodes();
             }
         }
         if (clut) g_commands.push_back({kLoadClut, 1, 1, push_params({offset, count})});
@@ -1995,6 +2117,11 @@ std::uint64_t register_resident_textured_batches()
     return g_resident_textured_batches;
 }
 
+s_persistent_decode_stats persistent_decode_stats()
+{
+    return {g_persistent_hits, g_persistent_misses, g_persistent_invalidations};
+}
+
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
 {
     counts.clear();
@@ -2384,9 +2511,27 @@ bool init(Mode m) {
     std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u block_feedback_hazards=%u (batch/feedback native scale only)\n",
         g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u,
         g_block_feedback_hazards ? 1u : 0u);
+    g_persistent_decode = false;
+    g_persistent_decodes = {};
+    g_persistent_next = 0u;
+    g_persistent_hits = g_persistent_misses = g_persistent_invalidations = 0u;
+    if (const char* persistent = std::getenv("PS2_GS_PERSISTENT_DECODE"))
+    {
+        if (std::strcmp(persistent, "1") == 0)
+        {
+            g_persistent_decode = true;
+        }
+        else if (std::strcmp(persistent, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_PERSISTENT_DECODE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] persistent_decode=%u (bounded native-scale pilot)\n",
+        g_persistent_decode ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || track_texture_blocks())
+    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -2401,9 +2546,11 @@ bool init(Mode m) {
         (g_gpu_binning ? kGpuBinWords : 0u) +
         (g_gpu_indirect ? kGpuCompactWords : 0u) +
         (g_gpu_hierarchical ? kGpuCoarseWords : 0u);
-    g_decoded = make_buffer(static_cast<std::uint64_t>(g_gpu_triangle_base +
+    g_persistent_base = g_gpu_triangle_base +
         (g_gpu_triangle_setup ? kGpuTrianglePrims *
-            (g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride) : 0u)) * 4u,
+            (g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride) : 0u);
+    g_decoded = make_buffer(static_cast<std::uint64_t>(g_persistent_base +
+        (g_persistent_decode ? kPersistentSlots * kPersistentSlotWords : 0u)) * 4u,
         WGPUBufferUsage_Storage | ((g_gpu_indirect || g_gpu_triangle_cull) ? WGPUBufferUsage_CopySrc : 0u));
     if (g_gpu_indirect)
     {
@@ -2799,6 +2946,7 @@ void local_copy(const State &s) {
                                              static_cast<std::uint32_t>(pos >> 59) & 3u});
     dispatch_linear(kCopyRead, w * h * g_scale * g_scale, read);
     dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
+    invalidate_persistent_decodes();
 }
 
 void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
@@ -2824,7 +2972,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     ++g_clut_loads;
 }
 
-void texflush() { ++g_texflushes; }
+void texflush() { ++g_texflushes; invalidate_persistent_decodes(); }
 
 void flush() {
     if (g_mode == Mode::off) return;
@@ -2948,6 +3096,7 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
     wait_idle();
+    invalidate_persistent_decodes();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     std::fill(std::begin(g_rendered), std::end(g_rendered), from == to && to > 1);
@@ -3382,6 +3531,7 @@ bool change_render_scale(std::uint32_t scale)
     // Finish all old-scale draws and pending reads before replacing resources.
     // EE/IOP/game state is untouched; only the GPU sample grid is rebuilt.
     wait_idle();
+    invalidate_persistent_decodes();
     while (g_pending.busy && !g_pending.ready) pump();
     collect_download();
     for (Copy &copy : g_copies)
