@@ -116,6 +116,20 @@ bool c_ee_webgpu_bridge::init()
     }
     std::fprintf(stderr, "[gpu] gs state_write_reuse=%u\n",
         m_state_write_reuse ? 1u : 0u);
+    m_vertex_pairs = false;
+    if (const char* pairs = std::getenv("PS2_GS_VERTEX_PAIRS"))
+    {
+        if (std::strcmp(pairs, "1") == 0)
+        {
+            m_vertex_pairs = true;
+        }
+        else if (std::strcmp(pairs, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_VERTEX_PAIRS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs vertex_pairs=%u\n", m_vertex_pairs ? 1u : 0u);
     // Native WebGPU compute mode, no window, SDL, JavaScript, or browser.
     m_ready = ps2::gs::gpu::init(ps2::gs::gpu::Mode::primary);
     if (m_ready)
@@ -628,6 +642,59 @@ void c_ee_webgpu_bridge::consume(
     m_host_failed = true;
 }
 
+bool c_ee_webgpu_bridge::try_vertex_pair(
+    const s_ee_gif_event& color, const s_ee_gif_event& position)
+{
+    // Only adjacent RGBAQ/XYZ events of the same encoding are admitted.
+    // Never cross a tag, PRE, image, register side effect or batch boundary.
+    if (color.m_register != 0x01u || color.m_type != position.m_type)
+    {
+        return false;
+    }
+    const auto reg = position.m_register;
+    if (reg != 0x04u && reg != 0x05u && reg != 0x0cu && reg != 0x0du)
+    {
+        return false;
+    }
+    const bool fog = reg == 0x04u || reg == 0x0cu;
+    if (color.m_type == e_ee_gif_event_type::packed)
+    {
+        uint32_t qbits = 0u;
+        std::memcpy(&qbits, &m_state.q, sizeof(qbits));
+        m_state.rgbaq = (color.m_word0 & 0xffu) |
+            ((color.m_word0 >> 24u) & 0xff00u) |
+            ((color.m_word1 & 0xffu) << 16u) |
+            ((color.m_word1 >> 8u) & 0xff000000u) |
+            (static_cast<uint64_t>(qbits) << 32u);
+        const auto low = position.m_word0;
+        const auto high = position.m_word1;
+        const auto z = static_cast<uint32_t>(high);
+        vertex(static_cast<uint32_t>(low) & 0xffffu,
+            static_cast<uint32_t>(low >> 32u) & 0xffffu,
+            fog ? (z >> 4u) & 0xffffffu : z,
+            fog ? static_cast<uint8_t>(high >> 36u) :
+                static_cast<uint8_t>(m_state.fog >> 56u),
+            (reg == 0x04u || reg == 0x05u) && ((high >> 47u) & 1u) == 0u);
+        ++m_vertex_pair_stats.m_packed;
+        return true;
+    }
+    if (color.m_type == e_ee_gif_event_type::reglist)
+    {
+        m_state.rgbaq = color.m_word0;
+        const auto value = position.m_word0;
+        const auto z = static_cast<uint32_t>(value >> 32u);
+        vertex(static_cast<uint32_t>(value) & 0xffffu,
+            static_cast<uint32_t>(value >> 16u) & 0xffffu,
+            fog ? z & 0xffffffu : z,
+            fog ? static_cast<uint8_t>(value >> 56u) :
+                static_cast<uint8_t>(m_state.fog >> 56u),
+            reg == 0x04u || reg == 0x05u);
+        ++m_vertex_pair_stats.m_reglist;
+        return true;
+    }
+    return false;
+}
+
 void c_ee_webgpu_bridge::consume_now(
     const s_ee_gif_event* events, size_t count,
     const uint8_t* data, uint32_t qwc)
@@ -643,6 +710,11 @@ void c_ee_webgpu_bridge::consume_now(
     for (size_t i = 0u; i < count; ++i)
     {
         const auto& e = events[i];
+        if (m_vertex_pairs && i + 1u < count && try_vertex_pair(e, events[i + 1u]))
+        {
+            ++i;
+            continue;
+        }
         switch (e.m_type)
         {
         case e_ee_gif_event_type::tag:
