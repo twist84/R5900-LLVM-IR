@@ -4,6 +4,7 @@
 #include "native_viewport.hpp"
 #include "native_deinterlace.hpp"
 #include "ordered_tile_bins.hpp"
+#include "vram_block_mask.hpp"
 // Native-only WebGPU backend adapted from ps2-web-recomp:SDBZ (MIT).
 // No PS2 runtime, browser, frontend, resource-pack, or font dependency.
 #include <webgpu/webgpu.h>
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -316,14 +318,25 @@ struct SetupCache {
     Range tex;
 } g_setup_cache;
 
+// Opt-in pilot: only host-to-local upload grouping, not raster feedback.
+bool g_block_upload_hazards = false;
+std::vector<std::uint32_t> g_hazard_tables;
+
 struct PreOp {
     bool clut = false;
     std::uint32_t rec[12] = {};
     Range range;
     std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0, image = 0;
+    std::unique_ptr<c_vram_block_mask> blocks;
 };
 
 bool uploads_overlap(const PreOp &a, const PreOp &b) {
+    if (a.blocks && b.blocks)
+    {
+        // Physical dependencies take priority over the same-image and
+        // coordinate shortcuts: wrapping or a narrow stride may alias.
+        return a.blocks->intersects(*b.blocks);
+    }
     if (a.image && a.image == b.image) return false;
     if (!a.range.overlaps(b.range.lo, b.range.hi)) return false;
     if (a.rec[0] != b.rec[0] || a.rec[1] != b.rec[1] || a.rec[2] != b.rec[2]) return true;
@@ -855,9 +868,9 @@ void emit_all() {
     flush_batch();
 }
 
-void queue_pre(const PreOp &op) {
+void queue_pre(PreOp op) {
     if (batch_conflict(op.range, op.clut)) emit_all();
-    g_pre.push_back(op);
+    g_pre.push_back(std::move(op));
 }
 
 void submit(WGPUTextureView present_view);
@@ -912,7 +925,16 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.y0 = im.dsay + first;
     op.y1 = im.dsay + last;
     op.image = im.id;
-    queue_pre(op);
+    if (g_block_upload_hazards)
+    {
+        auto blocks = std::make_unique<c_vram_block_mask>();
+        if (blocks->add_upload_rect(g_hazard_tables, im.dbp, im.dbw, im.dpsm,
+            op.x0, op.y0, op.x1, op.y1))
+        {
+            op.blocks = std::move(blocks);
+        }
+    }
+    queue_pre(std::move(op));
     im.done += pixels;
     return used;
 }
@@ -1835,8 +1857,30 @@ bool init(Mode m) {
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
+    g_block_upload_hazards = false;
+    if (const char* mode = std::getenv("PS2_GS_BLOCK_UPLOAD_HAZARDS"))
+    {
+        if (std::strcmp(mode, "1") == 0)
+        {
+            g_block_upload_hazards = true;
+        }
+        else if (std::strcmp(mode, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_UPLOAD_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] block_upload_hazards=%u\n", g_block_upload_hazards ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
+    if (g_block_upload_hazards)
+    {
+        g_hazard_tables = std::move(tables);
+    }
+    else
+    {
+        g_hazard_tables.clear();
+    }
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
@@ -2222,7 +2266,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     std::memcpy(op.rec, rec, sizeof rec);
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
-    queue_pre(op);
+    queue_pre(std::move(op));
     g_clut_slot = next;
     ++g_clut_loads;
 }
