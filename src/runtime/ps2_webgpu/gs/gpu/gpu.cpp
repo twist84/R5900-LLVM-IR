@@ -91,12 +91,14 @@ std::unordered_map<std::uint32_t, std::uint32_t> g_native_slot_by_texture;
 std::vector<int> g_native_slot_owner;
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
-constexpr std::uint32_t kGpuBinPrims = 64u;
-constexpr std::uint32_t kGpuBinTiles = 256u;
-// A count and 64 ordered indices per tile, reused by consecutive batches.
-// The existing decoded storage binding avoids a ninth storage binding.
-constexpr std::uint32_t kGpuBinStride = kGpuBinPrims + 1u;
-constexpr std::uint32_t kGpuBinBase = kDecodedWords - kGpuBinTiles * kGpuBinStride;
+constexpr std::uint32_t kGpuBinPrims = 512u;
+constexpr std::uint32_t kGpuBinTiles = 1024u;
+// Variable stride: one count plus the batch's primitive count per tile.
+// Reserve at most 1 MiB, appended to the decode buffer only in pilot mode.
+// Decode retains its full original capacity; bin storage is reused in
+// queue order after each raster dispatch.
+constexpr std::uint32_t kGpuBinWords = 256u * 1024u;
+constexpr std::uint32_t kGpuBinBase = kDecodedWords;
 bool g_gpu_binning = false;
 
 Mode g_mode = Mode::off;
@@ -694,7 +696,7 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
-        if (g_decoded_used + words > (g_gpu_binning ? kGpuBinBase : kDecodedWords)) continue;
+        if (g_decoded_used + words > kDecodedWords) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
         w[24] = g_decoded_used;
         g_decodes.push_back({i, g_decoded_used, words});
@@ -807,20 +809,22 @@ void flush_batch() {
     const auto tile_width = static_cast<std::uint32_t>(b.maxx) / g_raster_tile - tile_x0 + 1u;
     const auto tile_height = static_cast<std::uint32_t>(b.maxy) / g_raster_tile - tile_y0 + 1u;
     const auto candidate_tiles = tile_width * tile_height;
+    const auto bin_stride = prims + 1u;
     if (g_gpu_binning && g_scale == 1u && !g_raster_dense_workgroup &&
-        prims <= kGpuBinPrims && candidate_tiles <= kGpuBinTiles)
+        prims <= kGpuBinPrims && candidate_tiles <= kGpuBinTiles &&
+        candidate_tiles <= kGpuBinWords / bin_stride)
     {
         // Bounding-box binning is deliberately conservative for triangles.
         // The existing per-pixel coverage tests remain authoritative.
         const auto bin_param = push_params({prim_offset, prims, tile_x0,
-            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase});
+            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride});
         g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run);
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
-            snapshot_stride, snapshot_run, 1u, tile_x0, tile_y0, tile_width});
+            snapshot_stride, snapshot_run, 1u, tile_x0, tile_y0, tile_width, bin_stride});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
@@ -2033,7 +2037,8 @@ bool init(Mode m) {
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords) * 4, WGPUBufferUsage_Storage);
+    g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords +
+        (g_gpu_binning ? kGpuBinWords : 0u)) * 4u, WGPUBufferUsage_Storage);
     const std::uint64_t native_slot_bytes = static_cast<std::uint64_t>(kNativeAtlasPixels) * 4;
     const std::uint64_t native_limit = std::min(supported.maxBufferSize,
         supported.maxStorageBufferBindingSize);

@@ -1260,10 +1260,10 @@ fn outside_primitive(p: u32, x: i32, y: i32) -> bool {
     return x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u);
 }
 
-// One workgroup per candidate tile. Each lane tests one primitive;
-// lane zero compacts in submission order. No atomics or cross-group
-// ordering assumptions. Lists use a reserved tail of decoded storage.
-var<workgroup> bin_hits: array<u32, 64>;
+// One workgroup per candidate tile. Process primitive chunks in submission
+// order and use a workgroup-local inclusive prefix sum for stable compaction.
+// Every invocation reaches every barrier, including inactive tail lanes.
+var<workgroup> bin_prefix: array<u32, 64>;
 
 @compute @workgroup_size(64)
 fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
@@ -1276,28 +1276,39 @@ fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
     let y0 = ty * tile_size;
     let x1 = x0 + tile_size - 1u;
     let y1 = y0 + tile_size - 1u;
-    var hit = 0u;
-    if (tile < prm(5u) && lane < prm(1u)) {
-        let p = prm(0u) + lane * PRIM_WORDS;
-        let lo = data[p + 2u];
-        let hi = data[p + 3u];
-        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
-            (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
-            hit = 1u;
-        }
-    }
-    bin_hits[lane] = hit;
-    workgroupBarrier();
-    if (lane == 0u && tile < prm(5u)) {
-        let base = prm(7u) + tile * 65u;
-        var count = 0u;
-        for (var i = 0u; i < prm(1u); i = i + 1u) {
-            if (bin_hits[i] != 0u) {
-                decoded[base + 1u + count] = i;
-                count = count + 1u;
+    let base = prm(7u) + tile * prm(8u);
+    var total = 0u;
+    for (var chunk = 0u; chunk < prm(1u); chunk = chunk + 64u) {
+        let primitive = chunk + lane;
+        var hit = 0u;
+        if (primitive < prm(1u)) {
+            let p = prm(0u) + primitive * PRIM_WORDS;
+            let lo = data[p + 2u];
+            let hi = data[p + 3u];
+            if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+                (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
+                hit = 1u;
             }
         }
-        decoded[base] = count;
+        bin_prefix[lane] = hit;
+        workgroupBarrier();
+        for (var step = 1u; step < 64u; step = step * 2u) {
+            var value = bin_prefix[lane];
+            if (lane >= step) {
+                value = value + bin_prefix[lane - step];
+            }
+            workgroupBarrier();
+            bin_prefix[lane] = value;
+            workgroupBarrier();
+        }
+        if (hit != 0u) {
+            decoded[base + total + bin_prefix[lane]] = primitive;
+        }
+        total = total + bin_prefix[63u];
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        decoded[base] = total;
     }
 }
 
@@ -1330,7 +1341,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     var count = 0u;
     let lists = prm(4u);
     if (gpu_bins) {
-        first = lists + index * 65u + 1u;
+        first = lists + index * prm(13u) + 1u;
         count = decoded[first - 1u];
     } else {
         first = data[tile + 1u];
