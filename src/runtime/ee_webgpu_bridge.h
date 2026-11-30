@@ -25,6 +25,16 @@ public:
     bool init();
     bool active() const;
     uint64_t rendered_primitives() const;
+    struct s_state_write_stats
+    {
+        uint64_t m_candidates = 0u;
+        uint64_t m_eliminated = 0u;
+    };
+    // Owner-thread diagnostic; read only after draining committed work.
+    s_state_write_stats state_write_stats() const
+    {
+        return m_state_write_stats;
+    }
     // Opt-in only, after adapter and any native window are initialized.
     bool enable_async();
     bool worker_healthy() const;
@@ -90,6 +100,8 @@ private:
     void kick(bool draw);
     bool m_ready = false;
     bool m_packed_direct = false;
+    bool m_state_write_reuse = false;
+    s_state_write_stats m_state_write_stats{};
     uint64_t m_draw_count = 0u;
     std::atomic<uint64_t> m_published_draw_count{0u};
     bool m_host_failed = false;

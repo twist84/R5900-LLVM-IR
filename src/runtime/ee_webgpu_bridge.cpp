@@ -101,6 +101,21 @@ bool c_ee_webgpu_bridge::init()
         }
     }
     std::fprintf(stderr, "[gpu] gs packed_direct=%u\n", m_packed_direct ? 1u : 0u);
+    m_state_write_reuse = false;
+    if (const char* reuse = std::getenv("PS2_GS_STATE_WRITE_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            m_state_write_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_STATE_WRITE_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs state_write_reuse=%u\n",
+        m_state_write_reuse ? 1u : 0u);
     // Native WebGPU compute mode, no window, SDL, JavaScript, or browser.
     m_ready = ps2::gs::gpu::init(ps2::gs::gpu::Mode::primary);
     if (m_ready)
@@ -297,6 +312,51 @@ void c_ee_webgpu_bridge::refresh_clut(uint64_t tex0)
 void c_ee_webgpu_bridge::register_write(uint32_t reg, uint64_t value)
 {
     auto& s = m_state;
+    // Pure state assignments can skip setup invalidation if unchanged.
+    // Never admit PRIM, TEX0/TEX2, TEXFLUSH, TRXDIR, HWREG or unknown
+    // registers: their ordering or side effects are not value-equivalent.
+    if (m_state_write_reuse)
+    {
+        uint64_t* destination = nullptr;
+        switch (reg)
+        {
+        case 0x08u: case 0x09u: destination = &s.ctx[reg - 0x08u].clamp; break;
+        case 0x14u: case 0x15u: destination = &s.ctx[reg - 0x14u].tex1; break;
+        case 0x18u: case 0x19u: destination = &s.ctx[reg - 0x18u].xyoffset; break;
+        case 0x1au: destination = &s.prmodecont; break;
+        case 0x1bu: destination = &s.prmode; break;
+        case 0x1cu: destination = &s.texclut; break;
+        case 0x22u: destination = &s.scanmsk; break;
+        case 0x34u: case 0x35u: destination = &s.ctx[reg - 0x34u].miptbp1; break;
+        case 0x36u: case 0x37u: destination = &s.ctx[reg - 0x36u].miptbp2; break;
+        case 0x3bu: destination = &s.texa; break;
+        case 0x3du: destination = &s.fogcol; break;
+        case 0x40u: case 0x41u: destination = &s.ctx[reg - 0x40u].scissor; break;
+        case 0x42u: case 0x43u: destination = &s.ctx[reg - 0x42u].alpha; break;
+        case 0x44u: destination = &s.dimx; break;
+        case 0x45u: destination = &s.dthe; break;
+        case 0x46u: destination = &s.colclamp; break;
+        case 0x47u: case 0x48u: destination = &s.ctx[reg - 0x47u].test; break;
+        case 0x49u: destination = &s.pabe; break;
+        case 0x4au: case 0x4bu: destination = &s.ctx[reg - 0x4au].fba; break;
+        case 0x4cu: case 0x4du: destination = &s.ctx[reg - 0x4cu].frame; break;
+        case 0x4eu: case 0x4fu: destination = &s.ctx[reg - 0x4eu].zbuf; break;
+        default: break;
+        }
+        if (destination != nullptr)
+        {
+            ++m_state_write_stats.m_candidates;
+            if (*destination == value)
+            {
+                ++m_state_write_stats.m_eliminated;
+                return;
+            }
+            *destination = value;
+            ++ps2::gs::g_setup_generation;
+            return;
+        }
+    }
+
     // This mirrors the original reference GS register dispatch.
     // Only vertex/color/texture-coordinate writes preserve setup cache.
     switch (reg)
