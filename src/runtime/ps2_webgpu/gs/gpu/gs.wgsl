@@ -1439,17 +1439,7 @@ fn triangle_tile_possible(p: u32, primitive: u32, x0: u32, y0: u32, x1: u32, y1:
     return true;
 }
 
-// A coarse 4x4 tile group tests one 64-primitive chunk at a time.
-// Only a completely empty coarse group/chunk can reject fine work.
-var<workgroup> coarse_hit: atomic<u32>;
-
-@compute @workgroup_size(64)
-fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
-               @builtin(local_invocation_index) lane: u32) {
-    if (lane == 0u) {
-        atomicStore(&coarse_hit, 0u);
-    }
-    workgroupBarrier();
+fn coarse_primitive_possible(wid: vec3<u32>, lane: u32) -> bool {
     let primitive = wid.y * 64u + lane;
     let x0 = (prm(2u) + (wid.x % prm(10u)) * 4u) * prm(6u);
     let y0 = (prm(3u) + (wid.x / prm(10u)) * 4u) * prm(6u);
@@ -1462,8 +1452,25 @@ fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
         if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
             (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
             triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
-            atomicOr(&coarse_hit, 1u);
+            return true;
         }
+    }
+    return false;
+}
+
+// A coarse 4x4 tile group tests one 64-primitive chunk at a time.
+// Only a completely empty coarse group/chunk can reject fine work.
+var<workgroup> coarse_hit: atomic<u32>;
+
+@compute @workgroup_size(64)
+fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
+               @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        atomicStore(&coarse_hit, 0u);
+    }
+    workgroupBarrier();
+    if (coarse_primitive_possible(wid, lane)) {
+        atomicOr(&coarse_hit, 1u);
     }
     workgroupBarrier();
     if (lane == 0u) {
@@ -1755,5 +1762,25 @@ fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
         decoded[args] = compact_total * prm(5u);
         decoded[args + 1u] = 1u;
         decoded[args + 2u] = 1u;
+    }
+}
+
+// Every subgroup elects one invocation to publish its hit reduction.
+// Inactive tail lanes participate with false. No subgroup size assumed.
+@compute @workgroup_size(64)
+fn coarse_bins_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        atomicStore(&coarse_hit, 0u);
+    }
+    workgroupBarrier();
+    let hit = coarse_primitive_possible(wid, lane);
+    let group_hit = subgroupAny(hit);
+    if (subgroupElect() && group_hit) {
+        atomicOr(&coarse_hit, 1u);
+    }
+    workgroupBarrier();
+    if (lane == 0u) {
+        decoded[prm(9u) + wid.x * prm(11u) + wid.y] = atomicLoad(&coarse_hit);
     }
 }

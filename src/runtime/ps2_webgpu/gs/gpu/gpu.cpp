@@ -113,6 +113,9 @@ constexpr std::uint32_t kDeferredTriangle = 0x80000000u;
 bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
 bool g_subgroup_requested = false, g_subgroup_supported = false, g_subgroup_compact = false;
 std::uint64_t g_subgroup_compactions = 0u;
+bool g_subgroup_coarse_requested = false, g_subgroup_coarse = false;
+std::uint64_t g_subgroup_coarse_dispatches = 0u;
+std::uint32_t g_last_coarse_groups = 0u, g_last_coarse_chunks = 0u;
 bool g_gpu_triangle_setup = false, g_gpu_triangle_cull = false;
 std::uint32_t g_last_bin_tiles = 0u, g_last_bin_stride = 0u;
 std::uint32_t g_gpu_triangle_base = 0u;
@@ -1071,6 +1074,8 @@ void flush_batch() {
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     g_last_bin_tiles = 0u;
+    g_last_coarse_groups = 0u;
+    g_last_coarse_chunks = 0u;
     const bool resident = register_resident_batch(b, prims);
     if (resident)
     {
@@ -1130,7 +1135,13 @@ void flush_batch() {
             g_gpu_triangle_cull ? triangle_base : 0u});
         if (g_gpu_hierarchical)
         {
-            g_commands.push_back({kCoarseBins, coarse_width * coarse_height, chunks, bin_param});
+            g_last_coarse_groups = coarse_width * coarse_height;
+            g_last_coarse_chunks = chunks;
+            g_commands.push_back({kCoarseBins, g_last_coarse_groups, chunks, bin_param});
+            if (g_subgroup_coarse)
+            {
+                ++g_subgroup_coarse_dispatches;
+            }
         }
         g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
         const auto subtiles = g_raster_tile / g_raster_workgroup;
@@ -1510,11 +1521,11 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
     // its native device feature, without the standard WGSL directive.
     // The browser path uses the standard feature and extension.
 #ifdef __EMSCRIPTEN__
-    const std::string shader = g_subgroup_compact ?
+    const std::string shader = (g_subgroup_compact || g_subgroup_coarse) ?
         std::string("enable subgroups;\n") + kGsShader :
         std::string(kGsShader, extension);
 #else
-    const std::string shader = g_subgroup_compact ?
+    const std::string shader = (g_subgroup_compact || g_subgroup_coarse) ?
         std::string(kGsShader) : std::string(kGsShader, extension);
 #endif
     source.code = view(shader.c_str());
@@ -1534,7 +1545,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(i == kCompactTilesParallel && g_subgroup_compact ?
-            "compact_tiles_subgroups" : kEntryPoints[i]);
+            "compact_tiles_subgroups" : i == kCoarseBins && g_subgroup_coarse ?
+            "coarse_bins_subgroups" : kEntryPoints[i]);
         WGPUConstantEntry constants[8] = {
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
@@ -2229,6 +2241,29 @@ std::uint64_t gpu_subgroup_compactions()
     return g_subgroup_compactions;
 }
 
+bool subgroup_coarse_active()
+{
+    return g_subgroup_coarse;
+}
+
+std::uint64_t gpu_subgroup_coarse_dispatches()
+{
+    return g_subgroup_coarse_dispatches;
+}
+
+bool read_gpu_coarse_flags(std::vector<std::uint32_t>& flags)
+{
+    flags.clear();
+    if (!g_gpu_hierarchical || g_scale != 1u || g_last_coarse_groups == 0u ||
+        g_last_coarse_chunks == 0u)
+    {
+        return false;
+    }
+    flags.resize(g_last_coarse_groups * g_last_coarse_chunks);
+    return read_back(g_decoded, flags.size() * 4u, flags.data(),
+        static_cast<std::uint64_t>(kGpuCoarseBase) * 4u);
+}
+
 bool read_gpu_active_tiles(std::vector<std::uint32_t>& active)
 {
     active.clear();
@@ -2372,16 +2407,33 @@ bool init(Mode m) {
     constexpr auto subgroup_feature =
         static_cast<WGPUFeatureName>(WGPUNativeFeature_Subgroup);
 #endif
+    g_subgroup_coarse_requested = false;
+    if (const char* subgroup = std::getenv("PS2_GS_SUBGROUP_COARSE"))
+    {
+        if (std::strcmp(subgroup, "1") == 0)
+        {
+            g_subgroup_coarse_requested = true;
+        }
+        else if (std::strcmp(subgroup, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_SUBGROUP_COARSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_subgroup_supported = wgpuAdapterHasFeature(adapter, subgroup_feature);
     g_subgroup_compact = g_subgroup_requested && g_subgroup_supported;
+    g_subgroup_coarse = g_subgroup_coarse_requested && g_subgroup_supported;
     g_subgroup_compactions = 0u;
+    g_subgroup_coarse_dispatches = 0u;
+    g_last_coarse_groups = 0u;
+    g_last_coarse_chunks = 0u;
     std::array<WGPUFeatureName, 2> features{};
     g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
     if (g_timestamps)
     {
         features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
     }
-    if (g_subgroup_compact)
+    if (g_subgroup_compact || g_subgroup_coarse)
     {
         features[dd.requiredFeatureCount++] = subgroup_feature;
     }
@@ -2605,6 +2657,14 @@ bool init(Mode m) {
         std::fprintf(stderr, "PS2_GS_SUBGROUP_COMPACT requires hierarchical GPU binning\n");
         return false;
     }
+    if (g_subgroup_coarse_requested && !g_gpu_hierarchical)
+    {
+        std::fprintf(stderr, "PS2_GS_SUBGROUP_COARSE requires hierarchical GPU binning\n");
+        return false;
+    }
+    std::fprintf(stderr, "[gpu] subgroup_coarse requested=%u supported=%u active=%u\n",
+        g_subgroup_coarse_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
+        g_subgroup_coarse ? 1u : 0u);
     std::fprintf(stderr, "[gpu] subgroup_compact requested=%u supported=%u active=%u\n",
         g_subgroup_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
         g_subgroup_compact ? 1u : 0u);

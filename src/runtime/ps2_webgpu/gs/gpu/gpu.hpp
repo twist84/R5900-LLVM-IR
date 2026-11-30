@@ -81,6 +81,10 @@ std::uint64_t gpu_indirect_dispatches();
 std::uint64_t gpu_coarse_binning_dispatches();
 std::uint64_t gpu_parallel_compaction_dispatches();
 bool subgroup_compaction_active();
+bool subgroup_coarse_active();
+std::uint64_t gpu_subgroup_coarse_dispatches();
+// Diagnostic only: read coarse group/chunk flags after submission.
+bool read_gpu_coarse_flags(std::vector<std::uint32_t>& flags);
 std::uint64_t gpu_subgroup_compactions();
 // Diagnostic only: compare the ordered active map and indirect args
 // against the last submitted fine-bin counts, never used by raster.
