@@ -307,6 +307,8 @@ struct Batch {
     std::uint32_t texflushes = 0;
     int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
     Range fb_range, z_range;
+    c_vram_block_mask fb_blocks, z_blocks, texture_blocks;
+    bool fb_blocks_valid = false, z_blocks_valid = false, texture_blocks_valid = true;
 } g_batch;
 
 struct SetupCache {
@@ -316,10 +318,14 @@ struct SetupCache {
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
     Range tex;
+    c_vram_block_mask tex_blocks;
+    bool tex_blocks_valid = false;
 } g_setup_cache;
 
-// Opt-in pilot: only host-to-local upload grouping, not raster feedback.
+// Independent pilots. Batch hazards are restricted to native scale;
+// supersampled render-page bookkeeping and feedback remain unchanged.
 bool g_block_upload_hazards = false;
+bool g_block_batch_hazards = false;
 std::vector<std::uint32_t> g_hazard_tables;
 
 struct PreOp {
@@ -331,7 +337,7 @@ struct PreOp {
 };
 
 bool uploads_overlap(const PreOp &a, const PreOp &b) {
-    if (a.blocks && b.blocks)
+    if (g_block_upload_hazards && a.blocks && b.blocks)
     {
         // Physical dependencies take priority over the same-image and
         // coordinate shortcuts: wrapping or a narrow stride may alias.
@@ -819,12 +825,34 @@ void batch_ranges() {
     b.ry1 = b.maxy;
     b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     b.z_range = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (g_block_batch_hazards && g_scale == 1u)
+    {
+        b.fb_blocks.clear();
+        b.z_blocks.clear();
+        b.fb_blocks_valid = b.fb_blocks.add_upload_rect(g_hazard_tables,
+            b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+        b.z_blocks_valid = b.z_blocks.add_upload_rect(g_hazard_tables,
+            b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    }
 }
 
-bool batch_conflict(const Range &r, bool clut) {
+bool batch_conflict(const PreOp &op) {
     Batch &b = g_batch;
     if (b.prims.empty()) return false;
     batch_ranges();
+    if (g_block_batch_hazards && g_scale == 1u && !op.clut)
+    {
+        // A pending upload may move before raster only if it cannot touch
+        // any framebuffer/depth access or any texture used by that batch.
+        // Unknown formats fail closed. CLUT and feedback keep legacy rules.
+        return !op.blocks || !b.fb_blocks_valid ||
+            (b.zte && !b.z_blocks_valid) || !b.texture_blocks_valid ||
+            op.blocks->intersects(b.fb_blocks) ||
+            (b.zte && op.blocks->intersects(b.z_blocks)) ||
+            op.blocks->intersects(b.texture_blocks);
+    }
+    const Range &r = op.range;
+    const bool clut = op.clut;
     if (b.fb_range.overlaps(r.lo, r.hi)) return true;
     if (b.zte && b.z_range.overlaps(r.lo, r.hi)) return true;
     if (!clut)
@@ -869,7 +897,7 @@ void emit_all() {
 }
 
 void queue_pre(PreOp op) {
-    if (batch_conflict(op.range, op.clut)) emit_all();
+    if (batch_conflict(op)) emit_all();
     g_pre.push_back(std::move(op));
 }
 
@@ -925,7 +953,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.y0 = im.dsay + first;
     op.y1 = im.dsay + last;
     op.image = im.id;
-    if (g_block_upload_hazards)
+    if (g_block_upload_hazards || (g_block_batch_hazards && g_scale == 1u))
     {
         auto blocks = std::make_unique<c_vram_block_mask>();
         if (blocks->add_upload_rect(g_hazard_tables, im.dbp, im.dbw, im.dpsm,
@@ -1870,10 +1898,24 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] block_upload_hazards=%u\n", g_block_upload_hazards ? 1u : 0u);
+    g_block_batch_hazards = false;
+    if (const char* mode = std::getenv("PS2_GS_BLOCK_BATCH_HAZARDS"))
+    {
+        if (std::strcmp(mode, "1") == 0)
+        {
+            g_block_batch_hazards = true;
+        }
+        else if (std::strcmp(mode, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_BATCH_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u (native scale only)\n",
+        g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards)
+    if (g_block_upload_hazards || g_block_batch_hazards)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -2038,6 +2080,14 @@ void draw(const State &st, const Vertex *v, int count) {
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
+            if (g_block_batch_hazards)
+            {
+                cache.tex_blocks.clear();
+                const auto umax = c_vram_block_mask::texture_axis_max(tw, (w[7] >> 24u) & 3u, w[18]);
+                const auto vmax = c_vram_block_mask::texture_axis_max(th, (w[7] >> 26u) & 3u, w[19]);
+                cache.tex_blocks_valid = cache.tex_blocks.add_upload_rect(g_hazard_tables,
+                    w[12], w[13], w[14], 0u, 0u, umax, vmax);
+            }
         }
     }
     const std::uint32_t *setup = cache.setup;
@@ -2169,6 +2219,11 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zte = false;
         b.zwrite = false;
         b.rx1 = -2;
+        if (g_block_batch_hazards)
+        {
+            b.texture_blocks.clear();
+            b.texture_blocks_valid = true;
+        }
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
@@ -2179,6 +2234,14 @@ void draw(const State &st, const Vertex *v, int count) {
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
+        if (g_block_batch_hazards && (flags & 2u))
+        {
+            b.texture_blocks_valid = b.texture_blocks_valid && cache.tex_blocks_valid;
+            if (cache.tex_blocks_valid)
+            {
+                b.texture_blocks.merge(cache.tex_blocks);
+            }
+        }
     }
     if (flags & 2u) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {

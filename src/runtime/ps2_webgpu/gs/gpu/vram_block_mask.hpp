@@ -18,6 +18,31 @@ public:
     static constexpr std::uint32_t k_blocks = kMemorySize / 256u;
     static constexpr std::uint32_t k_pages = k_blocks / 32u;
 
+    void clear()
+    {
+        m_pages.fill(0u);
+    }
+
+    void merge(const c_vram_block_mask& other)
+    {
+        for (std::uint32_t page = 0u; page < k_pages; ++page)
+        {
+            m_pages[page] |= other.m_pages[page];
+        }
+    }
+
+    // Include the complete nominal image for the optional decode pass.
+    // Region repeat can address MIN | MAX, not just MAX.
+    static constexpr std::uint32_t texture_axis_max(std::uint32_t size_log2,
+        std::uint32_t mode, std::uint32_t limits)
+    {
+        const auto nominal = (1u << size_log2) - 1u;
+        const auto mn = limits & 0x3ffu;
+        const auto mx = (limits >> 16u) & 0x3ffu;
+        return mode == 3u ? std::max(nominal, mn | mx) :
+            mode == 2u ? std::max(nominal, std::max(mn, mx)) : nominal;
+    }
+
     bool contains(std::uint32_t block) const
     {
         block &= k_blocks - 1u;
