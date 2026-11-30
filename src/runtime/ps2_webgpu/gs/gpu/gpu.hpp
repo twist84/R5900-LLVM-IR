@@ -89,6 +89,11 @@ struct s_persistent_decode_stats
     std::uint64_t m_hits, m_misses, m_invalidations, m_clut_invalidations;
 };
 s_persistent_decode_stats persistent_decode_stats();
+struct s_clut_load_stats
+{
+    std::uint64_t m_requested, m_executed, m_eliminated, m_invalidations;
+};
+s_clut_load_stats clut_load_stats();
 // Diagnostic only; read counts after submitting the last GPU-binned batch.
 // Available with triangle culling enabled, never called by production raster.
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts);

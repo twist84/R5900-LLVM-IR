@@ -320,6 +320,20 @@ struct Arena {
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
 std::uint32_t g_clut_slot = 0, g_clut_loads = 0, g_texflushes = 0;
+bool g_clut_load_reuse = false;
+bool g_clut_reuse_valid = false;
+std::array<std::uint32_t, 8> g_clut_reuse_key{};
+c_vram_block_mask g_clut_reuse_blocks;
+s_clut_load_stats g_clut_load_stats{};
+
+void invalidate_clut_reuse()
+{
+    if (g_clut_reuse_valid)
+    {
+        g_clut_reuse_valid = false;
+        ++g_clut_load_stats.m_invalidations;
+    }
+}
 
 struct Image {
     bool active = false;
@@ -1295,6 +1309,16 @@ void emit_all() {
 }
 
 void queue_pre(PreOp op) {
+    if (!op.clut && g_clut_reuse_valid)
+    {
+        c_vram_block_mask blocks;
+        const bool valid = blocks.add_upload_rect(g_hazard_tables, op.rec[0],
+            op.rec[1], op.rec[2], op.x0, op.y0, op.x1, op.y1);
+        if (!valid || blocks.intersects(g_clut_reuse_blocks))
+        {
+            invalidate_clut_reuse();
+        }
+    }
     if (batch_conflict(op)) emit_all();
     g_pre.push_back(std::move(op));
 }
@@ -2159,6 +2183,11 @@ std::uint64_t register_resident_textured_batches()
     return g_resident_textured_batches;
 }
 
+s_clut_load_stats clut_load_stats()
+{
+    return g_clut_load_stats;
+}
+
 s_persistent_decode_stats persistent_decode_stats()
 {
     return {g_persistent_hits, g_persistent_misses, g_persistent_invalidations,
@@ -2554,6 +2583,21 @@ bool init(Mode m) {
     std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u block_feedback_hazards=%u (batch/feedback native scale only)\n",
         g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u,
         g_block_feedback_hazards ? 1u : 0u);
+    g_clut_load_reuse = false;
+    g_clut_reuse_valid = false;
+    g_clut_load_stats = {};
+    if (const char* reuse = std::getenv("PS2_GS_CLUT_LOAD_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            g_clut_load_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_CLUT_LOAD_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_persistent_decode = false;
     g_persistent_decodes = {};
     g_persistent_next = 0u;
@@ -2588,7 +2632,7 @@ bool init(Mode m) {
         g_persistent_decode ? 1u : 0u, g_persistent_clut ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode)
+    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -2750,6 +2794,8 @@ void invalidate_native_atlases()
 }
 
 void draw(const State &st, const Vertex *v, int count) {
+    // Initially reject all intervening raster work, even disjoint draws.
+    invalidate_clut_reuse();
     ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::webgpu_draw_cpu);
     if (g_image.active && !g_image.pending.empty()) flush_image();
     bound_arena();
@@ -2989,6 +3035,7 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
 }
 
 void local_copy(const State &s) {
+    invalidate_clut_reuse();
     flush_all();
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
@@ -3021,15 +3068,48 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     PreOp op;
     op.clut = true;
     const std::uint32_t rec[10] = {g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov};
+    ++g_clut_load_stats.m_requested;
+    const std::array<std::uint32_t, 8> key{rec[2], rec[3], rec[4], rec[5],
+        rec[6], rec[7], rec[8], rec[9]};
+    // With no pending raster work, a repeated identical load is idempotent:
+    // the shader inherits the entire current slot then replaces the same
+    // subset with unchanged source values. Reuse that current slot directly.
+    // Restrict the proof to native-scale PSMCT32 and indexed texture formats.
+    const bool eligible = g_clut_load_reuse && g_scale == 1u &&
+        cpsm == PSMCT32 && indexed_decode_format(psm) && g_batch.prims.empty();
+    if (eligible && g_clut_reuse_valid && key == g_clut_reuse_key)
+    {
+        ++g_clut_load_stats.m_eliminated;
+        return;
+    }
+    invalidate_clut_reuse();
     std::memcpy(op.rec, rec, sizeof rec);
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
     queue_pre(std::move(op));
     g_clut_slot = next;
     ++g_clut_loads;
+    ++g_clut_load_stats.m_executed;
+    if (eligible)
+    {
+        g_clut_reuse_blocks.clear();
+        const std::uint32_t entries = rec[6] != 0u ? 256u : 16u;
+        g_clut_reuse_valid = csm != 0u ?
+            g_clut_reuse_blocks.add_upload_rect(g_hazard_tables, cbp, cbw,
+                cpsm, cou * 16u, cov, cou * 16u + entries - 1u, cov) :
+            g_clut_reuse_blocks.add_upload_rect(g_hazard_tables, cbp, 1u,
+                cpsm, 0u, 0u, rec[6] != 0u ? 15u : 7u,
+                rec[6] != 0u ? 15u : 1u);
+        g_clut_reuse_key = key;
+    }
 }
 
-void texflush() { ++g_texflushes; invalidate_persistent_decodes(); }
+void texflush()
+{
+    ++g_texflushes;
+    invalidate_clut_reuse();
+    invalidate_persistent_decodes();
+}
 
 void flush() {
     if (g_mode == Mode::off) return;
@@ -3152,6 +3232,7 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+    invalidate_clut_reuse();
     wait_idle();
     invalidate_persistent_decodes();
     const std::size_t words = kMemorySize / 4;
@@ -3181,6 +3262,11 @@ void stats() {
         }
     }
     std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "[gpu] CLUT loads requested=%llu executed=%llu eliminated=%llu invalidations=%llu\n",
+        static_cast<unsigned long long>(g_clut_load_stats.m_requested),
+        static_cast<unsigned long long>(g_clut_load_stats.m_executed),
+        static_cast<unsigned long long>(g_clut_load_stats.m_eliminated),
+        static_cast<unsigned long long>(g_clut_load_stats.m_invalidations));
 }
 
 void configure_surface() {
@@ -3587,6 +3673,7 @@ bool change_render_scale(std::uint32_t scale)
 
     // Finish all old-scale draws and pending reads before replacing resources.
     // EE/IOP/game state is untouched; only the GPU sample grid is rebuilt.
+    invalidate_clut_reuse();
     wait_idle();
     invalidate_persistent_decodes();
     while (g_pending.busy && !g_pending.ready) pump();
