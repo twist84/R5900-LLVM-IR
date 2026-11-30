@@ -5985,6 +5985,12 @@ int main(int argc, char** argv)
                 if (hle_startup && iop_kernel != nullptr &&
                     iop_rom0_path == nullptr && iop_clock.due() == 0u)
                 {
+                    std::optional<ee::c_runtime_profile_scope> iop_lookahead_scope;
+                    if (sample_ee_phases)
+                    {
+                        iop_lookahead_scope.emplace(
+                            ee::e_runtime_profile_id::ee_sampled_iop_lookahead);
+                    }
                     const uint64_t interval =
                         iop_kernel->idle_event_cycles_remaining();
                     const uint64_t iop_event =
@@ -6142,7 +6148,15 @@ int main(int argc, char** argv)
                 // lookup nor the host-only VU1 timing guard changes PC.
                 // Retain the checked failure path if that invariant breaks.
                 const auto result = cpu.m_pc == from_pc ?
-                    ee::ee_dispatch_run_owned_inline(cpu, &runtime, resolved) :
+                    (sample_ee_phases ?
+                        ee::ee_dispatch_run_owned_with_invoke_inline(cpu, &runtime,
+                            [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
+                            {
+                                ee::c_runtime_profile_scope entry_scope(
+                                    ee::e_runtime_profile_id::ee_sampled_direct_entry);
+                                return resolved(state, context);
+                            }) :
+                        ee::ee_dispatch_run_owned_inline(cpu, &runtime, resolved)) :
                     ee::ee_dispatch_run_resolved_inline(
                         &cpu, &runtime, from_pc, resolved);
                 reason = result.exit_reason;

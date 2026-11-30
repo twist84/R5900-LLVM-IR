@@ -69,10 +69,11 @@ s_ee_dispatch_result ee_dispatch_run_resolved(
 // Construct the final result directly, without reading the old exit
 // reason or initializing fields that a successful dispatch overwrites.
 // PC zero remains the synthetic initial-entry sentinel.
-inline s_ee_dispatch_result ee_dispatch_run_owned_inline(
+template<typename t_invoke>
+inline s_ee_dispatch_result ee_dispatch_run_owned_with_invoke_inline(
     s_ee_cpu_state& cpu,
     s_ee_runtime* runtime,
-    t_ee_translated_entry entry)
+    t_invoke&& entry)
 {
     const uint32_t guest_pc = cpu.m_pc;
     if (guest_pc != 0u &&
@@ -91,6 +92,16 @@ inline s_ee_dispatch_result ee_dispatch_run_owned_inline(
          reason == static_cast<uint32_t>(e_ee_exit_reason::EE_EXIT_DISPATCH));
     return {limit ? e_ee_dispatch_status::DISPATCH_LIMIT :
         e_ee_dispatch_status::EXITED, reason, 1u, next_pc};
+}
+
+// Ordinary dispatch retains the direct function-pointer call. A sampled
+// caller can wrap only the actual invocation, after interrupt admission.
+inline s_ee_dispatch_result ee_dispatch_run_owned_inline(
+    s_ee_cpu_state& cpu,
+    s_ee_runtime* runtime,
+    t_ee_translated_entry entry)
+{
+    return ee_dispatch_run_owned_with_invoke_inline(cpu, runtime, entry);
 }
 
 // Retain the checked API for callers without the runner's ownership

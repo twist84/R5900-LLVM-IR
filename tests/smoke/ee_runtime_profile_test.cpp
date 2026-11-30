@@ -168,6 +168,7 @@ int main()
     ee::runtime_profile_begin(true);
     {
         ee::c_runtime_profile_scope budget(e_runtime_profile_id::ee_sampled_event_budget);
+        ee::c_runtime_profile_scope lookahead(e_runtime_profile_id::ee_sampled_iop_lookahead);
     }
     {
         ee::c_runtime_profile_scope boundary(e_runtime_profile_id::ee_native_boundary);
@@ -176,6 +177,7 @@ int main()
         }
         {
             ee::c_runtime_profile_scope invoke(e_runtime_profile_id::ee_sampled_native_invoke);
+            ee::c_runtime_profile_scope entry(e_runtime_profile_id::ee_sampled_direct_entry);
         }
         {
             ee::c_runtime_profile_scope returned(e_runtime_profile_id::ee_sampled_native_return);
@@ -194,7 +196,14 @@ int main()
             e_runtime_profile_id::ee_sampled_native_invoke)];
         const auto& returned = counters[static_cast<std::size_t>(
             e_runtime_profile_id::ee_sampled_native_return)];
-        if (budget.m_calls != 1u || boundary.m_calls != 1u ||
+        const auto& lookahead = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_iop_lookahead)];
+        const auto& entry = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_direct_entry)];
+        if (lookahead.m_calls != 1u || entry.m_calls != 1u ||
+            budget.m_inclusive_ns != budget.m_exclusive_ns + lookahead.m_inclusive_ns ||
+            invoke.m_inclusive_ns != invoke.m_exclusive_ns + entry.m_inclusive_ns ||
+            budget.m_calls != 1u || boundary.m_calls != 1u ||
             lookup.m_calls != 1u || invoke.m_calls != 1u || returned.m_calls != 1u ||
             boundary.m_inclusive_ns != boundary.m_exclusive_ns +
                 lookup.m_inclusive_ns + invoke.m_inclusive_ns + returned.m_inclusive_ns ||
