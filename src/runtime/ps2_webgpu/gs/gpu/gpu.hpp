@@ -78,6 +78,8 @@ s_block_feedback_stats block_feedback_stats();
 // Owner-thread count of actual GPU tile binning dispatches.
 std::uint64_t gpu_binning_dispatches();
 std::uint64_t gpu_indirect_dispatches();
+std::uint64_t gpu_coarse_binning_dispatches();
+std::uint64_t gpu_parallel_compaction_dispatches();
 void stats();
 
 }

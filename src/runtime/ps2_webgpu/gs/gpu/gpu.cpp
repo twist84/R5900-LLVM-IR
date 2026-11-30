@@ -74,8 +74,8 @@ namespace {
 
 s_native_viewport g_present_viewport;
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kCoarseBins, kCompactTilesParallel, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles", "coarse_bins", "compact_tiles_parallel"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -103,7 +103,11 @@ constexpr std::uint32_t kGpuBinBase = kDecodedWords;
 constexpr std::uint32_t kGpuActiveBase = kGpuBinBase + kGpuBinWords;
 constexpr std::uint32_t kGpuIndirectBase = kGpuActiveBase + kGpuBinTiles;
 constexpr std::uint32_t kGpuCompactWords = kGpuBinTiles + 3u;
-bool g_gpu_binning = false, g_gpu_indirect = false;
+// One coarse visibility flag per 4x4 tile group and 64-primitive chunk.
+// Bound by the existing fine tile and primitive limits.
+constexpr std::uint32_t kGpuCoarseBase = kGpuIndirectBase + 3u;
+constexpr std::uint32_t kGpuCoarseWords = kGpuBinTiles * ((kGpuBinPrims + 63u) / 64u);
+bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
 WGPUBuffer g_bin_indirect = nullptr;
 std::uint64_t g_indirect_rasters = 0u;
 
@@ -823,15 +827,24 @@ void flush_batch() {
     {
         // Bounding-box binning is deliberately conservative for triangles.
         // The existing per-pixel coverage tests remain authoritative.
+        const auto coarse_width = (tile_width + 3u) / 4u;
+        const auto coarse_height = (tile_height + 3u) / 4u;
+        const auto chunks = (prims + 63u) / 64u;
         const auto bin_param = push_params({prim_offset, prims, tile_x0,
-            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride});
+            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride,
+            g_gpu_hierarchical ? kGpuCoarseBase : 0u, coarse_width, chunks});
+        if (g_gpu_hierarchical)
+        {
+            g_commands.push_back({kCoarseBins, coarse_width * coarse_height, chunks, bin_param});
+        }
         g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
         const auto subtiles = g_raster_tile / g_raster_workgroup;
         if (g_gpu_indirect)
         {
             const auto compact_param = push_params({kGpuBinBase, bin_stride,
                 candidate_tiles, kGpuActiveBase, kGpuIndirectBase, subtiles * subtiles});
-            g_commands.push_back({kCompactTiles, 1u, 1u, compact_param});
+            g_commands.push_back({g_gpu_hierarchical ? kCompactTilesParallel : kCompactTiles,
+                1u, 1u, compact_param});
         }
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
@@ -1162,7 +1175,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
     for (int i = 0; i < kPipelines; ++i) {
         if ((i == kRasterDense && !g_raster_dense_workgroup) ||
             (i == kBinTiles && !g_gpu_binning) ||
-            (i == kCompactTiles && !g_gpu_indirect))
+            (i == kCompactTiles && !g_gpu_indirect) ||
+            ((i == kCoarseBins || i == kCompactTilesParallel) && !g_gpu_hierarchical))
         {
             continue;
         }
@@ -1189,7 +1203,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[5].value = g_raster_bilinear_coords ? 1.0 : 0.0;
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
-        cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles) ? 0u :
+        cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles ||
+            i == kCoarseBins || i == kCompactTilesParallel) ? 0u :
             (i == kRaster || i == kRasterDense) ? 7u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -1815,6 +1830,16 @@ std::uint64_t gpu_indirect_dispatches()
     return g_indirect_rasters;
 }
 
+std::uint64_t gpu_coarse_binning_dispatches()
+{
+    return g_dispatches[kCoarseBins];
+}
+
+std::uint64_t gpu_parallel_compaction_dispatches()
+{
+    return g_dispatches[kCompactTilesParallel];
+}
+
 s_block_feedback_stats block_feedback_stats()
 {
     return g_block_feedback_stats;
@@ -2054,8 +2079,21 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u (bounded native-scale pilot)\n",
-        g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u);
+    g_gpu_hierarchical = false;
+    if (const char* hierarchical = std::getenv("PS2_GS_GPU_HIERARCHICAL"))
+    {
+        if (std::strcmp(hierarchical, "1") == 0 && g_gpu_indirect)
+        {
+            g_gpu_hierarchical = true;
+        }
+        else if (std::strcmp(hierarchical, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_HIERARCHICAL requires 0 or 1 with GPU binning and indirect enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
+        g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
     g_scale = 1u;
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4));
     while (g_scale > 1 && (8ull << 20) * g_scale * g_scale > std::min(supported.maxBufferSize, supported.maxStorageBufferBindingSize)) --g_scale;
@@ -2125,7 +2163,8 @@ bool init(Mode m) {
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords +
         (g_gpu_binning ? kGpuBinWords : 0u) +
-        (g_gpu_indirect ? kGpuCompactWords : 0u)) * 4u,
+        (g_gpu_indirect ? kGpuCompactWords : 0u) +
+        (g_gpu_hierarchical ? kGpuCoarseWords : 0u)) * 4u,
         WGPUBufferUsage_Storage | (g_gpu_indirect ? WGPUBufferUsage_CopySrc : 0u));
     if (g_gpu_indirect)
     {

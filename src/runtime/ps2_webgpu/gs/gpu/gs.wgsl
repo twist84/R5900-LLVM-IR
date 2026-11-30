@@ -1260,10 +1260,42 @@ fn outside_primitive(p: u32, x: i32, y: i32) -> bool {
     return x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u);
 }
 
+// A coarse 4x4 tile group tests one 64-primitive chunk at a time.
+// Only a completely empty coarse group/chunk can reject fine work.
+var<workgroup> coarse_hit: atomic<u32>;
+
+@compute @workgroup_size(64)
+fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
+               @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        atomicStore(&coarse_hit, 0u);
+    }
+    workgroupBarrier();
+    let primitive = wid.y * 64u + lane;
+    let x0 = (prm(2u) + (wid.x % prm(10u)) * 4u) * prm(6u);
+    let y0 = (prm(3u) + (wid.x / prm(10u)) * 4u) * prm(6u);
+    let x1 = x0 + prm(6u) * 4u - 1u;
+    let y1 = y0 + prm(6u) * 4u - 1u;
+    if (primitive < prm(1u)) {
+        let p = prm(0u) + primitive * PRIM_WORDS;
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
+            atomicOr(&coarse_hit, 1u);
+        }
+    }
+    workgroupBarrier();
+    if (lane == 0u) {
+        decoded[prm(9u) + wid.x * prm(11u) + wid.y] = atomicLoad(&coarse_hit);
+    }
+}
+
 // One workgroup per candidate tile. Process primitive chunks in submission
 // order and use a workgroup-local inclusive prefix sum for stable compaction.
 // Every invocation reaches every barrier, including inactive tail lanes.
 var<workgroup> bin_prefix: array<u32, 64>;
+var<workgroup> bin_coarse_hit: u32;
 
 @compute @workgroup_size(64)
 fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
@@ -1279,6 +1311,16 @@ fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
     let base = prm(7u) + tile * prm(8u);
     var total = 0u;
     for (var chunk = 0u; chunk < prm(1u); chunk = chunk + 64u) {
+        if (prm(9u) != 0u) {
+            if (lane == 0u) {
+                let coarse = (tile % prm(4u)) / 4u +
+                    ((tile / prm(4u)) / 4u) * prm(10u);
+                bin_coarse_hit = decoded[prm(9u) + coarse * prm(11u) + chunk / 64u];
+            }
+            if (workgroupUniformLoad(&bin_coarse_hit) == 0u) {
+                continue;
+            }
+        }
         let primitive = chunk + lane;
         var hit = 0u;
         if (primitive < prm(1u)) {
@@ -1328,6 +1370,46 @@ fn compact_tiles() {
     decoded[args] = count * prm(5u);
     decoded[args + 1u] = 1u;
     decoded[args + 2u] = 1u;
+}
+
+// Each lane owns a contiguous run of 16 tiles (1024 total). Scan the
+// lane counts, then scatter in row-major order without atomic allocation.
+var<workgroup> compact_prefix: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn compact_tiles_parallel(@builtin(local_invocation_index) lane: u32) {
+    let begin = lane * 16u;
+    let end = min(begin + 16u, prm(2u));
+    var mask = 0u;
+    for (var tile = begin; tile < end; tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            mask = mask | (1u << (tile - begin));
+        }
+    }
+    compact_prefix[lane] = countOneBits(mask);
+    workgroupBarrier();
+    for (var step = 1u; step < 64u; step = step * 2u) {
+        var value = compact_prefix[lane];
+        if (lane >= step) {
+            value = value + compact_prefix[lane - step];
+        }
+        workgroupBarrier();
+        compact_prefix[lane] = value;
+        workgroupBarrier();
+    }
+    var out = compact_prefix[lane] - countOneBits(mask);
+    for (var bit = 0u; bit < 16u; bit = bit + 1u) {
+        if ((mask & (1u << bit)) != 0u) {
+            decoded[prm(3u) + out] = begin + bit;
+            out = out + 1u;
+        }
+    }
+    if (lane == 0u) {
+        let args = prm(4u);
+        decoded[args] = compact_prefix[63u] * prm(5u);
+        decoded[args + 1u] = 1u;
+        decoded[args + 2u] = 1u;
+    }
 }
 
 @compute @workgroup_size(RASTER_WORKGROUP, RASTER_WORKGROUP)
