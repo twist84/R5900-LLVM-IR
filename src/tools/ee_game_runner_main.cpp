@@ -2454,6 +2454,17 @@ int main(int argc, char** argv)
             "(expected a positive integer)\n");
         return 2;
     }
+    std::string trace_mask_environment;
+    const char* trace_mask_setting = read_host_environment(
+        "PS2_TRACE_STRIDE_MASK", &trace_mask_environment);
+    const ee::c_dispatch_trace_cadence dispatch_trace_cadence(
+        dispatch_trace_every,
+        trace_mask_setting != nullptr && std::strcmp(trace_mask_setting, "1") == 0);
+    if (trace && trace_mask_setting != nullptr)
+    {
+        std::printf("EE dispatch trace stride mask: %u\n",
+                    dispatch_trace_cadence.uses_mask() ? 1u : 0u);
+    }
     uint32_t state_trace_first = 0u;
     uint32_t state_trace_last = 0u;
     uint32_t state_trace_every = 1u;
@@ -6692,13 +6703,9 @@ int main(int argc, char** argv)
         {
             ++host_yield_count;
         }
-        const bool trace_stride_hit = routine_event_yield || routine_host_yield
-            ? dispatch_trace_every == 1u ||
-                (routine_event_yield ? event_yield_count : host_yield_count) <= 64u ||
-                (routine_event_yield ? event_yield_count : host_yield_count) %
-                    dispatch_trace_every == 0u
-            : dispatch_trace_every == 1u || dispatched <= 64u ||
-                dispatched % dispatch_trace_every == 0u;
+        const bool trace_stride_hit = dispatch_trace_cadence.hit(
+            routine_event_yield ? event_yield_count :
+            routine_host_yield ? host_yield_count : dispatched);
         if (trace && (trace_stride_hit ||
             (!ordinary_transition && !routine_event_yield &&
                 !routine_host_yield) ||
