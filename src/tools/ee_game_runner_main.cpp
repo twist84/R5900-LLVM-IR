@@ -4083,6 +4083,23 @@ int main(int argc, char** argv)
                      "EE report snapshots: every %u ms (native dispatch slice unchanged)\n",
                      report_snapshot_milliseconds);
     }
+    uint32_t report_clock_stride = 1u;
+    std::string report_clock_environment;
+    const char* report_clock_setting = read_host_environment(
+        "PS2_REPORT_CLOCK_STRIDE", &report_clock_environment);
+    if (report_clock_setting != nullptr && *report_clock_setting != '\0' &&
+        (!parse_u32(report_clock_setting, &report_clock_stride) ||
+         report_clock_stride == 0u || report_clock_stride > 4096u))
+    {
+        std::fprintf(stderr, "invalid PS2_REPORT_CLOCK_STRIDE (expected 1..4096)\n");
+        return 1;
+    }
+    ee::c_report_clock_cadence report_clock_cadence(report_clock_stride);
+    if (report_clock_setting != nullptr && report_path != nullptr &&
+        report_snapshot_milliseconds != 0u)
+    {
+        std::printf("EE report clock stride: %u\n", report_clock_stride);
+    }
     std::chrono::steady_clock::time_point last_snapshot_time{};
     const auto wall_start = std::chrono::steady_clock::now();
     std::string runtime_profile_environment;
@@ -5335,9 +5352,10 @@ int main(int argc, char** argv)
         }
         if (report_path != nullptr &&
             (report_snapshot_milliseconds != 0u
-                ? (last_snapshot_time == std::chrono::steady_clock::time_point{} ||
-                   std::chrono::steady_clock::now() - last_snapshot_time >=
-                       std::chrono::milliseconds(report_snapshot_milliseconds))
+                ? (report_clock_cadence.poll() &&
+                   (last_snapshot_time == std::chrono::steady_clock::time_point{} ||
+                    std::chrono::steady_clock::now() - last_snapshot_time >=
+                        std::chrono::milliseconds(report_snapshot_milliseconds)))
                 : (dispatched == 0 ||
                    dispatched - last_snapshot_dispatch >= k_report_snapshot_interval ||
                    callback_active != last_snapshot_callback_active)))

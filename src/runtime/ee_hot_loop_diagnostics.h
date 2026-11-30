@@ -44,6 +44,33 @@ private:
     bool m_use_mask;
 };
 
+// Host-only report deadline polling. Count visits, not guest dispatches:
+// a stalled guest may revisit the report boundary without advancing its PC
+// or dispatch counter. A stride of one preserves the original clock cadence.
+class c_report_clock_cadence
+{
+public:
+    explicit constexpr c_report_clock_cadence(uint32_t stride)
+        : m_stride(stride != 0u ? stride : 1u)
+    {
+    }
+
+    constexpr bool poll()
+    {
+        if (m_remaining == 0u)
+        {
+            m_remaining = m_stride - 1u;
+            return true;
+        }
+        --m_remaining;
+        return false;
+    }
+
+private:
+    uint32_t m_stride;
+    uint32_t m_remaining = 0u;
+};
+
 // Chronological bounded history with constant-time append and no allocation.
 template <typename t_sample, size_t k_capacity>
 class c_bounded_diagnostic_history
