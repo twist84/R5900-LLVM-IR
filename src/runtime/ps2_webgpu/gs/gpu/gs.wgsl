@@ -1260,6 +1260,47 @@ fn outside_primitive(p: u32, x: i32, y: i32) -> bool {
     return x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u);
 }
 
+// One workgroup per candidate tile. Each lane tests one primitive;
+// lane zero compacts in submission order. No atomics or cross-group
+// ordering assumptions. Lists use a reserved tail of decoded storage.
+var<workgroup> bin_hits: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
+             @builtin(local_invocation_index) lane: u32) {
+    let tile = wid.x;
+    let tx = prm(2u) + tile % prm(4u);
+    let ty = prm(3u) + tile / prm(4u);
+    let tile_size = prm(6u);
+    let x0 = tx * tile_size;
+    let y0 = ty * tile_size;
+    let x1 = x0 + tile_size - 1u;
+    let y1 = y0 + tile_size - 1u;
+    var hit = 0u;
+    if (tile < prm(5u) && lane < prm(1u)) {
+        let p = prm(0u) + lane * PRIM_WORDS;
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
+            hit = 1u;
+        }
+    }
+    bin_hits[lane] = hit;
+    workgroupBarrier();
+    if (lane == 0u && tile < prm(5u)) {
+        let base = prm(7u) + tile * 65u;
+        var count = 0u;
+        for (var i = 0u; i < prm(1u); i = i + 1u) {
+            if (bin_hits[i] != 0u) {
+                decoded[base + 1u + count] = i;
+                count = count + 1u;
+            }
+        }
+        decoded[base] = count;
+    }
+}
+
 @compute @workgroup_size(RASTER_WORKGROUP, RASTER_WORKGROUP)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let linear = wid.x + wid.y * 1024u;
@@ -1269,8 +1310,15 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     if (index >= prm(3u)) {
         return;
     }
+    let gpu_bins = prm(9u) != 0u;
     let tile = prm(0u) + index * 2u;
-    let origin = data[tile];
+    var origin = 0u;
+    if (gpu_bins) {
+        origin = (prm(10u) + index % prm(12u)) |
+            ((prm(11u) + index / prm(12u)) << 16u);
+    } else {
+        origin = data[tile];
+    }
     let sx = (origin & 0xFFFFu) * RASTER_TILE + (subtile % subtiles) * RASTER_WORKGROUP + lid.x;
     let sy = (origin >> 16u) * RASTER_TILE + (subtile / subtiles) * RASTER_WORKGROUP + lid.y;
     let x = i32(sx / SCALE);
@@ -1278,9 +1326,16 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let k = (sy % SCALE) * SCALE + sx % SCALE;
     let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
     let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
-    let first = data[tile + 1u];
-    let count = data[tile + 3u] - first;
+    var first = 0u;
+    var count = 0u;
     let lists = prm(4u);
+    if (gpu_bins) {
+        first = lists + index * 65u + 1u;
+        count = decoded[first - 1u];
+    } else {
+        first = data[tile + 1u];
+        count = data[tile + 3u] - first;
+    }
     let prims = prm(1u);
     let setups = prm(2u);
     snapshot_lo = prm(5u);
@@ -1291,7 +1346,13 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
-        let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
+        var primitive = 0u;
+        if (gpu_bins) {
+            primitive = decoded[h];
+        } else {
+            primitive = (data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu;
+        }
+        let p = prims + primitive * PRIM_WORDS;
         // Pipeline-specialized: skip the read-only Setup record for rejected
         // pixels. last_setup always describes the Setup actually held in s.
         if (RASTER_LAZY_SETUP != 0u) {

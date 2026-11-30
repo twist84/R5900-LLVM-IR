@@ -74,8 +74,8 @@ namespace {
 
 s_native_viewport g_present_viewport;
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -91,6 +91,13 @@ std::unordered_map<std::uint32_t, std::uint32_t> g_native_slot_by_texture;
 std::vector<int> g_native_slot_owner;
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
+constexpr std::uint32_t kGpuBinPrims = 64u;
+constexpr std::uint32_t kGpuBinTiles = 256u;
+// A count and 64 ordered indices per tile, reused by consecutive batches.
+// The existing decoded storage binding avoids a ninth storage binding.
+constexpr std::uint32_t kGpuBinStride = kGpuBinPrims + 1u;
+constexpr std::uint32_t kGpuBinBase = kDecodedWords - kGpuBinTiles * kGpuBinStride;
+bool g_gpu_binning = false;
 
 Mode g_mode = Mode::off;
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
@@ -687,7 +694,7 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
-        if (g_decoded_used + words > kDecodedWords) continue;
+        if (g_decoded_used + words > (g_gpu_binning ? kGpuBinBase : kDecodedWords)) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
         w[24] = g_decoded_used;
         g_decodes.push_back({i, g_decoded_used, words});
@@ -791,49 +798,79 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    g_tile_bins.begin();
-    g_spans.clear();
-    g_span_start.resize(prims + 1);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        g_span_start[i] = static_cast<std::uint32_t>(g_spans.size());
-        add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
-        for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
-            const Span &sp = g_spans[k];
-            g_tile_bins.count_span(sp.ty, sp.tx0, sp.tx1);
-        }
-    }
-    g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
     plan_decodes(prims);
     const std::uint32_t prim_offset = arena_append(b.prims.data(), b.prims.size() * 4);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
-    const std::uint32_t total = g_tile_bins.entry_count();
-    const std::uint32_t tiles = g_tile_bins.tile_count();
-    const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
-    const std::uint32_t list_offset = tile_offset + g_tile_bins.header_words();
-    std::uint32_t *grown = g_arena.grow(g_tile_bins.storage_words());
-    g_tile_bins.write_headers(grown);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        const auto index = static_cast<std::uint16_t>(i);
-        for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
-            const Span &sp = g_spans[k];
-            g_tile_bins.write_span(grown + g_tile_bins.header_words(), sp.ty, sp.tx0, sp.tx1, index);
-        }
+    const auto tile_x0 = static_cast<std::uint32_t>(b.minx) / g_raster_tile;
+    const auto tile_y0 = static_cast<std::uint32_t>(b.miny) / g_raster_tile;
+    const auto tile_width = static_cast<std::uint32_t>(b.maxx) / g_raster_tile - tile_x0 + 1u;
+    const auto tile_height = static_cast<std::uint32_t>(b.maxy) / g_raster_tile - tile_y0 + 1u;
+    const auto candidate_tiles = tile_width * tile_height;
+    if (g_gpu_binning && g_scale == 1u && !g_raster_dense_workgroup &&
+        prims <= kGpuBinPrims && candidate_tiles <= kGpuBinTiles)
+    {
+        // Bounding-box binning is deliberately conservative for triangles.
+        // The existing per-pixel coverage tests remain authoritative.
+        const auto bin_param = push_params({prim_offset, prims, tile_x0,
+            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase});
+        g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
+        const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
+            snapshot_stride, snapshot_run);
+        const auto param = push_params({0u, prim_offset, setup_offset,
+            candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
+            snapshot_stride, snapshot_run, 1u, tile_x0, tile_y0, tile_width});
+        // Exact entry count is GPU-resident; zero denotes unavailable in
+        // the existing command profile, not an empty tile list.
+        note_raster(prims, candidate_tiles, 0u, snapshot);
+        const auto subtiles = g_raster_tile / g_raster_workgroup;
+        const auto groups = candidate_tiles * subtiles * subtiles;
+        g_commands.push_back({kRaster, std::min(groups, 1024u),
+            (groups + 1023u) / 1024u, param});
     }
-    std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
-    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
-    const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
-    note_raster(prims, tiles, total, snapshot);
-    // Dense lists with few tiles expose too few workgroups to the GPU.
-    // Keep the ordered lists and pixel ownership unchanged; only subdivide
-    // selected dispatches. Restrict the pilot to the original 16/16 path.
-    const bool dense = g_raster_dense_workgroup && g_raster_tile == 16u &&
-        g_raster_workgroup == 16u && tiles != 0u && tiles <= 32u &&
-        total >= tiles * 64u;
-    const std::uint32_t workgroup = dense ? 4u : g_raster_workgroup;
-    const std::uint32_t subtiles = g_raster_tile / workgroup;
-    const std::uint32_t groups = tiles * subtiles * subtiles;
-    g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
+    else
+    {
+        g_tile_bins.begin();
+        g_spans.clear();
+        g_span_start.resize(prims + 1);
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            g_span_start[i] = static_cast<std::uint32_t>(g_spans.size());
+            add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
+            for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
+                const Span &sp = g_spans[k];
+                g_tile_bins.count_span(sp.ty, sp.tx0, sp.tx1);
+            }
+        }
+        g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
+        const std::uint32_t total = g_tile_bins.entry_count();
+        const std::uint32_t tiles = g_tile_bins.tile_count();
+        const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
+        const std::uint32_t list_offset = tile_offset + g_tile_bins.header_words();
+        std::uint32_t *grown = g_arena.grow(g_tile_bins.storage_words());
+        g_tile_bins.write_headers(grown);
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            const auto index = static_cast<std::uint16_t>(i);
+            for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
+                const Span &sp = g_spans[k];
+                g_tile_bins.write_span(grown + g_tile_bins.header_words(), sp.ty, sp.tx0, sp.tx1, index);
+            }
+        }
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
+        const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
+        const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
+        note_raster(prims, tiles, total, snapshot);
+        // Dense lists with few tiles expose too few workgroups to the GPU.
+        // Keep the ordered lists and pixel ownership unchanged; only subdivide
+        // selected dispatches. Restrict the pilot to the original 16/16 path.
+        const bool dense = g_raster_dense_workgroup && g_raster_tile == 16u &&
+            g_raster_workgroup == 16u && tiles != 0u && tiles <= 32u &&
+            total >= tiles * 64u;
+        const std::uint32_t workgroup = dense ? 4u : g_raster_workgroup;
+        const std::uint32_t subtiles = g_raster_tile / workgroup;
+        const std::uint32_t groups = tiles * subtiles * subtiles;
+        g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
+    }
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     b.prims.clear();
@@ -1105,7 +1142,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
     md.nextInChain = &source.chain;
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
     for (int i = 0; i < kPipelines; ++i) {
-        if (i == kRasterDense && !g_raster_dense_workgroup)
+        if ((i == kRasterDense && !g_raster_dense_workgroup) ||
+            (i == kBinTiles && !g_gpu_binning))
         {
             continue;
         }
@@ -1132,7 +1170,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[5].value = g_raster_bilinear_coords ? 1.0 : 0.0;
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
-        cd.compute.constantCount = (i == kRaster || i == kRasterDense) ? 7u : 1u;
+        cd.compute.constantCount = i == kBinTiles ? 0u :
+            (i == kRaster || i == kRasterDense) ? 7u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
         if (!pipelines[i])
@@ -1696,6 +1735,11 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 Mode mode() { return g_mode; }
 
+std::uint64_t gpu_binning_dispatches()
+{
+    return g_dispatches[kBinTiles];
+}
+
 s_block_feedback_stats block_feedback_stats()
 {
     return g_block_feedback_stats;
@@ -1908,6 +1952,20 @@ bool init(Mode m) {
     }
     std::fprintf(stderr, "[gpu] raster workgroup=%ux%u (%ux%u CPU tiles)\n",
         g_raster_workgroup, g_raster_workgroup, g_raster_tile, g_raster_tile);
+    g_gpu_binning = false;
+    if (const char* binning = std::getenv("PS2_GS_GPU_BINNING"))
+    {
+        if (std::strcmp(binning, "1") == 0)
+        {
+            g_gpu_binning = true;
+        }
+        else if (std::strcmp(binning, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_GPU_BINNING (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_binning=%u (bounded native-scale pilot)\n", g_gpu_binning ? 1u : 0u);
     g_scale = 1u;
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4));
     while (g_scale > 1 && (8ull << 20) * g_scale * g_scale > std::min(supported.maxBufferSize, supported.maxStorageBufferBindingSize)) --g_scale;
