@@ -2887,7 +2887,9 @@ bool init(Mode m) {
             (g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride) : 0u);
     g_decoded = make_buffer(static_cast<std::uint64_t>(g_persistent_base +
         (g_persistent_decode ? kPersistentSlots * kPersistentSlotWords : 0u)) * 4u,
-        WGPUBufferUsage_Storage | ((g_gpu_indirect || g_gpu_triangle_cull) ? WGPUBufferUsage_CopySrc : 0u));
+        // Exact fine-bin diagnostics also read the buffer in direct
+        // GPU-binning mode, independently of indirect dispatch.
+        WGPUBufferUsage_Storage | (g_gpu_binning ? WGPUBufferUsage_CopySrc : 0u));
     if (g_gpu_indirect)
     {
         g_bin_indirect = make_buffer(12u, WGPUBufferUsage_Indirect | WGPUBufferUsage_CopyDst);
