@@ -243,6 +243,15 @@ inline void runtime_profile_set_enabled(bool enabled)
     }
 }
 
+// Only elide construction if neither detailed accounting nor legacy
+// measure-only timing is required at scope entry. The current thread's
+// live enabled bit is consulted, not a startup snapshot (F5 can toggle it).
+inline constexpr bool runtime_profile_scope_required(
+    bool skip_disabled, bool enabled, bool measure_without_profile)
+{
+    return !skip_disabled || enabled || measure_without_profile;
+}
+
 class c_runtime_profile_scope
 {
 public:

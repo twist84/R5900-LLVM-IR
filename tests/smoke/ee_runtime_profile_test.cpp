@@ -3,10 +3,69 @@
 #include "../../src/tools/ee_pc_profile.h"
 
 #include <cstdio>
+#include <optional>
 #include <string>
+
+static_assert(ee::runtime_profile_scope_required(false, false, false));
+static_assert(!ee::runtime_profile_scope_required(true, false, false));
+static_assert(ee::runtime_profile_scope_required(true, true, false));
+static_assert(ee::runtime_profile_scope_required(true, false, true));
+static_assert(ee::runtime_profile_scope_required(true, true, true));
 
 int main()
 {
+    // Match the runner's optional storage. Disabled calls must not create
+    // scopes, and enabling live profiling must restore nesting/accounting.
+    ee::runtime_profile_begin(false);
+    for (bool enabled : {false, true, false})
+    {
+        ee::runtime_profile_set_enabled(enabled);
+        std::optional<ee::c_runtime_profile_scope> scope;
+        if (ee::runtime_profile_scope_required(true,
+                ee::g_runtime_profile.m_enabled, false))
+        {
+            scope.emplace(ee::e_runtime_profile_id::ee_native_boundary);
+        }
+        if (scope.has_value() != enabled)
+        {
+            return 25;
+        }
+        if (scope)
+        {
+            ee::c_runtime_profile_scope child(ee::e_runtime_profile_id::vu1_run);
+        }
+        if (scope)
+        {
+            (void)scope->stop();
+            if (scope->stop() != 0u)
+            {
+                return 26;
+            }
+        }
+    }
+    if (ee::g_runtime_profile.m_active != nullptr ||
+        ee::g_runtime_profile.m_counters[0].m_calls != 1u)
+    {
+        return 27;
+    }
+    {
+        std::optional<ee::c_runtime_profile_scope> measure;
+        if (ee::runtime_profile_scope_required(true,
+                ee::g_runtime_profile.m_enabled, true))
+        {
+            measure.emplace(ee::e_runtime_profile_id::iop_service, 0u, nullptr, true);
+        }
+        if (!measure || ee::g_runtime_profile.m_active != nullptr)
+        {
+            return 28;
+        }
+        (void)measure->stop();
+        if (measure->stop() != 0u ||
+            ee::g_runtime_profile.m_counters[1].m_calls != 0u)
+        {
+            return 29;
+        }
+    }
     using ee::e_runtime_profile_id;
     {
         ee::c_ee_pc_profile<> pc_profile(false);

@@ -4107,6 +4107,16 @@ int main(int argc, char** argv)
         "PS2_RUNTIME_PROFILE", &runtime_profile_environment);
     ee::runtime_profile_begin(runtime_profile_value != nullptr &&
         std::strcmp(runtime_profile_value, "1") == 0);
+    std::string skip_scope_environment;
+    const char* skip_scope_setting = read_host_environment(
+        "PS2_SKIP_DISABLED_PROFILE_SCOPES", &skip_scope_environment);
+    const bool skip_disabled_profile_scopes = skip_scope_setting != nullptr &&
+        std::strcmp(skip_scope_setting, "1") == 0;
+    if (skip_scope_setting != nullptr)
+    {
+        std::printf("EE skip disabled profile scopes: %u\n",
+            skip_disabled_profile_scopes ? 1u : 0u);
+    }
     std::string ee_phase_profile_environment;
     const char* ee_phase_profile_value = read_host_environment(
         "PS2_PROFILE_EE_PHASES", &ee_phase_profile_environment);
@@ -4542,7 +4552,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE COP0 compatibility performance event/overflow unsupported\n");
             return e_device_service::failed;
         }
-        ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::device_service);
+        std::optional<ee::c_runtime_profile_scope> profile_scope;
+        if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                ee::g_runtime_profile.m_enabled, false))
+        {
+            profile_scope.emplace(ee::e_runtime_profile_id::device_service);
+        }
         if (vif1.cmsar1_running() &&
             reason != static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_UNSUPPORTED) &&
             !runner_service_cmsar1(vu0_control, vu0))
@@ -4986,9 +5001,14 @@ int main(int argc, char** argv)
         // elapsed EE cycle, including polling, timer, and idle periods.
         // Dividing by eight is reference compatibility timing, not an
         // assertion of verified R5900 cycle accuracy.
-        ee::c_runtime_profile_scope iop_profile_scope(
-            ee::e_runtime_profile_id::iop_service, 0u, nullptr,
-            report_path != nullptr && report_boundary_timing);
+        const bool measure_iop = report_path != nullptr && report_boundary_timing;
+        std::optional<ee::c_runtime_profile_scope> iop_profile_scope;
+        if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                ee::g_runtime_profile.m_enabled, measure_iop))
+        {
+            iop_profile_scope.emplace(
+                ee::e_runtime_profile_id::iop_service, 0u, nullptr, measure_iop);
+        }
         if (hle_startup && iop_rom0_path == nullptr &&
             iop_kernel != nullptr)
         {
@@ -5280,7 +5300,8 @@ int main(int argc, char** argv)
                 guest_rpc_idle_diagnostic_reported = false;
             }
         }
-        const uint64_t iop_duration_ns = iop_profile_scope.stop();
+        const uint64_t iop_duration_ns = iop_profile_scope ?
+            iop_profile_scope->stop() : 0u;
         if (report_path != nullptr)
         {
             iop_time_ns += iop_duration_ns;
@@ -6072,9 +6093,16 @@ int main(int argc, char** argv)
             {
                 ee_budget_scope.reset();
             }
-            ee::c_runtime_profile_scope native_profile_scope(
-                ee::e_runtime_profile_id::ee_native_boundary, 0u, nullptr,
-                (report_path != nullptr && report_boundary_timing) || profile_this_pc);
+            const bool measure_native =
+                (report_path != nullptr && report_boundary_timing) || profile_this_pc;
+            std::optional<ee::c_runtime_profile_scope> native_profile_scope;
+            if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                    ee::g_runtime_profile.m_enabled, measure_native))
+            {
+                native_profile_scope.emplace(
+                    ee::e_runtime_profile_id::ee_native_boundary, 0u, nullptr,
+                    measure_native);
+            }
             // Declare child storage after its parent so early exits unwind
             // the nested scope before the native boundary.
             std::optional<ee::c_runtime_profile_scope> ee_phase_scope;
@@ -6306,11 +6334,12 @@ int main(int argc, char** argv)
             {
                 ee_phase_scope.reset();
             }
-            const uint64_t native_duration_ns = native_profile_scope.stop();
+            const uint64_t native_duration_ns = native_profile_scope ?
+                native_profile_scope->stop() : 0u;
             if (profile_this_pc)
             {
                 pc_native_ns += native_duration_ns;
-                pc_nested_ns += native_profile_scope.child_ns();
+                pc_nested_ns += native_profile_scope ? native_profile_scope->child_ns() : 0u;
             }
             if (report_path != nullptr)
             {
@@ -6629,7 +6658,12 @@ int main(int argc, char** argv)
         }
         if (report_path != nullptr && count != 0)
         {
-            ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::dispatch_diagnostics);
+            std::optional<ee::c_runtime_profile_scope> profile_scope;
+            if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                    ee::g_runtime_profile.m_enabled, false))
+            {
+                profile_scope.emplace(ee::e_runtime_profile_id::dispatch_diagnostics);
+            }
             history.push_back({
                 dispatched, from_pc, out_pc, reason, status,
                 before_s0,
