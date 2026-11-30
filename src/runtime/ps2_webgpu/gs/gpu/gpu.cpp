@@ -1506,9 +1506,17 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
     {
         return false;
     }
+    // wgpu-native v29 / Naga 29 exposes subgroup builtins through
+    // its native device feature, without the standard WGSL directive.
+    // The browser path uses the standard feature and extension.
+#ifdef __EMSCRIPTEN__
     const std::string shader = g_subgroup_compact ?
         std::string("enable subgroups;\n") + kGsShader :
         std::string(kGsShader, extension);
+#else
+    const std::string shader = g_subgroup_compact ?
+        std::string(kGsShader) : std::string(kGsShader, extension);
+#endif
     source.code = view(shader.c_str());
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
@@ -2356,7 +2364,15 @@ bool init(Mode m) {
             return false;
         }
     }
-    g_subgroup_supported = wgpuAdapterHasFeature(adapter, WGPUFeatureName_Subgroups);
+    // The pinned native SDK maps wgt::Features::SUBGROUP to
+    // WGPUNativeFeature_Subgroup in both directions (src/conv.rs).
+#ifdef __EMSCRIPTEN__
+    constexpr auto subgroup_feature = WGPUFeatureName_Subgroups;
+#else
+    constexpr auto subgroup_feature =
+        static_cast<WGPUFeatureName>(WGPUNativeFeature_Subgroup);
+#endif
+    g_subgroup_supported = wgpuAdapterHasFeature(adapter, subgroup_feature);
     g_subgroup_compact = g_subgroup_requested && g_subgroup_supported;
     g_subgroup_compactions = 0u;
     std::array<WGPUFeatureName, 2> features{};
@@ -2367,7 +2383,7 @@ bool init(Mode m) {
     }
     if (g_subgroup_compact)
     {
-        features[dd.requiredFeatureCount++] = WGPUFeatureName_Subgroups;
+        features[dd.requiredFeatureCount++] = subgroup_feature;
     }
     dd.requiredFeatures = features.data();
     dd.uncapturedErrorCallbackInfo.callback = on_error;
