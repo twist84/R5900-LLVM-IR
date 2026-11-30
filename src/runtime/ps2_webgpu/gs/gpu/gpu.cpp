@@ -145,6 +145,8 @@ bool g_raster_lazy_setup = false;
 bool g_raster_early_depth = false;
 bool g_raster_bilinear_coords = false;
 bool g_raster_plot_address_cache = false;
+bool g_raster_resident = false;
+std::uint64_t g_resident_batches = 0u;
 bool g_raster_dense_workgroup = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 
@@ -830,6 +832,44 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
     g_command_info.push_back({g_commands.size(), {prims, tiles, entries, snapshot, b.prims[1], first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
 }
 
+// Each pixel must own its full 32-bit colour/depth words for the whole
+// dispatch. Reject packed formats, texture reads, narrow stride, wrapping
+// and any colour/depth page overlap, including read-only depth aliases.
+bool register_resident_batch(const Batch& b, std::uint32_t prims)
+{
+    if (!g_raster_resident || g_scale != 1u || prims < 2u ||
+        b.fpsm != PSMCT32 || b.fbw == 0u ||
+        static_cast<std::uint32_t>(b.maxx) >= b.fbw * 64u)
+    {
+        return false;
+    }
+    for (std::size_t i = 0u; i < b.setups.size(); i += kSetupWords)
+    {
+        if ((b.setups[i] & 2u) != 0u)
+        {
+            return false;
+        }
+    }
+    const auto fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (fb.hi > kMemorySize)
+    {
+        return false;
+    }
+    if (b.zte)
+    {
+        if (b.zpsm != PSMZ32)
+        {
+            return false;
+        }
+        const auto z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        if (z.hi > kMemorySize || fb.overlaps(z.lo, z.hi))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void flush_batch() {
     ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::webgpu_batch_cpu);
     Batch &b = g_batch;
@@ -839,6 +879,11 @@ void flush_batch() {
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     g_last_bin_tiles = 0u;
+    const bool resident = register_resident_batch(b, prims);
+    if (resident)
+    {
+        ++g_resident_batches;
+    }
     const auto triangle_stride = g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride;
     std::uint32_t triangle_base = 0u;
     if (g_gpu_triangle_setup && g_scale == 1u)
@@ -906,7 +951,7 @@ void flush_batch() {
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
-            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride});
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride, resident ? 1u : 0u});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
@@ -944,7 +989,7 @@ void flush_batch() {
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
         const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run,
-            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride});
+            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride, resident ? 1u : 0u});
         note_raster(prims, tiles, total, snapshot);
         // Dense lists with few tiles expose too few workgroups to the GPU.
         // Keep the ordered lists and pixel ownership unchanged; only subdivide
@@ -1240,11 +1285,11 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[i]);
-        WGPUConstantEntry constants[7] = {
+        WGPUConstantEntry constants[8] = {
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
-            WGPU_CONSTANT_ENTRY_INIT};
+            WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT};
         constants[0].key = view("SCALE");
         constants[0].value = static_cast<double>(scale);
         constants[1].key = view("RASTER_WORKGROUP");
@@ -1259,9 +1304,11 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[5].value = g_raster_bilinear_coords ? 1.0 : 0.0;
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
+        constants[7].key = view("RASTER_RESIDENT");
+        constants[7].value = g_raster_resident ? 1.0 : 0.0;
         cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles ||
             i == kCoarseBins || i == kCompactTilesParallel || i == kTriangleSetup) ? 0u :
-            (i == kRaster || i == kRasterDense) ? 7u : 1u;
+            (i == kRaster || i == kRasterDense) ? 8u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
         if (!pipelines[i])
@@ -1901,6 +1948,11 @@ std::uint64_t gpu_triangle_setup_dispatches()
     return g_dispatches[kTriangleSetup];
 }
 
+std::uint64_t register_resident_batches()
+{
+    return g_resident_batches;
+}
+
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
 {
     counts.clear();
@@ -2115,6 +2167,22 @@ bool init(Mode m) {
         }
     }
     std::fprintf(stderr, "[gpu] raster plot_address_cache=%u\n", g_raster_plot_address_cache ? 1u : 0u);
+    g_raster_resident = false;
+    g_resident_batches = 0u;
+    if (const char* resident = std::getenv("PS2_GS_RASTER_RESIDENT"))
+    {
+        if (std::strcmp(resident, "1") == 0)
+        {
+            g_raster_resident = true;
+        }
+        else if (std::strcmp(resident, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_RASTER_RESIDENT (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] raster resident=%u (untextured 32-bit pilot)\n",
+        g_raster_resident ? 1u : 0u);
     g_raster_tile = 16u;
     if (const char* size = std::getenv("PS2_RASTER_TILE"))
     {

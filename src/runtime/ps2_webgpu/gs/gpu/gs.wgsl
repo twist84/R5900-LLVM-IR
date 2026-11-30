@@ -19,6 +19,7 @@ override RASTER_LAZY_SETUP: u32 = 0u;
 override RASTER_EARLY_DEPTH: u32 = 0u;
 override RASTER_BILINEAR_COORDS: u32 = 0u;
 override RASTER_PLOT_ADDRESS_CACHE: u32 = 0u;
+override RASTER_RESIDENT: u32 = 0u;
 
 const PSMCT32: u32 = 0x00u;
 const PSMCT24: u32 = 0x01u;
@@ -707,7 +708,30 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return out;
 }
 
+// Mutable per-invocation destination values. The CPU only enables this
+// path after proving full-word ownership and absence of texture aliases.
+var<private> resident_active: bool = false;
+var<private> resident_frame_loaded: bool = false;
+var<private> resident_frame_dirty: bool = false;
+var<private> resident_frame_value: u32;
+var<private> resident_frame_address: Loc;
+var<private> resident_depth_loaded: bool = false;
+var<private> resident_depth_dirty: bool = false;
+var<private> resident_depth_value: u32;
+var<private> resident_depth_address: Loc;
+
+fn resident_read_frame(l: Loc, k: u32) -> u32 {
+    if (!resident_frame_loaded) {
+        resident_frame_value = load_at(l, k);
+        resident_frame_loaded = true;
+    }
+    return resident_frame_value;
+}
+
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        return resident_read_frame(l, k);
+    }
     let raw = load_at(l, k);
     switch s.fpsm {
         case 0x01u {
@@ -735,6 +759,17 @@ fn pack16(v: u32) -> u32 {
 }
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        var value = c;
+        if (mask != 0u) {
+            value = (c & ~mask) | (resident_read_frame(l, k) & mask);
+        }
+        resident_frame_value = value;
+        resident_frame_loaded = true;
+        resident_frame_dirty = true;
+        resident_frame_address = l;
+        return;
+    }
     switch s.fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
@@ -815,6 +850,28 @@ fn plot_depth_address(s: Setup, x: u32, y: u32) -> Loc {
     return plot_depth_loc;
 }
 
+fn plot_read_depth(l: Loc, k: u32) -> u32 {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        if (!resident_depth_loaded) {
+            resident_depth_value = load_at(l, k);
+            resident_depth_loaded = true;
+        }
+        return resident_depth_value;
+    }
+    return load_at(l, k);
+}
+
+fn plot_write_depth(l: Loc, k: u32, z: u32) {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        resident_depth_value = z;
+        resident_depth_loaded = true;
+        resident_depth_dirty = true;
+        resident_depth_address = l;
+    } else {
+        store(l, k, z);
+    }
+}
+
 fn prepare_plot(s: Setup, x: i32, y: i32, k: u32, depth: u32) -> PlotState {
     var result: PlotState;
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
@@ -851,7 +908,7 @@ fn prepare_plot(s: Setup, x: i32, y: i32, k: u32, depth: u32) -> PlotState {
         }
         zl = plot_depth_address(s, ux, uy);
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
+            let old = plot_read_depth(zl, k) & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return result;
             }
@@ -1050,7 +1107,7 @@ fn plot_prepared(s: Setup, k: u32, at: Attr, prepared: PlotState) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(zl, k, z);
+        plot_write_depth(zl, k, z);
     }
 }
 fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
@@ -1580,6 +1637,13 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     snapshot_hi = prm(6u);
     snapshot_stride = max(prm(7u), 1u);
     snapshot_run = prm(8u);
+    if (RASTER_RESIDENT != 0u) {
+        resident_active = prm(17u) != 0u;
+        resident_frame_loaded = false;
+        resident_frame_dirty = false;
+        resident_depth_loaded = false;
+        resident_depth_dirty = false;
+    }
     var last_setup = 0xFFFFFFFFu;
     var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
@@ -1613,5 +1677,13 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             }
         }
         shade_at(p, s, x, y, k, px, py);
+    }
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        if (resident_frame_dirty) {
+            store(resident_frame_address, k, resident_frame_value);
+        }
+        if (resident_depth_dirty) {
+            store(resident_depth_address, k, resident_depth_value);
+        }
     }
 }
