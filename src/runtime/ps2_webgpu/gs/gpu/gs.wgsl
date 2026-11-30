@@ -1476,6 +1476,20 @@ fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
     }
 }
 
+fn fine_primitive_hit(primitive: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
+    if (primitive < prm(1u)) {
+        let p = prm(0u) + primitive * PRIM_WORDS;
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
+            triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
 // One workgroup per candidate tile. Process primitive chunks in submission
 // order and use a workgroup-local inclusive prefix sum for stable compaction.
 // Every invocation reaches every barrier, including inactive tail lanes.
@@ -1507,17 +1521,7 @@ fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
             }
         }
         let primitive = chunk + lane;
-        var hit = 0u;
-        if (primitive < prm(1u)) {
-            let p = prm(0u) + primitive * PRIM_WORDS;
-            let lo = data[p + 2u];
-            let hi = data[p + 3u];
-            if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
-                (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
-                triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
-                hit = 1u;
-            }
-        }
+        let hit = fine_primitive_hit(primitive, x0, y0, x1, y1);
         bin_prefix[lane] = hit;
         workgroupBarrier();
         for (var step = 1u; step < 64u; step = step * 2u) {
@@ -1701,24 +1705,15 @@ var<workgroup> compact_group_offsets: array<u32, 64>;
 var<workgroup> compact_layout_ok: u32;
 var<workgroup> compact_total: u32;
 
-@compute @workgroup_size(64)
-fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
-    @builtin(subgroup_invocation_id) sg_lane: u32) {
-    let begin = lane * 16u;
-    let end = min(begin + 16u, prm(2u));
-    var mask = 0u;
-    for (var tile = begin; tile < end; tile = tile + 1u) {
-        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
-            mask = mask | (1u << (tile - begin));
-        }
-    }
-    let count = countOneBits(mask);
+// Shared ordered exclusive prefix. The local-order scan is the
+// fallback for non-contiguous mappings; no subgroup width is assumed.
+fn ordered_subgroup_prefix(lane: u32, sg_lane: u32, count: u32) -> u32 {
     let first_lane = subgroupBroadcastFirst(lane);
     let local_prefix = subgroupExclusiveAdd(count);
     let group_total = subgroupAdd(count);
     let layout_ok = subgroupAll(lane == first_lane + sg_lane);
     compact_prefix[lane] = count;
-    compact_group_info[lane] = select(0u, group_total, sg_lane == 0u) |
+    compact_group_info[lane] = select(0u, group_total, lane == first_lane) |
         select(0x80000000u, 0u, layout_ok);
     workgroupBarrier();
 
@@ -1749,6 +1744,22 @@ fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
     if (compact_layout_ok != 0u) {
         out = compact_group_offsets[first_lane] + local_prefix;
     }
+    return out;
+}
+
+@compute @workgroup_size(64)
+fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32) {
+    let begin = lane * 16u;
+    let end = min(begin + 16u, prm(2u));
+    var mask = 0u;
+    for (var tile = begin; tile < end; tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            mask = mask | (1u << (tile - begin));
+        }
+    }
+    let count = countOneBits(mask);
+    var out = ordered_subgroup_prefix(lane, sg_lane, count);
     for (var bit = 0u; bit < 16u; bit = bit + 1u) {
         if ((mask & (1u << bit)) != 0u) {
             decoded[prm(3u) + out] = begin + bit;
@@ -1783,5 +1794,47 @@ fn coarse_bins_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
     workgroupBarrier();
     if (lane == 0u) {
         decoded[prm(9u) + wid.x * prm(11u) + wid.y] = atomicLoad(&coarse_hit);
+    }
+}
+
+// Stable fine lists: subgroup prefix produces the same exclusive
+// local-order index as the portable inclusive scan, chunk by chunk.
+@compute @workgroup_size(64)
+fn bin_tiles_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32) {
+    let tile = wid.x;
+    let tx = prm(2u) + tile % prm(4u);
+    let ty = prm(3u) + tile / prm(4u);
+    let tile_size = prm(6u);
+    let x0 = tx * tile_size;
+    let y0 = ty * tile_size;
+    let x1 = x0 + tile_size - 1u;
+    let y1 = y0 + tile_size - 1u;
+    let base = prm(7u) + tile * prm(8u);
+    var total = 0u;
+    for (var chunk = 0u; chunk < prm(1u); chunk = chunk + 64u) {
+        if (prm(9u) != 0u) {
+            if (lane == 0u) {
+                let coarse = (tile % prm(4u)) / 4u +
+                    ((tile / prm(4u)) / 4u) * prm(10u);
+                bin_coarse_hit = decoded[prm(9u) + coarse * prm(11u) + chunk / 64u];
+            }
+            if (workgroupUniformLoad(&bin_coarse_hit) == 0u) {
+                continue;
+            }
+        }
+        let primitive = chunk + lane;
+        let hit = fine_primitive_hit(primitive, x0, y0, x1, y1);
+        let index = ordered_subgroup_prefix(lane, sg_lane, hit);
+        if (hit != 0u) {
+            decoded[base + total + index + 1u] = primitive;
+        }
+        total = total + compact_total;
+        // Finish reading shared offsets/count before the next chunk.
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        decoded[base] = total;
     }
 }

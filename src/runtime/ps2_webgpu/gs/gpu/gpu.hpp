@@ -82,6 +82,10 @@ std::uint64_t gpu_coarse_binning_dispatches();
 std::uint64_t gpu_parallel_compaction_dispatches();
 bool subgroup_compaction_active();
 bool subgroup_coarse_active();
+bool subgroup_fine_active();
+std::uint64_t gpu_subgroup_fine_dispatches();
+// Diagnostic only: exact primitive IDs in the last submitted fine bins.
+bool read_gpu_bin_lists(std::vector<std::vector<std::uint32_t>>& lists);
 std::uint64_t gpu_subgroup_coarse_dispatches();
 // Diagnostic only: read coarse group/chunk flags after submission.
 bool read_gpu_coarse_flags(std::vector<std::uint32_t>& flags);
