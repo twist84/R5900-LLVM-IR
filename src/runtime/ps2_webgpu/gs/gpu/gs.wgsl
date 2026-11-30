@@ -1110,12 +1110,6 @@ fn plot_prepared(s: Setup, k: u32, at: Attr, prepared: PlotState) {
         plot_write_depth(zl, k, z);
     }
 }
-fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
-    let prepared = prepare_plot(s, x, y, k, at.z);
-    if (prepared.accepted) {
-        plot_prepared(s, k, at, prepared);
-    }
-}
 
 
 const PRIM_WORDS: u32 = 28u;
@@ -1235,6 +1229,7 @@ fn triangle_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     let kind = data[p + 1u];
     var at: Attr;
+    var prepared: PlotState;
     switch kind {
         case 0u {
             let x0 = fat(p + 4u);
@@ -1260,20 +1255,16 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 return;
             }
             let w2 = 1.0 - w0 - w1;
+            let depth = z_at(p, dz1 * w1 + dz2 * w2);
             if (RASTER_EARLY_DEPTH != 0u) {
-                let depth = z_at(p, dz1 * w1 + dz2 * w2);
-                let prepared = prepare_plot(s, x, y, k, depth);
+                prepared = prepare_plot(s, x, y, k, depth);
                 if (!prepared.accepted) {
                     return;
                 }
-                let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
-                let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-                plot_prepared(s, k, Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, depth), prepared);
-                return;
             }
             let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
             let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, dz1 * w1 + dz2 * w2));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, depth);
         }
         case 1u {
             let x0 = fat(p + 4u);
@@ -1369,7 +1360,14 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 24u]);
         }
     }
-    plot(s, x, y, k, at);
+    // All primitive kinds share one shading/store call site. Triangles
+    // may have already performed the identical destination/depth tests.
+    if (RASTER_EARLY_DEPTH == 0u || kind != 0u) {
+        prepared = prepare_plot(s, x, y, k, at.z);
+    }
+    if (prepared.accepted) {
+        plot_prepared(s, k, at, prepared);
+    }
 }
 
 @compute @workgroup_size(64)
