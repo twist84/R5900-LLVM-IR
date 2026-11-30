@@ -80,6 +80,7 @@ std::uint64_t gpu_binning_dispatches();
 std::uint64_t gpu_indirect_dispatches();
 std::uint64_t gpu_coarse_binning_dispatches();
 std::uint64_t gpu_parallel_compaction_dispatches();
+std::uint64_t gpu_triangle_setup_dispatches();
 void stats();
 
 }

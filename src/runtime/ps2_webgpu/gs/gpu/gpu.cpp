@@ -74,8 +74,8 @@ namespace {
 
 s_native_viewport g_present_viewport;
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kCoarseBins, kCompactTilesParallel, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles", "coarse_bins", "compact_tiles_parallel"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kCoarseBins, kCompactTilesParallel, kTriangleSetup, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles", "coarse_bins", "compact_tiles_parallel", "triangle_setup"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -107,7 +107,12 @@ constexpr std::uint32_t kGpuCompactWords = kGpuBinTiles + 3u;
 // Bound by the existing fine tile and primitive limits.
 constexpr std::uint32_t kGpuCoarseBase = kGpuIndirectBase + 3u;
 constexpr std::uint32_t kGpuCoarseWords = kGpuBinTiles * ((kGpuBinPrims + 63u) / 64u);
+constexpr std::uint32_t kGpuTrianglePrims = 512u;
+constexpr std::uint32_t kGpuTriangleWords = kGpuTrianglePrims * 3u;
+constexpr std::uint32_t kDeferredTriangle = 0x80000000u;
 bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
+bool g_gpu_triangle_setup = false;
+std::uint32_t g_gpu_triangle_base = 0u;
 WGPUBuffer g_bin_indirect = nullptr;
 std::uint64_t g_indirect_rasters = 0u;
 
@@ -559,6 +564,27 @@ struct Span {
 std::vector<Span> g_spans;
 std::vector<std::uint32_t> g_span_start;
 
+// Deferred records retain raw vertex depths and the CPU area sign.
+void finish_triangle_setup(std::uint32_t* rec)
+{
+    const float x0 = u2f(rec[4]), y0 = u2f(rec[5]);
+    const float x1 = u2f(rec[6]), y1 = u2f(rec[7]);
+    const float x2 = u2f(rec[8]), y2 = u2f(rec[9]);
+    const float sg = (rec[27] & 1u) != 0u ? 1.0f : -1.0f;
+    const auto inclusive = [&](float ax, float ay, float bx, float by)
+    {
+        const float gx = (ay - by) * sg, gy = (bx - ax) * sg;
+        return gx > 0.0f || (gx == 0.0f && gy > 0.0f);
+    };
+    rec[27] = (inclusive(x1, y1, x2, y2) ? 1u : 0u) |
+        (inclusive(x2, y2, x0, y0) ? 2u : 0u) |
+        (inclusive(x0, y0, x1, y1) ? 4u : 0u);
+    rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(rec[25]) -
+        static_cast<std::int64_t>(rec[24])));
+    rec[26] = f2u(static_cast<float>(static_cast<std::int64_t>(rec[26]) -
+        static_cast<std::int64_t>(rec[24])));
+}
+
 void add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi) {
     const int sc = static_cast<int>(g_scale);
     const int tile = static_cast<int>(g_raster_tile);
@@ -811,9 +837,31 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    std::uint32_t triangle_base = 0u;
+    if (g_gpu_triangle_setup && g_scale == 1u)
+    {
+        for (std::uint32_t i = 0u; i < prims; ++i)
+        {
+            auto* rec = b.prims.data() + i * kPrimWords;
+            if (rec[1] != 0u || (rec[27] & kDeferredTriangle) == 0u)
+            {
+                continue;
+            }
+            if (prims <= kGpuTrianglePrims)
+            {
+                triangle_base = g_gpu_triangle_base;
+                break;
+            }
+            finish_triangle_setup(rec);
+        }
+    }
     plan_decodes(prims);
     const std::uint32_t prim_offset = arena_append(b.prims.data(), b.prims.size() * 4);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
+    if (triangle_base != 0u)
+    {
+        dispatch_linear(kTriangleSetup, prims, push_params({prim_offset, prims, triangle_base}));
+    }
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
     const auto tile_x0 = static_cast<std::uint32_t>(b.minx) / g_raster_tile;
     const auto tile_y0 = static_cast<std::uint32_t>(b.miny) / g_raster_tile;
@@ -852,7 +900,7 @@ void flush_batch() {
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
-            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase});
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
@@ -889,7 +937,8 @@ void flush_batch() {
         }
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
-        const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
+        const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run,
+            0u, 0u, 0u, 0u, 0u, 0u, triangle_base});
         note_raster(prims, tiles, total, snapshot);
         // Dense lists with few tiles expose too few workgroups to the GPU.
         // Keep the ordered lists and pixel ownership unchanged; only subdivide
@@ -1176,7 +1225,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         if ((i == kRasterDense && !g_raster_dense_workgroup) ||
             (i == kBinTiles && !g_gpu_binning) ||
             (i == kCompactTiles && !g_gpu_indirect) ||
-            ((i == kCoarseBins || i == kCompactTilesParallel) && !g_gpu_hierarchical))
+            ((i == kCoarseBins || i == kCompactTilesParallel) && !g_gpu_hierarchical) ||
+            (i == kTriangleSetup && !g_gpu_triangle_setup))
         {
             continue;
         }
@@ -1204,7 +1254,7 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
         cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles ||
-            i == kCoarseBins || i == kCompactTilesParallel) ? 0u :
+            i == kCoarseBins || i == kCompactTilesParallel || i == kTriangleSetup) ? 0u :
             (i == kRaster || i == kRasterDense) ? 7u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -1840,6 +1890,11 @@ std::uint64_t gpu_parallel_compaction_dispatches()
     return g_dispatches[kCompactTilesParallel];
 }
 
+std::uint64_t gpu_triangle_setup_dispatches()
+{
+    return g_dispatches[kTriangleSetup];
+}
+
 s_block_feedback_stats block_feedback_stats()
 {
     return g_block_feedback_stats;
@@ -2092,6 +2147,21 @@ bool init(Mode m) {
             return false;
         }
     }
+    g_gpu_triangle_setup = false;
+    if (const char* triangle = std::getenv("PS2_GS_GPU_TRIANGLE_SETUP"))
+    {
+        if (std::strcmp(triangle, "1") == 0)
+        {
+            g_gpu_triangle_setup = true;
+        }
+        else if (std::strcmp(triangle, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_GPU_TRIANGLE_SETUP (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_triangle_setup=%u (bounded native-scale pilot)\n",
+        g_gpu_triangle_setup ? 1u : 0u);
     std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
         g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
     g_scale = 1u;
@@ -2161,10 +2231,12 @@ bool init(Mode m) {
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords +
+    g_gpu_triangle_base = kDecodedWords +
         (g_gpu_binning ? kGpuBinWords : 0u) +
         (g_gpu_indirect ? kGpuCompactWords : 0u) +
-        (g_gpu_hierarchical ? kGpuCoarseWords : 0u)) * 4u,
+        (g_gpu_hierarchical ? kGpuCoarseWords : 0u);
+    g_decoded = make_buffer(static_cast<std::uint64_t>(g_gpu_triangle_base +
+        (g_gpu_triangle_setup ? kGpuTriangleWords : 0u)) * 4u,
         WGPUBufferUsage_Storage | (g_gpu_indirect ? WGPUBufferUsage_CopySrc : 0u));
     if (g_gpu_indirect)
     {
@@ -2364,16 +2436,15 @@ void draw(const State &st, const Vertex *v, int count) {
         const float xy[6] = {x0, y0, x1, y1, x2, y2};
         for (int i = 0; i < 6; ++i) rec[4 + i] = f2u(xy[i]);
         rec[10] = f2u(1.0f / area);
-        const float sg = area > 0.0f ? 1.0f : -1.0f;
-        const auto inclusive = [&](float ax, float ay, float bx, float by) {
-            const float gx = (ay - by) * sg, gy = (bx - ax) * sg;
-            return gx > 0.0f || (gx == 0.0f && gy > 0.0f);
-        };
-        rec[27] = (inclusive(x1, y1, x2, y2) ? 1u : 0u) | (inclusive(x2, y2, x0, y0) ? 2u : 0u) | (inclusive(x0, y0, x1, y1) ? 4u : 0u);
         for (int i = 0; i < 3; ++i) attrs(rec, i, v[i], fst, iip ? nullptr : &v[2]);
         rec[24] = v[0].z;
-        rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));
-        rec[26] = f2u(static_cast<float>(static_cast<std::int64_t>(v[2].z) - static_cast<std::int64_t>(v[0].z)));
+        rec[25] = v[1].z;
+        rec[26] = v[2].z;
+        rec[27] = kDeferredTriangle | (area > 0.0f ? 1u : 0u);
+        if (!g_gpu_triangle_setup || g_scale != 1u)
+        {
+            finish_triangle_setup(rec);
+        }
         break;
     }
     case 6: {

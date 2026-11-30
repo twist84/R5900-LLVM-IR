@@ -1090,6 +1090,65 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
     return w > 0.0 || (w == 0.0 && inclusive != 0u);
 }
 
+// Convert the magnitude of a signed 33-bit depth difference to IEEE
+// binary32 with round-to-nearest-even. Avoid i32 overflow and dependence
+// on the implementation's integer-to-float rounding.
+fn triangle_depth_delta(a: u32, b: u32) -> u32 {
+    let negative = a < b;
+    var magnitude = max(a, b) - min(a, b);
+    if (magnitude == 0u) {
+        return 0u;
+    }
+    var exponent = 31u - countLeadingZeros(magnitude);
+    var significand = 0u;
+    if (exponent <= 23u) {
+        significand = magnitude << (23u - exponent);
+    } else {
+        let shift = exponent - 23u;
+        significand = magnitude >> shift;
+        let remainder = magnitude & ((1u << shift) - 1u);
+        let halfway = 1u << (shift - 1u);
+        if (remainder > halfway || (remainder == halfway && (significand & 1u) != 0u)) {
+            significand = significand + 1u;
+        }
+        if (significand == 0x1000000u) {
+            exponent = exponent + 1u;
+            significand = significand >> 1u;
+        }
+    }
+    return select(0u, 0x80000000u, negative) |
+        ((exponent + 127u) << 23u) | (significand & 0x7fffffu);
+}
+
+fn triangle_inclusive(ax: f32, ay: f32, bx: f32, by: f32, positive: bool) -> bool {
+    // Vertex coordinates are exact 12.4 fixed point values in f32.
+    return select(ay < by || (ay == by && bx < ax),
+        ay > by || (ay == by && bx > ax), positive);
+}
+
+@compute @workgroup_size(64)
+fn triangle_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let index = gid.x + gid.y * 65536u;
+    if (index >= prm(1u)) {
+        return;
+    }
+    let p = prm(0u) + index * PRIM_WORDS;
+    let flags = data[p + 27u];
+    if (data[p + 1u] != 0u || (flags & 0x80000000u) == 0u) {
+        return;
+    }
+    let positive = (flags & 1u) != 0u;
+    let x0 = fat(p + 4u); let y0 = fat(p + 5u);
+    let x1 = fat(p + 6u); let y1 = fat(p + 7u);
+    let x2 = fat(p + 8u); let y2 = fat(p + 9u);
+    let dst = prm(2u) + index * 3u;
+    decoded[dst] = select(0u, 1u, triangle_inclusive(x1, y1, x2, y2, positive)) |
+        select(0u, 2u, triangle_inclusive(x2, y2, x0, y0, positive)) |
+        select(0u, 4u, triangle_inclusive(x0, y0, x1, y1, positive));
+    decoded[dst + 1u] = triangle_depth_delta(data[p + 25u], data[p + 24u]);
+    decoded[dst + 2u] = triangle_depth_delta(data[p + 26u], data[p + 24u]);
+}
+
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     let kind = data[p + 1u];
     var at: Attr;
@@ -1105,13 +1164,21 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
             let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
             let c2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
-            let inclusive = data[p + 27u];
+            var inclusive = data[p + 27u];
+            var dz1 = fat(p + 25u);
+            var dz2 = fat(p + 26u);
+            if (prm(15u) != 0u && (inclusive & 0x80000000u) != 0u) {
+                let aux = prm(15u) + ((p - prm(1u)) / PRIM_WORDS) * 3u;
+                inclusive = decoded[aux];
+                dz1 = bitcast<f32>(decoded[aux + 1u]);
+                dz2 = bitcast<f32>(decoded[aux + 2u]);
+            }
             if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
                 return;
             }
             let w2 = 1.0 - w0 - w1;
             if (RASTER_EARLY_DEPTH != 0u) {
-                let depth = z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2);
+                let depth = z_at(p, dz1 * w1 + dz2 * w2);
                 let prepared = prepare_plot(s, x, y, k, depth);
                 if (!prepared.accepted) {
                     return;
@@ -1123,7 +1190,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             }
             let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
             let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, dz1 * w1 + dz2 * w2));
         }
         case 1u {
             let x0 = fat(p + 4u);
