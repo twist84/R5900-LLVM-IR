@@ -67,6 +67,14 @@ void collect_timestamp_profile();
 bool set_command_profile_enabled(bool enabled);
 double busy_ms();
 double vram_mb();
+// Owner-thread diagnostic; sample after draining committed GS work.
+// Counts legacy range candidates rejected by a physical disjointness proof.
+struct s_block_feedback_stats
+{
+    std::uint64_t m_draw_candidates_skipped = 0u;
+    std::uint64_t m_snapshot_candidates_skipped = 0u;
+};
+s_block_feedback_stats block_feedback_stats();
 void stats();
 
 }

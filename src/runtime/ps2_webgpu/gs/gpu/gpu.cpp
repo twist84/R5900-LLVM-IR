@@ -326,7 +326,25 @@ struct SetupCache {
 // supersampled render-page bookkeeping and feedback remain unchanged.
 bool g_block_upload_hazards = false;
 bool g_block_batch_hazards = false;
+bool g_block_feedback_hazards = false;
+s_block_feedback_stats g_block_feedback_stats{};
 std::vector<std::uint32_t> g_hazard_tables;
+
+bool track_batch_blocks()
+{
+    return (g_block_batch_hazards || g_block_feedback_hazards) && g_scale == 1u;
+}
+
+// Only a complete disjointness proof can bypass legacy feedback rules.
+// Overlap or an unsupported format keeps the original policy, including
+// the existing same-word and cached framebuffer cases.
+bool feedback_disjoint(const Batch& batch, const c_vram_block_mask& texture, bool valid)
+{
+    return valid && batch.fb_blocks_valid &&
+        (!batch.zwrite || batch.z_blocks_valid) &&
+        !texture.intersects(batch.fb_blocks) &&
+        (!batch.zwrite || !texture.intersects(batch.z_blocks));
+}
 
 struct PreOp {
     bool clut = false;
@@ -677,6 +695,8 @@ void plan_decodes(std::uint32_t prims) {
     }
 }
 
+void batch_ranges();
+
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run) {
     Batch &b = g_batch;
     lo = hi = stride = run = 0;
@@ -687,6 +707,15 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     bool any = false;
     for (const Range &t : g_batch_reads) any = any || written(t);
     if (!any) return 0;
+    if (g_block_feedback_hazards && g_scale == 1u)
+    {
+        batch_ranges();
+        if (feedback_disjoint(b, b.texture_blocks, b.texture_blocks_valid))
+        {
+            ++g_block_feedback_stats.m_snapshot_candidates_skipped;
+            return 0;
+        }
+    }
     std::uint32_t pw, ph;
     page_size(b.fpsm, pw, ph);
     const int per_row = static_cast<int>(std::max<std::uint32_t>(1, b.fbw * 64 / pw));
@@ -825,7 +854,7 @@ void batch_ranges() {
     b.ry1 = b.maxy;
     b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     b.z_range = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    if (g_block_batch_hazards && g_scale == 1u)
+    if (track_batch_blocks())
     {
         b.fb_blocks.clear();
         b.z_blocks.clear();
@@ -1667,6 +1696,11 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 Mode mode() { return g_mode; }
 
+s_block_feedback_stats block_feedback_stats()
+{
+    return g_block_feedback_stats;
+}
+
 bool change_render_scale(std::uint32_t scale);
 
 void apply_requested_render_scale()
@@ -1911,11 +1945,26 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u (native scale only)\n",
-        g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u);
+    g_block_feedback_hazards = false;
+    g_block_feedback_stats = {};
+    if (const char* feedback = std::getenv("PS2_GS_BLOCK_FEEDBACK_HAZARDS"))
+    {
+        if (std::strcmp(feedback, "1") == 0)
+        {
+            g_block_feedback_hazards = true;
+        }
+        else if (std::strcmp(feedback, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_FEEDBACK_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u block_feedback_hazards=%u (batch/feedback native scale only)\n",
+        g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u,
+        g_block_feedback_hazards ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || g_block_batch_hazards)
+    if (g_block_upload_hazards || g_block_batch_hazards || g_block_feedback_hazards)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -2080,7 +2129,7 @@ void draw(const State &st, const Vertex *v, int count) {
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
-            if (g_block_batch_hazards)
+            if (g_block_batch_hazards || g_block_feedback_hazards)
             {
                 cache.tex_blocks.clear();
                 const auto umax = c_vram_block_mask::texture_axis_max(tw, (w[7] >> 24u) & 3u, w[18]);
@@ -2196,7 +2245,12 @@ void draw(const State &st, const Vertex *v, int count) {
             const auto written = [&](const Range &t) { return t.overlaps(b.fb_range.lo, b.fb_range.hi) || (b.zwrite && t.overlaps(b.z_range.lo, b.z_range.hi)); };
             int rect[4];
             if (written(tex)) {
-                if (!texel_rect(setup, v, count, prim, fst, rect)) {
+                if (g_block_feedback_hazards && g_scale == 1u &&
+                    feedback_disjoint(b, cache.tex_blocks, cache.tex_blocks_valid))
+                {
+                    ++g_block_feedback_stats.m_draw_candidates_skipped;
+                }
+                else if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     emit_all();
                 } else {
                     const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
@@ -2219,7 +2273,7 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zte = false;
         b.zwrite = false;
         b.rx1 = -2;
-        if (g_block_batch_hazards)
+        if (g_block_batch_hazards || g_block_feedback_hazards)
         {
             b.texture_blocks.clear();
             b.texture_blocks_valid = true;
@@ -2234,7 +2288,7 @@ void draw(const State &st, const Vertex *v, int count) {
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
-        if (g_block_batch_hazards && (flags & 2u))
+        if ((g_block_batch_hazards || g_block_feedback_hazards) && (flags & 2u))
         {
             b.texture_blocks_valid = b.texture_blocks_valid && cache.tex_blocks_valid;
             if (cache.tex_blocks_valid)
