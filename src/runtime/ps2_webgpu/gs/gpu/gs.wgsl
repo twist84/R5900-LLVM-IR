@@ -322,7 +322,7 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let w = prm(5u);
-    let n = SCALE * SCALE;
+    let n = select(SCALE * SCALE, 1u, prm(8u) != 0u);
     if (i >= w * prm(6u) * n) {
         return;
     }
@@ -337,7 +337,8 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let w = prm(5u);
     let h = prm(6u);
-    let n = SCALE * SCALE;
+    let uniform = prm(8u) != 0u;
+    let n = select(SCALE * SCALE, 1u, uniform);
     if (i >= w * h * n) {
         return;
     }
@@ -353,7 +354,14 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((dir & 2u) != 0u) {
         sy = h - 1u - y;
     }
-    write_sample(prm(2u), prm(0u), prm(1u), (prm(3u) + x) & 0x7FFu, (prm(4u) + y) & 0x7FFu, k, scratch[(sy * w + sx) * n + k]);
+    let value = scratch[(sy * w + sx) * n + k];
+    let dx = (prm(3u) + x) & 0x7ffu;
+    let dy = (prm(4u) + y) & 0x7ffu;
+    if (uniform) {
+        write_pixel(prm(2u), prm(0u), prm(1u), dx, dy, value);
+    } else {
+        write_sample(prm(2u), prm(0u), prm(1u), dx, dy, k, value);
+    }
 }
 
 @compute @workgroup_size(256)

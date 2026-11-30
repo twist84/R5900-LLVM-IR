@@ -405,6 +405,21 @@ bool g_block_batch_hazards = false;
 bool g_block_feedback_hazards = false;
 s_block_feedback_stats g_block_feedback_stats{};
 std::vector<std::uint32_t> g_hazard_tables;
+// A set bit means the physical block may contain unequal samples.
+// Uniform uploads preserve a clear bit, but do not clear a dirty bit.
+bool g_uniform_copy = false;
+c_vram_block_mask g_nonuniform_samples;
+s_uniform_copy_stats g_uniform_copy_stats{};
+
+void mark_nonuniform(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm,
+    std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1)
+{
+    if (g_uniform_copy && g_scale > 1u &&
+        !g_nonuniform_samples.add_upload_rect(g_hazard_tables, bp, bw, psm, x0, y0, x1, y1))
+    {
+        g_nonuniform_samples.fill();
+    }
+}
 
 bool track_texture_blocks()
 {
@@ -1232,6 +1247,11 @@ void flush_batch() {
         const std::uint32_t subtiles = g_raster_tile / workgroup;
         const std::uint32_t groups = tiles * subtiles * subtiles;
         g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
+    }
+    mark_nonuniform(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (b.zwrite)
+    {
+        mark_nonuniform(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
     }
     invalidate_persistent_rect(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     if (b.zwrite)
@@ -2782,6 +2802,21 @@ bool init(Mode m) {
         g_gpu_triangle_setup ? 1u : 0u, g_gpu_triangle_cull ? 1u : 0u);
     std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
         g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
+    g_uniform_copy = false;
+    g_nonuniform_samples.clear();
+    g_uniform_copy_stats = {};
+    if (const char* option = std::getenv("PS2_GS_UNIFORM_COPY"))
+    {
+        if (std::strcmp(option, "1") == 0)
+        {
+            g_uniform_copy = true;
+        }
+        else if (std::strcmp(option, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_UNIFORM_COPY (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_resolve_reuse = false;
     g_resolve_cache.clear();
     g_resolve_reuse_stats = {};
@@ -2900,7 +2935,7 @@ bool init(Mode m) {
         g_persistent_decode ? 1u : 0u, g_persistent_clut ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse)
+    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse || g_uniform_copy)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -3315,13 +3350,45 @@ void local_copy(const State &s) {
     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                         static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
-    const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
-                                            static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
-    const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                                             static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, static_cast<std::uint32_t>(pos >> 48) & 0x7FFu, w, h,
-                                             static_cast<std::uint32_t>(pos >> 59) & 3u});
-    dispatch_linear(kCopyRead, w * h * g_scale * g_scale, read);
-    dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
+    const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3fffu;
+    const std::uint32_t sbw = static_cast<std::uint32_t>(buf >> 16u) & 0x3fu;
+    const std::uint32_t spsm = static_cast<std::uint32_t>(buf >> 24u) & 0x3fu;
+    const std::uint32_t sx = static_cast<std::uint32_t>(pos) & 0x7ffu;
+    const std::uint32_t sy = static_cast<std::uint32_t>(pos >> 16u) & 0x7ffu;
+    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32u) & 0x3fffu;
+    const std::uint32_t dbw = static_cast<std::uint32_t>(buf >> 48u) & 0x3fu;
+    const std::uint32_t dpsm = static_cast<std::uint32_t>(buf >> 56u) & 0x3fu;
+    const std::uint32_t dx = static_cast<std::uint32_t>(pos >> 32u) & 0x7ffu;
+    const std::uint32_t dy = static_cast<std::uint32_t>(pos >> 48u) & 0x7ffu;
+    bool uniform = false;
+    if (g_uniform_copy && g_scale > 1u)
+    {
+        ++g_uniform_copy_stats.m_candidates;
+        // Bound the pilot to full-word copies within one logical page
+        // at each end. No duplicate destination words or partial masks.
+        c_vram_block_mask source;
+        uniform = spsm == PSMCT32 && dpsm == PSMCT32 && sbw != 0u && dbw != 0u &&
+            w <= 64u - (sx & 63u) && h <= 32u - (sy & 31u) &&
+            w <= 64u - (dx & 63u) && h <= 32u - (dy & 31u) &&
+            source.add_upload_rect(g_hazard_tables, sbp, sbw, spsm, sx, sy, sx + w - 1u, sy + h - 1u) &&
+            !source.intersects(g_nonuniform_samples);
+        if (uniform)
+        {
+            ++g_uniform_copy_stats.m_admitted;
+            g_uniform_copy_stats.m_source_words_saved +=
+                static_cast<std::uint64_t>(w) * h * (g_scale * g_scale - 1u);
+        }
+        else
+        {
+            mark_nonuniform(dbp, dbw, dpsm, dx, dy, dx + w - 1u, dy + h - 1u);
+        }
+    }
+    const std::uint32_t read = push_params({sbp, sbw, spsm, sx, sy, w, h, 0u, uniform ? 1u : 0u});
+    const std::uint32_t write = push_params({dbp, dbw, dpsm, dx, dy, w, h,
+        static_cast<std::uint32_t>(pos >> 59u) & 3u, uniform ? 1u : 0u});
+    const auto items = w * h * (uniform ? 1u : g_scale * g_scale);
+    dispatch_linear(kCopyRead, items, read);
+    dispatch_linear(kCopyWrite, items, write);
     invalidate_persistent_decodes();
 }
 
@@ -3503,6 +3570,11 @@ bool download_checked(std::uint8_t *memory, std::uint32_t offset, std::uint32_t 
     return true;
 }
 
+s_uniform_copy_stats uniform_copy_stats()
+{
+    return g_uniform_copy_stats;
+}
+
 s_resolve_reuse_stats resolve_reuse_stats()
 {
     return g_resolve_reuse_stats;
@@ -3542,6 +3614,22 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     invalidate_persistent_decodes();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
+    if (g_uniform_copy)
+    {
+        g_nonuniform_samples.clear();
+        if (from == to && to > 1u && vram.size() == words * to)
+        {
+            for (std::size_t word = 0u; word < words; ++word)
+            {
+                const auto* samples = vram.data() + word * to;
+                if (std::any_of(samples + 1u, samples + to,
+                    [&](std::uint32_t sample) { return sample != samples[0]; }))
+                {
+                    g_nonuniform_samples.set(static_cast<std::uint32_t>(word / 64u));
+                }
+            }
+        }
+    }
     std::fill(std::begin(g_rendered), std::end(g_rendered), from == to && to > 1);
     if (from == to && vram.size() == words * to) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
@@ -4014,6 +4102,10 @@ bool change_render_scale(std::uint32_t scale)
     g_vram = vram;
     g_scratch = scratch;
     g_readback = readback;
+    if (g_uniform_copy && (g_scale == 1u || scale == 1u))
+    {
+        g_nonuniform_samples.clear();
+    }
     g_scale = scale;
     g_copy_words = (1u << 20) * scale * scale;
     g_field_words = (1u << 19) * scale * scale;

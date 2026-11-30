@@ -23,6 +23,17 @@ public:
         m_pages.fill(0u);
     }
 
+    void fill()
+    {
+        m_pages.fill(0xffffffffu);
+    }
+
+    void set(std::uint32_t block)
+    {
+        block &= k_blocks - 1u;
+        m_pages[block / 32u] |= 1u << (block % 32u);
+    }
+
     void merge(const c_vram_block_mask& other)
     {
         for (std::uint32_t page = 0u; page < k_pages; ++page)
