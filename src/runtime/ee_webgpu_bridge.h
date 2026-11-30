@@ -7,6 +7,7 @@
 #include "ee_gif.h"
 #include "ee_gs_worker.h"
 #include "ee_gs_display.h"
+#include "ee_gs_capture.h"
 #include "ps2_webgpu/gs/gs.hpp"
 
 #include <atomic>
@@ -98,6 +99,7 @@ private:
     uint32_t m_clut_cbp0 = 0xffffffffu;
     uint32_t m_clut_cbp1 = 0xffffffffu;
     ps2::gs::State m_state{};
+    c_ee_gs_capture_writer m_capture;
     // Last member: joins before renderer state is destroyed.
     std::unique_ptr<c_ee_gs_worker> m_worker;
 };

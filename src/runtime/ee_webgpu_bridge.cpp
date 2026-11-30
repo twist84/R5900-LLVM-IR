@@ -109,6 +109,13 @@ bool c_ee_webgpu_bridge::init()
         m_state.q = 1.0f;
         m_clut_cbp0 = m_clut_cbp1 = 0xffffffffu;
         ++ps2::gs::g_setup_generation;
+        if (const char* path = std::getenv("PS2_GS_CAPTURE"))
+        {
+            if (!m_capture.open(path))
+            {
+                std::fprintf(stderr, "GS capture unavailable: %s\n", path);
+            }
+        }
     }
     return m_ready;
 }
@@ -521,6 +528,11 @@ void c_ee_webgpu_bridge::consume(
     const s_ee_gif_event* events, size_t count,
     const uint8_t* data, uint32_t qwc)
 {
+    // Capture on the sole producer, before either synchronous or async delivery.
+    if (m_capture.active() && !m_capture.batch(events, count, data, qwc))
+    {
+        std::fprintf(stderr, "GS capture stopped: invalid batch, size limit or I/O error\n");
+    }
     if (m_worker == nullptr)
     {
         consume_now(events, count, data, qwc);
@@ -615,17 +627,29 @@ void c_ee_webgpu_bridge::committed_gif_events(
 bool c_ee_webgpu_bridge::read_vram(void* user, uint8_t* memory, size_t bytes)
 {
     auto* bridge = static_cast<c_ee_webgpu_bridge*>(user);
-    return bridge != nullptr && bridge->active() &&
+    const bool ok = bridge != nullptr && bridge->active() &&
         bytes == ps2::gs::kMemorySize && bridge->flush_committed() &&
         ps2::gs::gpu::download_checked(memory);
+    if (ok && bridge->m_capture.active() &&
+        !bridge->m_capture.boundary(e_gs_capture_record::read_vram, bytes))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::read_clut(void* user, uint32_t* entries, size_t count)
 {
     auto* bridge = static_cast<c_ee_webgpu_bridge*>(user);
-    return bridge != nullptr && bridge->active() &&
+    const bool ok = bridge != nullptr && bridge->active() &&
         bridge->flush_committed() &&
         ps2::gs::gpu::read_clut_checked(entries, count);
+    if (ok && bridge->m_capture.active() &&
+        !bridge->m_capture.boundary(e_gs_capture_record::read_clut, count))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::supports_display(
@@ -645,7 +669,13 @@ bool c_ee_webgpu_bridge::present(
         return false;
     }
     src.guest_field = guest_field;
-    return flush_committed() && ps2::gs::gpu::present(src);
+    const bool ok = flush_committed() && ps2::gs::gpu::present(src);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::scanout, registers, crt_mode, guest_field))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::readback(
@@ -653,8 +683,14 @@ bool c_ee_webgpu_bridge::readback(
     std::vector<uint32_t>& pixels, uint32_t& width, uint32_t& height)
 {
     ps2::gs::gpu::DisplaySource src{};
-    return m_ready && make_display_source(registers, crt_mode, src)
+    const bool ok = m_ready && make_display_source(registers, crt_mode, src)
         && flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::display_readback, registers, crt_mode, 0u))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::readback_frame(
@@ -672,6 +708,12 @@ bool c_ee_webgpu_bridge::readback_frame(
     src.fbp = target.m_base;
     src.fbw = target.m_fbw;
     src.psm = target.m_psm;
-    return flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    const bool ok = flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::frame_readback, registers, crt_mode, frame))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 } // namespace ee
