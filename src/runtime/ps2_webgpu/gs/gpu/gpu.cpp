@@ -108,10 +108,11 @@ constexpr std::uint32_t kGpuCompactWords = kGpuBinTiles + 3u;
 constexpr std::uint32_t kGpuCoarseBase = kGpuIndirectBase + 3u;
 constexpr std::uint32_t kGpuCoarseWords = kGpuBinTiles * ((kGpuBinPrims + 63u) / 64u);
 constexpr std::uint32_t kGpuTrianglePrims = 512u;
-constexpr std::uint32_t kGpuTriangleWords = kGpuTrianglePrims * 3u;
+constexpr std::uint32_t kGpuTriangleStride = 3u, kGpuTriangleCullStride = 13u;
 constexpr std::uint32_t kDeferredTriangle = 0x80000000u;
 bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
-bool g_gpu_triangle_setup = false;
+bool g_gpu_triangle_setup = false, g_gpu_triangle_cull = false;
+std::uint32_t g_last_bin_tiles = 0u, g_last_bin_stride = 0u;
 std::uint32_t g_gpu_triangle_base = 0u;
 WGPUBuffer g_bin_indirect = nullptr;
 std::uint64_t g_indirect_rasters = 0u;
@@ -837,6 +838,8 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    g_last_bin_tiles = 0u;
+    const auto triangle_stride = g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride;
     std::uint32_t triangle_base = 0u;
     if (g_gpu_triangle_setup && g_scale == 1u)
     {
@@ -860,7 +863,7 @@ void flush_batch() {
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     if (triangle_base != 0u)
     {
-        dispatch_linear(kTriangleSetup, prims, push_params({prim_offset, prims, triangle_base}));
+        dispatch_linear(kTriangleSetup, prims, push_params({prim_offset, prims, triangle_base, triangle_stride}));
     }
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
     const auto tile_x0 = static_cast<std::uint32_t>(b.minx) / g_raster_tile;
@@ -873,14 +876,17 @@ void flush_batch() {
         prims <= kGpuBinPrims && candidate_tiles <= kGpuBinTiles &&
         candidate_tiles <= kGpuBinWords / bin_stride)
     {
-        // Bounding-box binning is deliberately conservative for triangles.
-        // The existing per-pixel coverage tests remain authoritative.
+        // Bounding-box or conservative edge binning; per-pixel coverage
+        // remains authoritative in either mode.
+        g_last_bin_tiles = candidate_tiles;
+        g_last_bin_stride = bin_stride;
         const auto coarse_width = (tile_width + 3u) / 4u;
         const auto coarse_height = (tile_height + 3u) / 4u;
         const auto chunks = (prims + 63u) / 64u;
         const auto bin_param = push_params({prim_offset, prims, tile_x0,
             tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride,
-            g_gpu_hierarchical ? kGpuCoarseBase : 0u, coarse_width, chunks});
+            g_gpu_hierarchical ? kGpuCoarseBase : 0u, coarse_width, chunks,
+            g_gpu_triangle_cull ? triangle_base : 0u});
         if (g_gpu_hierarchical)
         {
             g_commands.push_back({kCoarseBins, coarse_width * coarse_height, chunks, bin_param});
@@ -900,7 +906,7 @@ void flush_batch() {
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
-            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base});
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
@@ -938,7 +944,7 @@ void flush_batch() {
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
         const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run,
-            0u, 0u, 0u, 0u, 0u, 0u, triangle_base});
+            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride});
         note_raster(prims, tiles, total, snapshot);
         // Dense lists with few tiles expose too few workgroups to the GPU.
         // Keep the ordered lists and pixel ownership unchanged; only subdivide
@@ -1895,6 +1901,28 @@ std::uint64_t gpu_triangle_setup_dispatches()
     return g_dispatches[kTriangleSetup];
 }
 
+bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
+{
+    counts.clear();
+    if (!g_gpu_triangle_cull || g_scale != 1u || g_last_bin_tiles == 0u)
+    {
+        return false;
+    }
+    // Diagnostic only: caller must already have flushed/submitted the
+    // last batch. Production raster never reads bin counts on the CPU.
+    std::vector<std::uint32_t> words(g_last_bin_tiles * g_last_bin_stride);
+    if (!read_back(g_decoded, words.size() * 4u, words.data(),
+        static_cast<std::uint64_t>(kGpuBinBase) * 4u))
+    {
+        return false;
+    }
+    for (std::uint32_t i = 0u; i < g_last_bin_tiles; ++i)
+    {
+        counts.push_back(words[i * g_last_bin_stride]);
+    }
+    return true;
+}
+
 s_block_feedback_stats block_feedback_stats()
 {
     return g_block_feedback_stats;
@@ -2160,8 +2188,22 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] gpu_triangle_setup=%u (bounded native-scale pilot)\n",
-        g_gpu_triangle_setup ? 1u : 0u);
+    g_gpu_triangle_cull = false;
+    g_last_bin_tiles = 0u;
+    if (const char* cull = std::getenv("PS2_GS_GPU_TRIANGLE_CULL"))
+    {
+        if (std::strcmp(cull, "1") == 0 && g_gpu_triangle_setup && g_gpu_binning)
+        {
+            g_gpu_triangle_cull = true;
+        }
+        else if (std::strcmp(cull, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_TRIANGLE_CULL requires 0 or 1 with GPU triangle setup and binning enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_triangle_setup=%u gpu_triangle_cull=%u (bounded native-scale pilot)\n",
+        g_gpu_triangle_setup ? 1u : 0u, g_gpu_triangle_cull ? 1u : 0u);
     std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
         g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
     g_scale = 1u;
@@ -2236,8 +2278,9 @@ bool init(Mode m) {
         (g_gpu_indirect ? kGpuCompactWords : 0u) +
         (g_gpu_hierarchical ? kGpuCoarseWords : 0u);
     g_decoded = make_buffer(static_cast<std::uint64_t>(g_gpu_triangle_base +
-        (g_gpu_triangle_setup ? kGpuTriangleWords : 0u)) * 4u,
-        WGPUBufferUsage_Storage | (g_gpu_indirect ? WGPUBufferUsage_CopySrc : 0u));
+        (g_gpu_triangle_setup ? kGpuTrianglePrims *
+            (g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride) : 0u)) * 4u,
+        WGPUBufferUsage_Storage | ((g_gpu_indirect || g_gpu_triangle_cull) ? WGPUBufferUsage_CopySrc : 0u));
     if (g_gpu_indirect)
     {
         g_bin_indirect = make_buffer(12u, WGPUBufferUsage_Indirect | WGPUBufferUsage_CopyDst);

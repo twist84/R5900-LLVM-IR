@@ -81,6 +81,9 @@ std::uint64_t gpu_indirect_dispatches();
 std::uint64_t gpu_coarse_binning_dispatches();
 std::uint64_t gpu_parallel_compaction_dispatches();
 std::uint64_t gpu_triangle_setup_dispatches();
+// Diagnostic only; read counts after submitting the last GPU-binned batch.
+// Available with triangle culling enabled, never called by production raster.
+bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts);
 void stats();
 
 }

@@ -1126,6 +1126,12 @@ fn triangle_inclusive(ax: f32, ay: f32, bx: f32, by: f32, positive: bool) -> boo
         ay > by || (ay == by && bx > ax), positive);
 }
 
+fn write_triangle_edge(dst: u32, a: vec2<i32>, b: vec2<i32>, sign: i32) {
+    decoded[dst] = bitcast<u32>((a.y - b.y) * sign);
+    decoded[dst + 1u] = bitcast<u32>((b.x - a.x) * sign);
+    decoded[dst + 2u] = bitcast<u32>((a.x * b.y - b.x * a.y) * sign);
+}
+
 @compute @workgroup_size(64)
 fn triangle_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     let index = gid.x + gid.y * 65536u;
@@ -1141,12 +1147,32 @@ fn triangle_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x0 = fat(p + 4u); let y0 = fat(p + 5u);
     let x1 = fat(p + 6u); let y1 = fat(p + 7u);
     let x2 = fat(p + 8u); let y2 = fat(p + 9u);
-    let dst = prm(2u) + index * 3u;
+    let dst = prm(2u) + index * prm(3u);
     decoded[dst] = select(0u, 1u, triangle_inclusive(x1, y1, x2, y2, positive)) |
         select(0u, 2u, triangle_inclusive(x2, y2, x0, y0, positive)) |
         select(0u, 4u, triangle_inclusive(x0, y0, x1, y1, positive));
     decoded[dst + 1u] = triangle_depth_delta(data[p + 25u], data[p + 24u]);
     decoded[dst + 2u] = triangle_depth_delta(data[p + 26u], data[p + 24u]);
+    if (prm(3u) == 13u) {
+        // 12.4 coordinates in [0,1023] have exact integer representations.
+        // Other coordinates retain conservative bounding-box binning.
+        let a = vec2<f32>(x0, y0);
+        let b = vec2<f32>(x1, y1);
+        let c = vec2<f32>(x2, y2);
+        let low = min(min(a, b), c);
+        let high = max(max(a, b), c);
+        let valid = all(low >= vec2<f32>(0.0)) && all(high <= vec2<f32>(1023.0));
+        decoded[dst + 3u] = select(0u, 1u, valid);
+        if (valid) {
+            let fa = vec2<i32>(a * 16.0);
+            let fb = vec2<i32>(b * 16.0);
+            let fc = vec2<i32>(c * 16.0);
+            let sign = select(-1, 1, positive);
+            write_triangle_edge(dst + 4u, fb, fc, sign);
+            write_triangle_edge(dst + 7u, fc, fa, sign);
+            write_triangle_edge(dst + 10u, fa, fb, sign);
+        }
+    }
 }
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
@@ -1168,7 +1194,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             var dz1 = fat(p + 25u);
             var dz2 = fat(p + 26u);
             if (prm(15u) != 0u && (inclusive & 0x80000000u) != 0u) {
-                let aux = prm(15u) + ((p - prm(1u)) / PRIM_WORDS) * 3u;
+                let aux = prm(15u) + ((p - prm(1u)) / PRIM_WORDS) * prm(16u);
                 inclusive = decoded[aux];
                 dz1 = bitcast<f32>(decoded[aux + 1u]);
                 dz2 = bitcast<f32>(decoded[aux + 2u]);
@@ -1327,6 +1353,35 @@ fn outside_primitive(p: u32, x: i32, y: i32) -> bool {
     return x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u);
 }
 
+// Shared by coarse and fine binning. Reject only if an entire tile is
+// strictly outside an oriented edge, with a guard band of 1024 fixed
+// cross-product units. The bounds ensure signed 32-bit evaluation fits:
+// coefficients <=16368, sample coordinates <=32752, constant <=267912704.
+// The guard exceeds binary32 product/subtraction rounding error in the
+// original raster edge expression; near-edge samples remain raster work.
+fn triangle_tile_possible(p: u32, primitive: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    if (prm(12u) == 0u || data[p + 1u] != 0u ||
+        (data[p + 27u] & 0x80000000u) == 0u || x1 > 2047u || y1 > 2047u) {
+        return true;
+    }
+    let aux = prm(12u) + primitive * 13u;
+    if (decoded[aux + 3u] == 0u) {
+        return true;
+    }
+    for (var edge = 0u; edge < 3u; edge = edge + 1u) {
+        let at = aux + 4u + edge * 3u;
+        let a = bitcast<i32>(decoded[at]);
+        let b = bitcast<i32>(decoded[at + 1u]);
+        let c = bitcast<i32>(decoded[at + 2u]);
+        let x = i32(select(x0, x1, a >= 0)) * 16;
+        let y = i32(select(y0, y1, b >= 0)) * 16;
+        if (a * x + b * y + c < -1024) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // A coarse 4x4 tile group tests one 64-primitive chunk at a time.
 // Only a completely empty coarse group/chunk can reject fine work.
 var<workgroup> coarse_hit: atomic<u32>;
@@ -1348,7 +1403,8 @@ fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
         let lo = data[p + 2u];
         let hi = data[p + 3u];
         if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
-            (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
+            triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
             atomicOr(&coarse_hit, 1u);
         }
     }
@@ -1395,7 +1451,8 @@ fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
             let lo = data[p + 2u];
             let hi = data[p + 3u];
             if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
-                (lo >> 16u) <= y1 && y0 <= (hi >> 16u)) {
+                (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
+                triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
                 hit = 1u;
             }
         }
