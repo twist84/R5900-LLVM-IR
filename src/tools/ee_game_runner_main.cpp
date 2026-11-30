@@ -4079,6 +4079,17 @@ int main(int argc, char** argv)
         "PS2_RUNTIME_PROFILE", &runtime_profile_environment);
     ee::runtime_profile_begin(runtime_profile_value != nullptr &&
         std::strcmp(runtime_profile_value, "1") == 0);
+    std::string ee_phase_profile_environment;
+    const char* ee_phase_profile_value = read_host_environment(
+        "PS2_PROFILE_EE_PHASES", &ee_phase_profile_environment);
+    const bool profile_ee_phases = ee_phase_profile_value != nullptr &&
+        std::strcmp(ee_phase_profile_value, "1") == 0;
+    uint64_t ee_phase_attempt = 0u;
+    std::string ee_idle_lookup_environment;
+    const char* ee_idle_lookup_value = read_host_environment(
+        "PS2_EE_SKIP_INELIGIBLE_IDLE_LOOKUP", &ee_idle_lookup_environment);
+    const bool skip_ineligible_idle_lookup = ee_idle_lookup_value != nullptr &&
+        std::strcmp(ee_idle_lookup_value, "1") == 0;
     const bool attribute_iop = ee::g_runtime_profile.m_enabled &&
         iop_attribution_value != nullptr &&
         std::strcmp(iop_attribution_value, "1") == 0;
@@ -5905,23 +5916,36 @@ int main(int argc, char** argv)
         bool hot_expand_budget_reached = false;
         for (;;)
         {
+            // Sample host-only phases on the same attempt, including retries.
+            // No new clock reads when the option or CPU profiler is off.
+            const bool sample_ee_phases = profile_ee_phases &&
+                ee::g_runtime_profile.m_enabled &&
+                ee::runtime_profile_sample_ee_attempt(ee_phase_attempt++);
+            std::optional<ee::c_runtime_profile_scope> ee_budget_scope;
+            if (sample_ee_phases)
+            {
+                ee_budget_scope.emplace(ee::e_runtime_profile_id::ee_sampled_event_budget);
+            }
             // Arm the translated loop-header idle probe with known pure,
             // idempotent poll loops (see ee_idle_loop_skip.h).
             bool idle_armed = false;
             const bool event_timed_entry =
                 runtime.m_ee_cycle_scheduler.source() ==
                     ee::e_ee_cycle_source::REFERENCE_COMPATIBILITY;
-            const bool idle_candidate_entry = std::find(
-                idle_probe_headers.begin(), idle_probe_headers.end(), from_pc) !=
-                idle_probe_headers.end();
-            if (idle_skip && !hardware.dmac().deferred_vif1_pending() &&
+            const bool idle_probe_eligible =
+                idle_skip && !hardware.dmac().deferred_vif1_pending() &&
                 !idle_probe_headers.empty() && slice == 1u &&
-                (!event_timed_entry || idle_candidate_entry) &&
                 runtime.m_loop_safepoint_limit > 1u &&
                 runtime.m_loop_safepoint_yield_enabled != 0u &&
                 runtime.m_instruction_trace == nullptr &&
                 runtime.m_guest_v0_trace_remaining == 0u &&
-                runtime.m_timing_observer == nullptr)
+                runtime.m_timing_observer == nullptr;
+            // Only compatibility-clock probes require entry-PC membership.
+            // Avoid scanning the header list when no probe can be armed.
+            const bool idle_candidate_entry = ee::idle_probe_entry_candidate(
+                idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
+                skip_ineligible_idle_lookup);
+            if (idle_probe_eligible && (!event_timed_entry || idle_candidate_entry))
             {
                 static_assert(sizeof(runtime.m_idle_probe_pcs) ==
                     sizeof(idle_probe_slots), "idle probe slot count changed");
@@ -6009,9 +6033,20 @@ int main(int argc, char** argv)
 
             // One translated function invocation per native guest boundary.
             runtime.m_loop_safepoint_remaining = safepoint_budget;
+            if (sample_ee_phases)
+            {
+                ee_budget_scope.reset();
+            }
             ee::c_runtime_profile_scope native_profile_scope(
                 ee::e_runtime_profile_id::ee_native_boundary, 0u, nullptr,
                 (report_path != nullptr && report_boundary_timing) || profile_this_pc);
+            // Declare child storage after its parent so early exits unwind
+            // the nested scope before the native boundary.
+            std::optional<ee::c_runtime_profile_scope> ee_phase_scope;
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_target_lookup);
+            }
             const uint32_t exit_reason_before = cpu.m_exit_reason;
             const auto resolved = slice == 1u && native_resolve != nullptr ?
                 native_targets.resolve(from_pc, [&](uint32_t pc)
@@ -6092,6 +6127,11 @@ int main(int argc, char** argv)
             {
                 cpu_before_dispatch.emplace(cpu);
             }
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_native_invoke);
+            }
             if (async_vu1 && vu1_native_overlap_profile)
             {
                 vif1.native_execution_begin();
@@ -6157,6 +6197,11 @@ int main(int argc, char** argv)
             {
                 vif1.native_execution_end();
             }
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_native_return);
+            }
             if (idle_armed)
             {
                 // The armed header yielded after exactly one real iteration.
@@ -6213,6 +6258,10 @@ int main(int argc, char** argv)
                     "EE timing observation producer rejected native instruction "
                     "(no hardware event published)\n");
                 return 1;
+            }
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
             }
             const uint64_t native_duration_ns = native_profile_scope.stop();
             if (profile_this_pc)

@@ -53,6 +53,10 @@ enum class e_runtime_profile_id : std::size_t
     vu0_sync_cmsar1,
     vu0_sync_micro,
     vu0_sync_invalid,
+    ee_sampled_event_budget,
+    ee_sampled_target_lookup,
+    ee_sampled_native_invoke,
+    ee_sampled_native_return,
     count
 };
 
@@ -106,8 +110,20 @@ inline constexpr std::array<s_runtime_profile_descriptor,
     {"vu0_sync_halted", "none"},
     {"vu0_sync_cmsar1", "none"},
     {"vu0_sync_micro", "none"},
-    {"vu0_sync_invalid", "none"}
+    {"vu0_sync_invalid", "none"},
+    {"ee_sampled_event_budget", "none"},
+    {"ee_sampled_target_lookup", "none"},
+    {"ee_sampled_native_invoke", "none"},
+    {"ee_sampled_native_return", "none"}
 }};
+
+// One attempt per 256-attempt group, rotating the selected position to
+// avoid always measuring the same phase of a short periodic guest loop.
+// These are observed sample totals, never extrapolated wall times.
+inline constexpr bool runtime_profile_sample_ee_attempt(uint64_t attempt)
+{
+    return (attempt & 255u) == ((attempt >> 8u) & 255u);
+}
 
 using t_runtime_profile_clock = std::chrono::steady_clock;
 

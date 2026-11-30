@@ -145,6 +145,65 @@ int main()
         return 10;
     }
 
+    // Rotating sample offsets: exactly one selected attempt in every
+    // group, covering all 256 offsets over a complete rotation.
+    for (uint64_t group = 0u; group < 512u; ++group)
+    {
+        uint32_t samples = 0u;
+        for (uint64_t offset = 0u; offset < 256u; ++offset)
+        {
+            const bool selected = ee::runtime_profile_sample_ee_attempt(
+                group * 256u + offset);
+            if (selected != (offset == (group & 255u)))
+            {
+                return 22;
+            }
+            samples += selected ? 1u : 0u;
+        }
+        if (samples != 1u)
+        {
+            return 23;
+        }
+    }
+    ee::runtime_profile_begin(true);
+    {
+        ee::c_runtime_profile_scope budget(e_runtime_profile_id::ee_sampled_event_budget);
+    }
+    {
+        ee::c_runtime_profile_scope boundary(e_runtime_profile_id::ee_native_boundary);
+        {
+            ee::c_runtime_profile_scope lookup(e_runtime_profile_id::ee_sampled_target_lookup);
+        }
+        {
+            ee::c_runtime_profile_scope invoke(e_runtime_profile_id::ee_sampled_native_invoke);
+        }
+        {
+            ee::c_runtime_profile_scope returned(e_runtime_profile_id::ee_sampled_native_return);
+        }
+    }
+    {
+        const auto& profile = ee::g_runtime_profile;
+        const auto& counters = profile.m_counters;
+        const auto& budget = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_event_budget)];
+        const auto& boundary = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_native_boundary)];
+        const auto& lookup = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_target_lookup)];
+        const auto& invoke = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_native_invoke)];
+        const auto& returned = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_native_return)];
+        if (budget.m_calls != 1u || boundary.m_calls != 1u ||
+            lookup.m_calls != 1u || invoke.m_calls != 1u || returned.m_calls != 1u ||
+            boundary.m_inclusive_ns != boundary.m_exclusive_ns +
+                lookup.m_inclusive_ns + invoke.m_inclusive_ns + returned.m_inclusive_ns ||
+            profile.m_covered_ns != budget.m_inclusive_ns + boundary.m_inclusive_ns ||
+            profile.m_active != nullptr)
+        {
+            return 24;
+        }
+    }
     ee::runtime_profile_begin(false);
     {
         ee::c_runtime_profile_scope scope(e_runtime_profile_id::ee_native_boundary);

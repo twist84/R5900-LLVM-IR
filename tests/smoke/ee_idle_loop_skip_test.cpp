@@ -117,6 +117,32 @@ consteval bool test_rejected_loops()
 
 static_assert(test_rejected_loops(), "unsafe idle-loop shape accepted");
 
+consteval bool test_idle_probe_entry_candidate()
+{
+    constexpr uint32_t headers[] = {0x1000u, 0x2000u};
+    for (uint32_t mask = 0u; mask < 8u; ++mask)
+    {
+        const bool eligible = (mask & 1u) != 0u;
+        const bool event_timed = (mask & 2u) != 0u;
+        const bool member = (mask & 4u) != 0u;
+        const uint32_t pc = member ? 0x2000u : 0x3000u;
+        const bool eager = ee::idle_probe_entry_candidate(
+            headers, pc, eligible, event_timed, false);
+        const bool lazy = ee::idle_probe_entry_candidate(
+            headers, pc, eligible, event_timed, true);
+        const bool old_arm = eligible && (!event_timed || member);
+        const bool new_arm = eligible && (!event_timed || lazy);
+        if (eager != member || lazy != (eligible && event_timed && member) ||
+            old_arm != new_arm ||
+            (event_timed && old_arm && eager != lazy))
+        {
+            return false;
+        }
+    }
+    return !ee::idle_probe_entry_candidate({}, 0x1000u, true, true, true);
+}
+static_assert(test_idle_probe_entry_candidate(), "idle probe lookup changed admission");
+
 consteval bool test_idle_prediction()
 {
     s_code code{0x00200000u, {0x80820000u, 0x0441fffeu, 0u}};

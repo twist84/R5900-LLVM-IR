@@ -17,6 +17,7 @@
 
 #include "../architecture/ee_scalar_constant.h"
 
+#include <algorithm>
 #include <concepts>
 #include <cstdint>
 #include <span>
@@ -44,6 +45,16 @@ enum class e_idle_iteration : uint8_t
     exits,
     unsupported
 };
+
+// The compatibility clock requires an exact entry header. Other clocks
+// do not consume the membership result, and an ineligible probe cannot
+// use it. The default path retains the eager membership lookup.
+inline constexpr bool idle_probe_entry_candidate(std::span<const uint32_t> headers,
+    uint32_t pc, bool eligible, bool event_timed, bool skip_ineligible)
+{
+    return (!skip_ineligible || (eligible && event_timed)) &&
+        std::find(headers.begin(), headers.end(), pc) != headers.end();
+}
 
 // Limit a verified poll-loop fast-forward to the first loop header at or
 // after an event deadline. The original guest loop checks events at its
