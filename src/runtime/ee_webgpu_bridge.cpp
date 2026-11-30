@@ -144,6 +144,20 @@ bool c_ee_webgpu_bridge::init()
         }
     }
     std::fprintf(stderr, "[gpu] gs vertex_triplets=%u\n", m_vertex_triplets ? 1u : 0u);
+    m_bulk_positions = false;
+    if (const char* bulk = std::getenv("PS2_GS_BULK_POSITIONS"))
+    {
+        if (std::strcmp(bulk, "1") == 0)
+        {
+            m_bulk_positions = true;
+        }
+        else if (std::strcmp(bulk, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BULK_POSITIONS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs bulk_positions=%u\n", m_bulk_positions ? 1u : 0u);
     // Native WebGPU compute mode, no window, SDL, JavaScript, or browser.
     m_ready = ps2::gs::gpu::init(ps2::gs::gpu::Mode::primary);
     if (m_ready)
@@ -770,6 +784,139 @@ bool c_ee_webgpu_bridge::try_vertex_pair(
     return false;
 }
 
+template<uint32_t primitive, bool packed>
+void c_ee_webgpu_bridge::assemble_positions(const s_ee_gif_event* events, size_t count)
+{
+    // The admitted run contains no writes to these attribute latches.
+    // Keep the existing queue and draw calls, including all GPU hazards.
+    auto& s = m_state;
+    ps2::gs::Vertex common{};
+    common.r = static_cast<uint8_t>(s.rgbaq);
+    common.g = static_cast<uint8_t>(s.rgbaq >> 8u);
+    common.b = static_cast<uint8_t>(s.rgbaq >> 16u);
+    common.a = static_cast<uint8_t>(s.rgbaq >> 24u);
+    common.q = float_bits(static_cast<uint32_t>(s.rgbaq >> 32u));
+    common.s = float_bits(static_cast<uint32_t>(s.st));
+    common.t = float_bits(static_cast<uint32_t>(s.st >> 32u));
+    common.u = static_cast<uint32_t>(s.uv) & 0x3fffu;
+    common.v = static_cast<uint32_t>(s.uv >> 16u) & 0x3fffu;
+    const auto fog_latch = static_cast<uint8_t>(s.fog >> 56u);
+    constexpr int needed = primitive == 0u || primitive == 7u ? 1 :
+        primitive == 1u || primitive == 2u || primitive == 6u ? 2 : 3;
+
+    for (size_t i = 0u; i < count; ++i)
+    {
+        const auto& e = events[i];
+        const auto reg = e.m_register;
+        const bool fog = reg == 4u || reg == 12u;
+        bool draw = reg == 4u || reg == 5u;
+        if (s.count >= 3)
+        {
+            s.count = 2;
+        }
+        auto& v = s.queue[s.count++];
+        v = common;
+        v.x = static_cast<uint32_t>(e.m_word0) & 0xffffu;
+        if constexpr (packed)
+        {
+            v.y = static_cast<uint32_t>(e.m_word0 >> 32u) & 0xffffu;
+            const auto z = static_cast<uint32_t>(e.m_word1);
+            v.z = fog ? (z >> 4u) & 0xffffffu : z;
+            v.f = fog ? static_cast<uint8_t>(e.m_word1 >> 36u) : fog_latch;
+            draw = draw && ((e.m_word1 >> 47u) & 1u) == 0u;
+        }
+        else
+        {
+            v.y = static_cast<uint32_t>(e.m_word0 >> 16u) & 0xffffu;
+            const auto z = static_cast<uint32_t>(e.m_word0 >> 32u);
+            v.z = fog ? z & 0xffffffu : z;
+            v.f = fog ? static_cast<uint8_t>(e.m_word0 >> 56u) : fog_latch;
+        }
+        if (s.count < needed)
+        {
+            continue;
+        }
+        if constexpr (primitive != 7u)
+        {
+            if (draw)
+            {
+                ps2::gs::gpu::draw(s, s.queue, needed);
+                ++m_draw_count;
+            }
+        }
+        if constexpr (primitive == 2u)
+        {
+            s.queue[0] = s.queue[1];
+            s.count = 1;
+        }
+        else if constexpr (primitive == 4u)
+        {
+            s.queue[0] = s.queue[1];
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+        }
+        else if constexpr (primitive == 5u)
+        {
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+        }
+        else
+        {
+            s.count = 0;
+        }
+    }
+}
+
+size_t c_ee_webgpu_bridge::try_position_run(const s_ee_gif_event* events, size_t count)
+{
+    const auto type = events[0].m_type;
+    if (type != e_ee_gif_event_type::packed && type != e_ee_gif_event_type::reglist)
+    {
+        return 0u;
+    }
+    constexpr size_t max_run = 64u;
+    const size_t limit = std::min(count, max_run);
+    size_t run = 0u;
+    for (; run < limit; ++run)
+    {
+        const auto& e = events[run];
+        const auto reg = e.m_register;
+        if (e.m_type != type || (reg != 4u && reg != 5u && reg != 12u && reg != 13u))
+        {
+            break;
+        }
+    }
+    if (run < 2u)
+    {
+        return 0u;
+    }
+    const auto dispatch = [&]<bool packed>()
+    {
+        switch (m_state.prim & 7u)
+        {
+        case 0u: assemble_positions<0u, packed>(events, run); break;
+        case 1u: assemble_positions<1u, packed>(events, run); break;
+        case 2u: assemble_positions<2u, packed>(events, run); break;
+        case 3u: assemble_positions<3u, packed>(events, run); break;
+        case 4u: assemble_positions<4u, packed>(events, run); break;
+        case 5u: assemble_positions<5u, packed>(events, run); break;
+        case 6u: assemble_positions<6u, packed>(events, run); break;
+        case 7u: assemble_positions<7u, packed>(events, run); break;
+        }
+    };
+    if (type == e_ee_gif_event_type::packed)
+    {
+        dispatch.template operator()<true>();
+    }
+    else
+    {
+        dispatch.template operator()<false>();
+    }
+    ++m_bulk_position_stats.m_runs;
+    m_bulk_position_stats.m_vertices += run;
+    return run;
+}
+
 void c_ee_webgpu_bridge::consume_now(
     const s_ee_gif_event* events, size_t count,
     const uint8_t* data, uint32_t qwc)
@@ -785,6 +932,15 @@ void c_ee_webgpu_bridge::consume_now(
     for (size_t i = 0u; i < count; ++i)
     {
         const auto& e = events[i];
+        if (m_bulk_positions && count - i >= 2u)
+        {
+            const size_t run = try_position_run(events + i, count - i);
+            if (run != 0u)
+            {
+                i += run - 1u;
+                continue;
+            }
+        }
         if (m_vertex_triplets && count - i >= 3u)
         {
             const auto& middle = events[i + 1u];

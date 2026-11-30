@@ -49,6 +49,15 @@ public:
     {
         return m_vertex_triplet_stats;
     }
+    struct s_bulk_position_stats
+    {
+        uint64_t m_runs = 0u;
+        uint64_t m_vertices = 0u;
+    };
+    s_bulk_position_stats bulk_position_stats() const
+    {
+        return m_bulk_position_stats;
+    }
     // Opt-in only, after adapter and any native window are initialized.
     bool enable_async();
     bool worker_healthy() const;
@@ -107,6 +116,9 @@ public:
 private:
     void consume_now(const s_ee_gif_event* events, size_t count,
         const uint8_t* data, uint32_t qwc);
+    template<uint32_t primitive, bool packed>
+    void assemble_positions(const s_ee_gif_event* events, size_t count);
+    size_t try_position_run(const s_ee_gif_event* events, size_t count);
     void vertex_coordinate(const s_ee_gif_event& coordinate);
     bool try_vertex_pair(const s_ee_gif_event& color, const s_ee_gif_event& position,
         const s_ee_gif_event* coordinate = nullptr, bool coordinate_first = false);
@@ -119,6 +131,8 @@ private:
     bool m_packed_direct = false;
     bool m_vertex_pairs = false;
     s_vertex_pair_stats m_vertex_pair_stats{};
+    bool m_bulk_positions = false;
+    s_bulk_position_stats m_bulk_position_stats{};
     bool m_vertex_triplets = false;
     s_vertex_pair_stats m_vertex_triplet_stats{};
     bool m_state_write_reuse = false;
