@@ -241,7 +241,8 @@ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nu
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
-bool g_persistent_decode = false;
+bool g_persistent_decode = false, g_persistent_clut = false;
+std::uint64_t g_persistent_clut_invalidations = 0u;
 constexpr std::uint32_t kPersistentSlots = 8u;
 constexpr std::uint32_t kPersistentSlotWords = 65536u;
 std::uint32_t g_persistent_base = 0u, g_persistent_next = 0u;
@@ -743,6 +744,43 @@ void invalidate_persistent_decodes(const c_vram_block_mask* blocks = nullptr)
     }
 }
 
+// Only these formats read CLUT storage in the shader's convert().
+bool indexed_decode_format(std::uint32_t psm)
+{
+    switch (psm)
+    {
+    case PSMT8: case PSMT8H: case PSMT4: case PSMT4HL: case PSMT4HH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void invalidate_persistent_clut_slot(std::uint32_t slot)
+{
+    if (!g_persistent_decode)
+    {
+        return;
+    }
+    if (!g_persistent_clut)
+    {
+        invalidate_persistent_decodes();
+        return;
+    }
+    for (auto& entry : g_persistent_decodes)
+    {
+        // Key word 3 is TPSM, word 8 is the CLUT slot (or the direct
+        // colour sentinel). The GPU load writes only its destination.
+        if (entry.m_valid && indexed_decode_format(entry.m_key[3]) &&
+            entry.m_key[8] == slot)
+        {
+            entry.m_valid = false;
+            ++g_persistent_invalidations;
+            ++g_persistent_clut_invalidations;
+        }
+    }
+}
+
 void invalidate_persistent_rect(std::uint32_t bp, std::uint32_t bw,
     std::uint32_t psm, std::uint32_t x0, std::uint32_t y0,
     std::uint32_t x1, std::uint32_t y1)
@@ -767,8 +805,11 @@ bool plan_persistent_decode(std::uint32_t* w, std::uint32_t setup,
     {
         return false;
     }
+    const bool direct = g_persistent_clut && !indexed_decode_format(w[14]);
     const std::array<std::uint32_t, 9> key{
-        w[0] & 32768u, w[12], w[13], w[14], w[15], w[16], w[17], w[20], w[22]};
+        w[0] & 32768u, w[12], w[13], w[14], w[15],
+        direct ? 0u : w[16], direct ? 0u : w[17], w[20],
+        direct ? 0xffffffffu : w[22]};
     for (std::uint32_t i = 0u; i < kPersistentSlots; ++i)
     {
         if (g_persistent_decodes[i].m_valid && g_persistent_decodes[i].m_key == key)
@@ -1236,8 +1277,9 @@ void emit_pre() {
             }
             else
             {
-                // CLUT slot contents can be overwritten after ring wrap.
-                invalidate_persistent_decodes();
+                // Invalidate at command-encoding time, before the new
+                // slot content can be used by a subsequent decode.
+                invalidate_persistent_clut_slot(g_pre[k].rec[1]);
             }
         }
         if (clut) g_commands.push_back({kLoadClut, 1, 1, push_params({offset, count})});
@@ -2119,7 +2161,8 @@ std::uint64_t register_resident_textured_batches()
 
 s_persistent_decode_stats persistent_decode_stats()
 {
-    return {g_persistent_hits, g_persistent_misses, g_persistent_invalidations};
+    return {g_persistent_hits, g_persistent_misses, g_persistent_invalidations,
+        g_persistent_clut_invalidations};
 }
 
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
@@ -2515,6 +2558,8 @@ bool init(Mode m) {
     g_persistent_decodes = {};
     g_persistent_next = 0u;
     g_persistent_hits = g_persistent_misses = g_persistent_invalidations = 0u;
+    g_persistent_clut = false;
+    g_persistent_clut_invalidations = 0u;
     if (const char* persistent = std::getenv("PS2_GS_PERSISTENT_DECODE"))
     {
         if (std::strcmp(persistent, "1") == 0)
@@ -2527,8 +2572,20 @@ bool init(Mode m) {
             return false;
         }
     }
-    std::fprintf(stderr, "[gpu] persistent_decode=%u (bounded native-scale pilot)\n",
-        g_persistent_decode ? 1u : 0u);
+    if (const char* clut = std::getenv("PS2_GS_PERSISTENT_CLUT"))
+    {
+        if (std::strcmp(clut, "1") == 0 && g_persistent_decode)
+        {
+            g_persistent_clut = true;
+        }
+        else if (std::strcmp(clut, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_PERSISTENT_CLUT requires 0 or 1 with persistent decode enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] persistent_decode=%u persistent_clut=%u (bounded native-scale pilot)\n",
+        g_persistent_decode ? 1u : 0u, g_persistent_clut ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode)

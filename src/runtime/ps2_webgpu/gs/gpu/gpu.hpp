@@ -86,7 +86,7 @@ std::uint64_t register_resident_batches();
 std::uint64_t register_resident_textured_batches();
 struct s_persistent_decode_stats
 {
-    std::uint64_t m_hits, m_misses, m_invalidations;
+    std::uint64_t m_hits, m_misses, m_invalidations, m_clut_invalidations;
 };
 s_persistent_decode_stats persistent_decode_stats();
 // Diagnostic only; read counts after submitting the last GPU-binned batch.
