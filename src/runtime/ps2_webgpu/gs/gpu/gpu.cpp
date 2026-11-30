@@ -111,6 +111,8 @@ constexpr std::uint32_t kGpuTrianglePrims = 512u;
 constexpr std::uint32_t kGpuTriangleStride = 3u, kGpuTriangleCullStride = 13u;
 constexpr std::uint32_t kDeferredTriangle = 0x80000000u;
 bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
+bool g_subgroup_requested = false, g_subgroup_supported = false, g_subgroup_compact = false;
+std::uint64_t g_subgroup_compactions = 0u;
 bool g_gpu_triangle_setup = false, g_gpu_triangle_cull = false;
 std::uint32_t g_last_bin_tiles = 0u, g_last_bin_stride = 0u;
 std::uint32_t g_gpu_triangle_base = 0u;
@@ -1138,6 +1140,10 @@ void flush_batch() {
                 candidate_tiles, kGpuActiveBase, kGpuIndirectBase, subtiles * subtiles});
             g_commands.push_back({g_gpu_hierarchical ? kCompactTilesParallel : kCompactTiles,
                 1u, 1u, compact_param});
+            if (g_subgroup_compact && g_gpu_hierarchical)
+            {
+                ++g_subgroup_compactions;
+            }
         }
         std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
         const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
@@ -1493,7 +1499,17 @@ void ensure_capacity() {
 bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
 {
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = view(kGsShader);
+    // The portable shader must not contain subgroup builtins or directives.
+    constexpr char marker[] = "// GS_SUBGROUP_EXTENSION";
+    const char* extension = std::strstr(kGsShader, marker);
+    if (!extension)
+    {
+        return false;
+    }
+    const std::string shader = g_subgroup_compact ?
+        std::string("enable subgroups;\n") + kGsShader :
+        std::string(kGsShader, extension);
+    source.code = view(shader.c_str());
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
@@ -1509,7 +1525,8 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
-        cd.compute.entryPoint = view(kEntryPoints[i]);
+        cd.compute.entryPoint = view(i == kCompactTilesParallel && g_subgroup_compact ?
+            "compact_tiles_subgroups" : kEntryPoints[i]);
         WGPUConstantEntry constants[8] = {
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
@@ -2194,6 +2211,54 @@ s_persistent_decode_stats persistent_decode_stats()
         g_persistent_clut_invalidations};
 }
 
+bool subgroup_compaction_active()
+{
+    return g_subgroup_compact;
+}
+
+std::uint64_t gpu_subgroup_compactions()
+{
+    return g_subgroup_compactions;
+}
+
+bool read_gpu_active_tiles(std::vector<std::uint32_t>& active)
+{
+    active.clear();
+    if (!g_gpu_indirect || g_scale != 1u || g_last_bin_tiles == 0u)
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> words(g_last_bin_tiles * g_last_bin_stride);
+    std::array<std::uint32_t, 3> args{};
+    if (!read_back(g_decoded, words.size() * 4u, words.data(),
+            static_cast<std::uint64_t>(kGpuBinBase) * 4u) ||
+        !read_back(g_decoded, sizeof(args), args.data(),
+            static_cast<std::uint64_t>(kGpuIndirectBase) * 4u))
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> expected;
+    for (std::uint32_t tile = 0u; tile < g_last_bin_tiles; ++tile)
+    {
+        if (words[tile * g_last_bin_stride] != 0u)
+        {
+            expected.push_back(tile);
+        }
+    }
+    const auto subtiles = g_raster_tile / g_raster_workgroup;
+    if (args[0] != expected.size() * subtiles * subtiles || args[1] != 1u || args[2] != 1u)
+    {
+        return false;
+    }
+    active.resize(expected.size());
+    if (!active.empty() && !read_back(g_decoded, active.size() * 4u, active.data(),
+            static_cast<std::uint64_t>(kGpuActiveBase) * 4u))
+    {
+        return false;
+    }
+    return active == expected;
+}
+
 bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
 {
     counts.clear();
@@ -2278,12 +2343,33 @@ bool init(Mode m) {
     limits.maxBufferSize = supported.maxBufferSize;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    const WGPUFeatureName timestamp_feature = WGPUFeatureName_TimestampQuery;
-    g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
-    if (g_timestamps) {
-        dd.requiredFeatureCount = 1;
-        dd.requiredFeatures = &timestamp_feature;
+    g_subgroup_requested = false;
+    if (const char* subgroup = std::getenv("PS2_GS_SUBGROUP_COMPACT"))
+    {
+        if (std::strcmp(subgroup, "1") == 0)
+        {
+            g_subgroup_requested = true;
+        }
+        else if (std::strcmp(subgroup, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_SUBGROUP_COMPACT (expected 0 or 1)\n");
+            return false;
+        }
     }
+    g_subgroup_supported = wgpuAdapterHasFeature(adapter, WGPUFeatureName_Subgroups);
+    g_subgroup_compact = g_subgroup_requested && g_subgroup_supported;
+    g_subgroup_compactions = 0u;
+    std::array<WGPUFeatureName, 2> features{};
+    g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
+    if (g_timestamps)
+    {
+        features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
+    }
+    if (g_subgroup_compact)
+    {
+        features[dd.requiredFeatureCount++] = WGPUFeatureName_Subgroups;
+    }
+    dd.requiredFeatures = features.data();
     dd.uncapturedErrorCallbackInfo.callback = on_error;
     bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
@@ -2498,6 +2584,14 @@ bool init(Mode m) {
             return false;
         }
     }
+    if (g_subgroup_requested && !g_gpu_hierarchical)
+    {
+        std::fprintf(stderr, "PS2_GS_SUBGROUP_COMPACT requires hierarchical GPU binning\n");
+        return false;
+    }
+    std::fprintf(stderr, "[gpu] subgroup_compact requested=%u supported=%u active=%u\n",
+        g_subgroup_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
+        g_subgroup_compact ? 1u : 0u);
     g_gpu_triangle_setup = false;
     if (const char* triangle = std::getenv("PS2_GS_GPU_TRIANGLE_SETUP"))
     {

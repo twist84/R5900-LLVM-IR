@@ -80,6 +80,11 @@ std::uint64_t gpu_binning_dispatches();
 std::uint64_t gpu_indirect_dispatches();
 std::uint64_t gpu_coarse_binning_dispatches();
 std::uint64_t gpu_parallel_compaction_dispatches();
+bool subgroup_compaction_active();
+std::uint64_t gpu_subgroup_compactions();
+// Diagnostic only: compare the ordered active map and indirect args
+// against the last submitted fine-bin counts, never used by raster.
+bool read_gpu_active_tiles(std::vector<std::uint32_t>& active);
 std::uint64_t gpu_triangle_setup_dispatches();
 // Owner-thread count of batches admitted to register-resident raster.
 std::uint64_t register_resident_batches();

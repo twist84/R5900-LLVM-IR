@@ -1687,3 +1687,73 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         }
     }
 }
+
+// GS_SUBGROUP_EXTENSION
+// Optional module suffix; the portable module never parses this code.
+// Verify the subgroup lane mapping before using subgroup prefix sums.
+var<workgroup> compact_group_info: array<u32, 64>;
+var<workgroup> compact_group_offsets: array<u32, 64>;
+var<workgroup> compact_layout_ok: u32;
+var<workgroup> compact_total: u32;
+
+@compute @workgroup_size(64)
+fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32) {
+    let begin = lane * 16u;
+    let end = min(begin + 16u, prm(2u));
+    var mask = 0u;
+    for (var tile = begin; tile < end; tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            mask = mask | (1u << (tile - begin));
+        }
+    }
+    let count = countOneBits(mask);
+    let first_lane = subgroupBroadcastFirst(lane);
+    let local_prefix = subgroupExclusiveAdd(count);
+    let group_total = subgroupAdd(count);
+    let layout_ok = subgroupAll(lane == first_lane + sg_lane);
+    compact_prefix[lane] = count;
+    compact_group_info[lane] = select(0u, group_total, sg_lane == 0u) |
+        select(0x80000000u, 0u, layout_ok);
+    workgroupBarrier();
+
+    if (lane == 0u) {
+        var valid = true;
+        var total = 0u;
+        for (var i = 0u; i < 64u; i = i + 1u) {
+            let info = compact_group_info[i];
+            valid = valid && (info & 0x80000000u) == 0u;
+            compact_group_offsets[i] = total;
+            total = total + (info & 0x7fffffffu);
+        }
+        if (!valid) {
+            // Arbitrary/non-contiguous subgroup layout: scan actual
+            // local invocation order, not subgroup invocation order.
+            total = 0u;
+            for (var i = 0u; i < 64u; i = i + 1u) {
+                let n = compact_prefix[i];
+                compact_group_offsets[i] = total;
+                total = total + n;
+            }
+        }
+        compact_layout_ok = select(0u, 1u, valid);
+        compact_total = total;
+    }
+    workgroupBarrier();
+    var out = compact_group_offsets[lane];
+    if (compact_layout_ok != 0u) {
+        out = compact_group_offsets[first_lane] + local_prefix;
+    }
+    for (var bit = 0u; bit < 16u; bit = bit + 1u) {
+        if ((mask & (1u << bit)) != 0u) {
+            decoded[prm(3u) + out] = begin + bit;
+            out = out + 1u;
+        }
+    }
+    if (lane == 0u) {
+        let args = prm(4u);
+        decoded[args] = compact_total * prm(5u);
+        decoded[args + 1u] = 1u;
+        decoded[args + 2u] = 1u;
+    }
+}
