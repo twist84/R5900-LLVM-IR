@@ -1765,8 +1765,10 @@ fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
     }
 }
 
-// Every subgroup elects one invocation to publish its hit reduction.
-// Inactive tail lanes participate with false. No subgroup size assumed.
+// Every subgroup uses its first active invocation to publish its hit
+// reduction. Inactive tail lanes vote false. No subgroup size assumed.
+// BroadcastFirst is supported by the pinned Naga version; subgroupElect
+// is not. The broadcast is unconditional, after all lanes reconverge.
 @compute @workgroup_size(64)
 fn coarse_bins_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
     @builtin(local_invocation_index) lane: u32) {
@@ -1776,7 +1778,8 @@ fn coarse_bins_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
     workgroupBarrier();
     let hit = coarse_primitive_possible(wid, lane);
     let group_hit = subgroupAny(hit);
-    if (subgroupElect() && group_hit) {
+    let leader = subgroupBroadcastFirst(lane);
+    if (lane == leader && group_hit) {
         atomicOr(&coarse_hit, 1u);
     }
     workgroupBarrier();
