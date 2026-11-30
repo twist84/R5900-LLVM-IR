@@ -53,6 +53,11 @@ struct s_uniform_copy_stats
     std::uint64_t m_candidates = 0u, m_admitted = 0u, m_source_words_saved = 0u;
 };
 s_uniform_copy_stats uniform_copy_stats();
+struct s_uniform_snapshot_stats
+{
+    std::uint64_t m_candidates = 0u, m_admitted = 0u, m_words_saved = 0u;
+};
+s_uniform_snapshot_stats uniform_snapshot_stats();
 // Destination is a full GS VRAM buffer; offset and bytes are word-aligned.
 // A failed map never reports successful guest-visible data.
 bool download_checked(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);

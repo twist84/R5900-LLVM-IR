@@ -571,10 +571,12 @@ var<private> snapshot_lo: u32 = 0u;
 var<private> snapshot_hi: u32 = 0u;
 var<private> snapshot_stride: u32 = 1u;
 var<private> snapshot_run: u32 = 1u;
+var<private> snapshot_samples: u32 = 1u;
 
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi && (l.word - snapshot_lo) % snapshot_stride < snapshot_run) {
-        return (scratch[(l.word - snapshot_lo) * SCALE * SCALE + k] >> l.shift) & l.mask;
+        let sample = select(k, 0u, snapshot_samples == 1u);
+        return (scratch[(l.word - snapshot_lo) * snapshot_samples + sample] >> l.shift) & l.mask;
     }
     return load_at(l, k);
 }
@@ -1396,9 +1398,11 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= prm(1u)) {
         return;
     }
-    let run = prm(3u) * SCALE * SCALE;
-    let at = (i / run) * prm(2u) * SCALE * SCALE + i % run;
-    scratch[at] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + at]);
+    let n = select(SCALE * SCALE, 1u, prm(4u) != 0u);
+    let run = prm(3u) * n;
+    let at = (i / run) * prm(2u) * n + i % run;
+    let source = (prm(0u) + at / n) * SCALE * SCALE + at % n;
+    scratch[at] = atomicLoad(&vram[source]);
 }
 
 @compute @workgroup_size(64)
@@ -1655,6 +1659,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     snapshot_hi = prm(6u);
     snapshot_stride = max(prm(7u), 1u);
     snapshot_run = prm(8u);
+    snapshot_samples = select(SCALE * SCALE, 1u, prm(18u) != 0u);
     if (RASTER_RESIDENT != 0u) {
         resident_active = prm(17u) != 0u;
         resident_frame_loaded = false;

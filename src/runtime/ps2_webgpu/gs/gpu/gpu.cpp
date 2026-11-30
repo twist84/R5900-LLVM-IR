@@ -407,14 +407,15 @@ s_block_feedback_stats g_block_feedback_stats{};
 std::vector<std::uint32_t> g_hazard_tables;
 // A set bit means the physical block may contain unequal samples.
 // Uniform uploads preserve a clear bit, but do not clear a dirty bit.
-bool g_uniform_copy = false;
+bool g_uniform_copy = false, g_uniform_snapshot = false;
+s_uniform_snapshot_stats g_uniform_snapshot_stats{};
 c_vram_block_mask g_nonuniform_samples;
 s_uniform_copy_stats g_uniform_copy_stats{};
 
 void mark_nonuniform(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm,
     std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1)
 {
-    if (g_uniform_copy && g_scale > 1u &&
+    if ((g_uniform_copy || g_uniform_snapshot) && g_scale > 1u &&
         !g_nonuniform_samples.add_upload_rect(g_hazard_tables, bp, bw, psm, x0, y0, x1, y1))
     {
         g_nonuniform_samples.fill();
@@ -944,9 +945,44 @@ void plan_decodes(std::uint32_t prims) {
 
 void batch_ranges();
 
-std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run) {
+// Compact only a snapshot whose entire physical bounding span is
+// proven uniform. Include gaps between rows conservatively.
+std::uint32_t emit_snapshot(std::uint32_t lo, std::uint32_t hi,
+    std::uint32_t stride, std::uint32_t run, std::uint32_t rows,
+    std::uint32_t& uniform)
+{
+    uniform = 0u;
+    const std::uint32_t full_words = rows * run * g_scale * g_scale;
+    if (g_uniform_snapshot && g_scale > 1u)
+    {
+        ++g_uniform_snapshot_stats.m_candidates;
+        bool proven = lo < hi && hi <= kMemorySize / 4u;
+        if (proven)
+        {
+            for (std::uint32_t block = lo / 64u; block <= (hi - 1u) / 64u; ++block)
+            {
+                if (g_nonuniform_samples.contains(block))
+                {
+                    proven = false;
+                    break;
+                }
+            }
+        }
+        if (proven)
+        {
+            uniform = 1u;
+            ++g_uniform_snapshot_stats.m_admitted;
+            g_uniform_snapshot_stats.m_words_saved += full_words - rows * run;
+        }
+    }
+    const std::uint32_t words = uniform ? rows * run : full_words;
+    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run, uniform}));
+    return words;
+}
+
+std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run, std::uint32_t& uniform) {
     Batch &b = g_batch;
-    lo = hi = stride = run = 0;
+    lo = hi = stride = run = uniform = 0;
     if (g_batch_reads.empty()) return 0;
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
@@ -1007,18 +1043,14 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
             stride = static_cast<std::uint32_t>(per_row) * 2048u;
             const std::uint32_t rows = static_cast<std::uint32_t>(py1 - py0 + 1);
             hi = lo + (rows - 1) * stride + run;
-            const std::uint32_t words = rows * run * g_scale * g_scale;
-            dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
-            return words;
+            return emit_snapshot(lo, hi, stride, run, rows, uniform);
         }
     }
     lo = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.lo, kMemorySize) / 4);
     hi = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.hi, kMemorySize) / 4);
     if (hi <= lo) return 0;
     stride = run = hi - lo;
-    const std::uint32_t words = (hi - lo) * g_scale * g_scale;
-    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
-    return words;
+    return emit_snapshot(lo, hi, stride, run, 1u, uniform);
 }
 
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
@@ -1191,13 +1223,13 @@ void flush_batch() {
                 ++g_subgroup_compactions;
             }
         }
-        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform;
         const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
-            snapshot_stride, snapshot_run);
+            snapshot_stride, snapshot_run, snapshot_uniform);
         const auto param = push_params({0u, prim_offset, setup_offset,
             candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
             snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
-            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride, resident ? 1u : 0u});
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride, resident ? 1u : 0u, snapshot_uniform});
         // Exact entry count is GPU-resident; zero denotes unavailable in
         // the existing command profile, not an empty tile list.
         note_raster(prims, candidate_tiles, 0u, snapshot);
@@ -1232,10 +1264,10 @@ void flush_batch() {
                 g_tile_bins.write_span(grown + g_tile_bins.header_words(), sp.ty, sp.tx0, sp.tx1, index);
             }
         }
-        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
-        const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform;
+        const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform);
         const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run,
-            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride, resident ? 1u : 0u});
+            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride, resident ? 1u : 0u, snapshot_uniform});
         note_raster(prims, tiles, total, snapshot);
         // Dense lists with few tiles expose too few workgroups to the GPU.
         // Keep the ordered lists and pixel ownership unchanged; only subdivide
@@ -2802,6 +2834,20 @@ bool init(Mode m) {
         g_gpu_triangle_setup ? 1u : 0u, g_gpu_triangle_cull ? 1u : 0u);
     std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
         g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
+    g_uniform_snapshot = false;
+    g_uniform_snapshot_stats = {};
+    if (const char* option = std::getenv("PS2_GS_UNIFORM_SNAPSHOT"))
+    {
+        if (std::strcmp(option, "1") == 0)
+        {
+            g_uniform_snapshot = true;
+        }
+        else if (std::strcmp(option, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_UNIFORM_SNAPSHOT (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_uniform_copy = false;
     g_nonuniform_samples.clear();
     g_uniform_copy_stats = {};
@@ -2935,7 +2981,7 @@ bool init(Mode m) {
         g_persistent_decode ? 1u : 0u, g_persistent_clut ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
-    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse || g_uniform_copy)
+    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse || g_uniform_copy || g_uniform_snapshot)
     {
         g_hazard_tables = std::move(tables);
     }
@@ -3361,13 +3407,16 @@ void local_copy(const State &s) {
     const std::uint32_t dx = static_cast<std::uint32_t>(pos >> 32u) & 0x7ffu;
     const std::uint32_t dy = static_cast<std::uint32_t>(pos >> 48u) & 0x7ffu;
     bool uniform = false;
-    if (g_uniform_copy && g_scale > 1u)
+    if ((g_uniform_copy || g_uniform_snapshot) && g_scale > 1u)
     {
-        ++g_uniform_copy_stats.m_candidates;
+        if (g_uniform_copy)
+        {
+            ++g_uniform_copy_stats.m_candidates;
+        }
         // Bound the pilot to full-word copies within one logical page
         // at each end. No duplicate destination words or partial masks.
         c_vram_block_mask source;
-        uniform = spsm == PSMCT32 && dpsm == PSMCT32 && sbw != 0u && dbw != 0u &&
+        uniform = g_uniform_copy && spsm == PSMCT32 && dpsm == PSMCT32 && sbw != 0u && dbw != 0u &&
             w <= 64u - (sx & 63u) && h <= 32u - (sy & 31u) &&
             w <= 64u - (dx & 63u) && h <= 32u - (dy & 31u) &&
             source.add_upload_rect(g_hazard_tables, sbp, sbw, spsm, sx, sy, sx + w - 1u, sy + h - 1u) &&
@@ -3570,6 +3619,11 @@ bool download_checked(std::uint8_t *memory, std::uint32_t offset, std::uint32_t 
     return true;
 }
 
+s_uniform_snapshot_stats uniform_snapshot_stats()
+{
+    return g_uniform_snapshot_stats;
+}
+
 s_uniform_copy_stats uniform_copy_stats()
 {
     return g_uniform_copy_stats;
@@ -3614,7 +3668,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     invalidate_persistent_decodes();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
-    if (g_uniform_copy)
+    if (g_uniform_copy || g_uniform_snapshot)
     {
         g_nonuniform_samples.clear();
         if (from == to && to > 1u && vram.size() == words * to)
@@ -4102,7 +4156,7 @@ bool change_render_scale(std::uint32_t scale)
     g_vram = vram;
     g_scratch = scratch;
     g_readback = readback;
-    if (g_uniform_copy && (g_scale == 1u || scale == 1u))
+    if ((g_uniform_copy || g_uniform_snapshot) && (g_scale == 1u || scale == 1u))
     {
         g_nonuniform_samples.clear();
     }
