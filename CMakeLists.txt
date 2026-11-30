@@ -9,6 +9,7 @@ set(R5900_WORKSPACE_DIR "${PROJECT_SOURCE_DIR}" CACHE PATH "R5900 workspace for 
 
 option(EE_MSVC_WARNINGS_AS_ERRORS "Treat project MSVC compiler warnings as errors" ON)
 option(EE_CLANG_WARNINGS_AS_ERRORS "Treat project Clang compiler warnings as errors" ON)
+option(EE_ENABLE_PROFILING_SYMBOLS "Emit Windows CodeView/PDB symbols without changing optimisation flags" OFF)
 
 option(EE_ENABLE_OPENPS2BIOS_SOURCE "Enable the patched OpenPS2BIOS source build target" OFF)
 
@@ -1272,6 +1273,30 @@ if(EE_HAVE_LLVM_JIT_TEST)
                 $<TARGET_FILE:ee_mmi1_ir_fixture>)
 endif()
 set_tests_properties(multi_function smoke PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+
+# Apply profiling symbols only to project targets. Existing build types and
+# optimisation flags are retained; do not turn on symbols for dependencies.
+if(EE_ENABLE_PROFILING_SYMBOLS)
+    if(NOT WIN32 OR NOT (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+        message(FATAL_ERROR "EE_ENABLE_PROFILING_SYMBOLS requires a Windows MSVC-compatible toolchain")
+    endif()
+    get_property(EE_SYMBOL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS EE_SYMBOL_TARGETS)
+        get_target_property(target_type ${target} TYPE)
+        if(NOT target_type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+            continue()
+        endif()
+        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/Z7>")
+        else()
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-g;-gcodeview>")
+        endif()
+        if(target_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+            target_link_options(${target} PRIVATE "LINKER:/DEBUG:FULL"
+                "LINKER:/OPT:REF" "LINKER:/OPT:ICF")
+        endif()
+    endforeach()
+endif()
 
 # Apply warning policy only to project targets, not FetchContent raylib/GLFW.
 get_property(EE_PROJECT_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
