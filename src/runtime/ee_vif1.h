@@ -97,6 +97,9 @@ public:
         m_interrupt_callback = callback;
     }
     void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
+    void set_batch_vu1_launches(bool enabled) { m_batch_vu1_launches = enabled; }
+    uint64_t batched_vu1_jobs() const { return m_batched_vu1_jobs; }
+    uint64_t batched_vu1_launches() const { return m_batched_vu1_launches; }
     void set_launch_suffix_profile(bool enabled) { m_launch_suffix_profile = enabled; }
     void write_launch_suffix_profile(FILE* output) const;
     void set_reuse_staged_code(bool enabled) { m_reuse_staged_code = enabled; }
@@ -253,6 +256,7 @@ private:
     void reject_packet(e_reject reason, uint32_t code);
     bool prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc);
     bool advance(s_transaction& tx, c_ee_vu1_worker* worker);
+    void plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint32_t words);
     void profile_launch_suffix(const s_transaction& tx);
     void prepare_following_unpack(s_transaction& tx);
     bool apply_prepared_unpack(s_transaction& tx, uint32_t code);
@@ -310,6 +314,9 @@ private:
     bool m_skip_unchanged_code_commit = false;
     bool m_reuse_staged_code = false;
     bool m_launch_suffix_profile = false;
+    bool m_batch_vu1_launches = false;
+    uint64_t m_batched_vu1_jobs = 0u;
+    uint64_t m_batched_vu1_launches = 0u;
     std::array<uint64_t, 129u> m_launch_suffix_counts{};
     uint64_t m_staged_code_copies = 0u;
     uint64_t m_staged_code_reuses = 0u;

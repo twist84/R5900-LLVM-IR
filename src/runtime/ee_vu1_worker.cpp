@@ -2,7 +2,9 @@
 #include "ee_graphics_batch.h"
 #include "ee_runtime_profile.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <utility>
 
 namespace ee
@@ -134,6 +136,11 @@ void c_ee_vu1_worker::run()
         job->m_issue = {};
         job->m_accepted = false;
         job->m_host_failed = false;
+        job->m_first_accepted = false;
+        job->m_batch_completed = 0u;
+        job->m_extra_launches = 0u;
+        job->m_failed_launch_code = 0u;
+        job->m_attempted_pairs = 0u;
         {
             // The AOT backend's mutable diagnostics are worker-owned.
             // Only report serialization shares this short ownership lock.
@@ -153,6 +160,57 @@ void c_ee_vu1_worker::run()
                     resident.m_state, resident.m_code, resident.m_data,
                     job->m_address, job->m_top, job->m_itop,
                     job->m_path1, &job->m_issue);
+                job->m_first_accepted = job->m_accepted;
+                job->m_attempted_pairs = job->m_issue.m_steps;
+                for (uint32_t index = 0u; job->m_accepted && index < job->m_batch_count; ++index)
+                {
+                    const auto& step = job->m_batch_steps[index];
+                    const uint32_t op = (step.m_code >> 24u) & 0x7fu;
+                    if (op == 0x6cu)
+                    {
+                        const uint32_t first = std::min(step.m_count, 1024u - step.m_destination);
+                        std::memcpy(resident.m_data.data() + step.m_destination * 16u,
+                            step.m_source, first * 16u);
+                        if (first < step.m_count)
+                        {
+                            std::memcpy(resident.m_data.data(), step.m_source + first * 4u,
+                                (step.m_count - first) * 16u);
+                        }
+                    }
+                    else if (op == 0x14u || op == 0x17u)
+                    {
+                        ++job->m_extra_launches;
+                        job->m_failed_launch_code = step.m_code;
+                        job->m_issue = {};
+                        if (op == 0x17u && !resident.m_state.m_initialized)
+                        {
+                            job->m_accepted = false;
+                        }
+                        else
+                        {
+                            const uint32_t address = op == 0x17u ? resident.m_state.m_tpc :
+                                (step.m_code & 0x7ffu) * 8u;
+                            job->m_accepted = c_ee_vu1::run(
+                                resident.m_state, resident.m_code, resident.m_data,
+                                address, step.m_top, step.m_itop, job->m_path1, &job->m_issue);
+                            job->m_attempted_pairs += job->m_issue.m_steps;
+                        }
+                        if (job->m_accepted)
+                        {
+                            job->m_failed_launch_code = 0u;
+                        }
+                    }
+                    else if (op != 0u && op != 1u && op != 4u)
+                    {
+                        // The controller only supplies the explicit whitelist.
+                        job->m_accepted = false;
+                        job->m_host_failed = true;
+                    }
+                    if (job->m_accepted)
+                    {
+                        ++job->m_batch_completed;
+                    }
+                }
             }
             catch (...)
             {

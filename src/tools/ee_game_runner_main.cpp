@@ -4399,6 +4399,24 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
     }
+    std::string vif1_batch_environment;
+    const char* vif1_batch_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_LAUNCHES", &vif1_batch_environment);
+    if (vif1_batch_value != nullptr && *vif1_batch_value != '\0' &&
+        std::strcmp(vif1_batch_value, "0") != 0 &&
+        std::strcmp(vif1_batch_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_LAUNCHES (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_batch_vu1 = async_vu1 && !vu1_deterministic_join &&
+        !vu1_observation_join && vif1_batch_value != nullptr &&
+        std::strcmp(vif1_batch_value, "1") == 0;
+    vif1.set_batch_vu1_launches(vif1_batch_vu1);
+    if (async_vu1)
+    {
+        std::printf("VIF1 batch VU1 launches: %u\n", vif1_batch_vu1 ? 1u : 0u);
+    }
     std::string vif1_suffix_environment;
     const char* vif1_suffix_value = read_host_environment(
         "PS2_VIF1_LAUNCH_SUFFIX_PROFILE", &vif1_suffix_environment);
@@ -10604,6 +10622,9 @@ int main(int argc, char** argv)
     if (async_vu1)
     {
         vif1.write_launch_suffix_profile(stderr);
+        std::fprintf(stderr, "VIF1 batched VU1: jobs=%llu extra_launches=%llu\n",
+            static_cast<unsigned long long>(vif1.batched_vu1_jobs()),
+            static_cast<unsigned long long>(vif1.batched_vu1_launches()));
         std::fprintf(stderr, "VIF1 staged code: copies=%llu reuses=%llu\n",
             static_cast<unsigned long long>(vif1.staged_code_copies()),
             static_cast<unsigned long long>(vif1.staged_code_reuses()));

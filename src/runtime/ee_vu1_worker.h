@@ -73,6 +73,20 @@ private:
         std::make_unique<s_ee_vu1_resident>();
 };
 
+// A bounded plan references only immutable, controller-owned packet words.
+// The transaction retains the vector until collection or blocking cancellation.
+// No guest memory or committed VIF/GIF state is borrowed.
+struct s_ee_vu1_batch_step
+{
+    uint32_t m_code = 0u;
+    uint32_t m_words = 0u;
+    const uint32_t* m_source = nullptr;
+    uint32_t m_destination = 0u;
+    uint32_t m_count = 0u;
+    uint32_t m_top = 0u;
+    uint32_t m_itop = 0u;
+};
+
 // Host-owned job, not a committed VIF transaction. Only the worker
 // mutates it between submit and take. PATH1 can contain an existing
 // staged prefix so XGKICK retains the aggregate packet bound.
@@ -84,6 +98,15 @@ struct s_ee_vu1_job
     uint32_t m_itop = 0u;
     std::vector<uint8_t> m_path1;
     s_ee_vu1_issue m_issue{};
+    static constexpr uint32_t k_max_batch_steps = 64u;
+    static constexpr uint32_t k_max_batch_launches = 8u;
+    std::array<s_ee_vu1_batch_step, k_max_batch_steps> m_batch_steps{};
+    uint32_t m_batch_count = 0u;
+    uint32_t m_batch_completed = 0u;
+    uint32_t m_extra_launches = 0u;
+    uint32_t m_failed_launch_code = 0u;
+    uint64_t m_attempted_pairs = 0u;
+    bool m_first_accepted = false;
     bool m_accepted = false;
     bool m_host_failed = false;
     uint64_t m_execution_ns = 0u;

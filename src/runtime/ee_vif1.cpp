@@ -765,6 +765,93 @@ bool c_ee_vif1::record_command(s_transaction& tx, uint32_t code, uint32_t words)
 // parser or committed VIF machine is touched until publish().
 // Decode only a bounded, input-only suffix while VU1 owns its resident
 // memory. No guest address is dereferenced and no VIF register is changed.
+// Retain one private VU resident across safe same-packet launch sequences.
+// All guest-visible effects remain staged until the original transaction ends.
+// Stop at IRQs, FLUSH, MPG, DIRECT, MSCALF and all unknown/dependent formats.
+void c_ee_vif1::plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint32_t words)
+{
+    job.m_batch_count = 0u;
+    const auto& next = tx.m_next;
+    if (!m_batch_vu1_launches || m_prepare_narrow_unpack || m_launch_suffix_profile ||
+        next.m_vif0 || next.m_mode != 0u || !tx.m_path2.empty() ||
+        !host_little_endian() || (next.m_pending[tx.m_index] & 0x80000000u) != 0u ||
+        ((next.m_pending[tx.m_index] >> 24u) & 0x7fu) == 0x15u)
+    {
+        return;
+    }
+    uint32_t cycle = next.m_cycle;
+    bool dbf = !next.m_dbf;
+    uint32_t tops = next.m_base + (dbf ? next.m_ofst : 0u);
+    uint32_t itops = next.m_itops;
+    uint32_t launches = 1u;
+    uint32_t count = 0u;
+    size_t index = tx.m_index + 1u + words;
+    while (index < next.m_pending.size() && count < job.k_max_batch_steps &&
+           launches < job.k_max_batch_launches)
+    {
+        const uint32_t code = next.m_pending[index];
+        const uint32_t op = (code >> 24u) & 0x7fu;
+        if ((code & 0x80000000u) != 0u)
+        {
+            break;
+        }
+        s_ee_vu1_batch_step step{};
+        step.m_code = code;
+        switch (op)
+        {
+        case 0u:
+            break;
+        case 1u:
+            cycle = code & 0xffffu;
+            break;
+        case 4u:
+            itops = code & 0x3ffu;
+            break;
+        case 0x6cu:
+        {
+            const uint32_t raw_wl = (cycle >> 8u) & 0xffu;
+            const uint32_t wl = raw_wl != 0u ? raw_wl : 256u;
+            if ((cycle & 0xffu) != wl)
+            {
+                return;
+            }
+            step.m_count = (code >> 16u) & 0xffu;
+            if (step.m_count == 0u)
+            {
+                step.m_count = 256u;
+            }
+            step.m_words = step.m_count * 4u;
+            if (step.m_words > next.m_pending.size() - index - 1u)
+            {
+                return;
+            }
+            step.m_source = next.m_pending.data() + index + 1u;
+            step.m_destination = ((code & 0x3ffu) +
+                ((code & 0x8000u) != 0u ? tops : 0u)) & 0x3ffu;
+            break;
+        }
+        case 0x14u:
+        case 0x17u:
+            step.m_top = tops;
+            step.m_itop = itops;
+            dbf = !dbf;
+            tops = next.m_base + (dbf ? next.m_ofst : 0u);
+            ++launches;
+            break;
+        default:
+            return;
+        }
+        job.m_batch_steps[count++] = step;
+        index += 1u + step.m_words;
+        // Only include the prefix ending at a subsequent launch. Leave
+        // trailing commands to the original parser.
+        if (op == 0x14u || op == 0x17u)
+        {
+            job.m_batch_count = count;
+        }
+    }
+}
+
 void c_ee_vif1::profile_launch_suffix(const s_transaction& tx)
 {
     if (!m_launch_suffix_profile)
@@ -949,6 +1036,7 @@ bool c_ee_vif1::advance(s_transaction& tx, c_ee_vu1_worker* worker)
                 next.m_vu1->m_state.m_tpc : (code & 0x7ffu) * 8u;
             job->m_top = next.m_tops;
             job->m_itop = next.m_itops;
+            plan_vu1_batch(tx, *job, words);
             job->m_resident.swap(next.m_vu1);
             job->m_path1.swap(tx.m_path1);
             next.m_code = code;
@@ -1351,17 +1439,50 @@ c_ee_vif1::e_deferred_result c_ee_vif1::resume_deferred(bool wait)
         next.m_vu1.swap(job->m_resident);
         tx.m_path1.swap(job->m_path1);
         tx.m_issue = job->m_issue;
-        if (!job->m_accepted || job->m_host_failed)
-        {
-            tx.m_rejection = e_reject::unsupported_vu_execution;
-            tx.m_rejected_code = code;
-        }
-        else
+        if (job->m_first_accepted)
         {
             complete_vu_start(next);
             ++next.m_commands;
             ++next.m_committed_opcodes[opcode];
             (void)record_command(tx, code, tx.m_waiting_words);
+            // PATH1 grew only inside the worker. Its contiguous range was
+            // recorded above; none of the batched commands emits PATH2.
+            for (uint32_t i = 0u; i < job->m_batch_completed &&
+                 tx.m_rejection == e_reject::none; ++i)
+            {
+                const auto& step = job->m_batch_steps[i];
+                const uint32_t op = (step.m_code >> 24u) & 0x7fu;
+                next.m_code = step.m_code;
+                switch (op)
+                {
+                case 1u: next.m_cycle = step.m_code & 0xffffu; break;
+                case 4u: next.m_itops = step.m_code & 0x3ffu; break;
+                case 0x6cu: next.m_num = 0u; ++next.m_unpack_commands; break;
+                case 0x14u:
+                case 0x17u:
+                    complete_vu_start(next);
+                    ++m_diagnostic.m_vu_start_attempts;
+                    m_diagnostic.m_last_vu_start_code = step.m_code;
+                    break;
+                default: break;
+                }
+                ++next.m_commands;
+                ++next.m_committed_opcodes[op];
+                tx.m_before1 = tx.m_path1.size();
+                tx.m_before2 = tx.m_path2.size();
+                (void)record_command(tx, step.m_code, step.m_words);
+            }
+        }
+        if (!job->m_accepted || job->m_host_failed)
+        {
+            tx.m_rejection = e_reject::unsupported_vu_execution;
+            tx.m_rejected_code = job->m_failed_launch_code != 0u ?
+                job->m_failed_launch_code : code;
+            if (job->m_failed_launch_code != 0u)
+            {
+                ++m_diagnostic.m_vu_start_attempts;
+                m_diagnostic.m_last_vu_start_code = job->m_failed_launch_code;
+            }
         }
         m_spare_job = std::move(job);
         if (advance(tx, m_worker.get()))
@@ -1424,7 +1545,12 @@ void c_ee_vif1::record_worker_job(const s_ee_vu1_job& job, bool discarded)
     p.m_rejected += job.m_accepted ? 0u : 1u;
     p.m_discarded += discarded ? 1u : 0u;
     p.m_host_failures += job.m_host_failed ? 1u : 0u;
-    p.m_pairs += job.m_issue.m_steps;
+    p.m_pairs += job.m_attempted_pairs;
+    if (job.m_extra_launches != 0u)
+    {
+        ++m_batched_vu1_jobs;
+        m_batched_vu1_launches += job.m_extra_launches;
+    }
     p.m_execution_ns += job.m_execution_ns;
     p.m_queue_ns += job.m_started_ns - job.m_submitted_ns;
     p.m_compiled_ns += job.m_compiled_ns;

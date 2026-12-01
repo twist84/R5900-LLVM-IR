@@ -1384,6 +1384,64 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // Multiple launches in one detached job must see the preceding
+    // V4-32 writes, alternate TOPS, retain counters and publish only once.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        batched.set_batch_vu1_launches(true);
+        std::vector<uint32_t> words{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0x030003feu, 0x02000001u, 0x01000101u, 0x14000000u,
+            0x6c028000u, 0x12345678u, 2u, 3u, 4u, 5u, 6u, 7u, 8u,
+            0x04000009u, 0x14000000u,
+            0x6c018000u, 0xabcdef01u, 10u, 11u, 12u, 0x14000000u};
+        while ((words.size() & 3u) != 0u)
+        {
+            words.push_back(0u);
+        }
+        const auto bytes = pack_words(words);
+        using result = ee::c_ee_vif1::e_deferred_result;
+        const auto matches = [&]()
+        {
+            return std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                       ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                std::memcmp(reference.vu1_code(), batched.vu1_code(),
+                       ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes;
+        };
+        if (!check(send(reference, words) && batched.enable_deferred() &&
+                batched.begin_deferred(bytes.data(),
+                    static_cast<uint32_t>(bytes.size() / 16u)) == result::pending &&
+                lane32(batched.vu1_data(), 1023u, 0u) == 0u &&
+                batched.wait_deferred() == result::completed &&
+                matches() && batched.batched_vu1_jobs() == 1u &&
+                batched.batched_vu1_launches() == 2u,
+                "same-packet V4-32 launch batch differed from sequential reference"))
+        {
+            return 1;
+        }
+        auto rejected = words;
+        rejected.back() = 0x09000000u;
+        // A trailing invalid command rejects the whole staged batch.
+        if (!check(!send(reference, rejected) && !send(batched, rejected) &&
+                matches(), "rejected VU1 batch leaked staged data"))
+        {
+            return 1;
+        }
+        if (!check(batched.begin_deferred(bytes.data(),
+                    static_cast<uint32_t>(bytes.size() / 16u)) == result::pending,
+                "batch cancellation setup"))
+        {
+            return 1;
+        }
+        batched.cancel_deferred();
+        if (!check(matches(), "cancelled VU1 batch leaked staged data"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.
