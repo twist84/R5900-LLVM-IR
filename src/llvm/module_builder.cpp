@@ -1946,11 +1946,14 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         }
     } restore{m_current_guest_insn, saved_insn};
 
-    // Only pure COP1 S/W arithmetic/compare/convert chains retain FP
-    // facts. Other opcodes can call runtime observers or memory helpers.
+    // Extend the existing write-through FP cache to direct MTC1/MFC1
+    // transfers in the opt-in arm. MFC1 to V0 can invoke its separate
+    // register observer; retain the original invalidation there.
+    const bool direct_transfer = (m_execution_pilots & 1u) != 0u &&
+        (ins.rs == 4u || (ins.rs == 0u && ins.rt != 2u));
     const bool cache_cop1 = ins.valid == ee::e_ee_valid::VALID &&
         ins.opcode == e_ee_opcode::OP_COP1 &&
-        (ins.rs == 0x10u || ins.rs == 0x14u) && !in_delay_slot;
+        (ins.rs == 0x10u || ins.rs == 0x14u || direct_transfer) && !in_delay_slot;
     if (!cache_cop1)
     {
         clear_cop1_tracking();
@@ -4243,14 +4246,15 @@ void module_builder::emit_block(const std::vector<ee::s_ee_instruction>& block,
         size_t end = i;
         // Bound cloned regions for code size. Short runs keep the
         // original lowering to avoid paying for a new guard.
-        while (end < n && end - i < 16u &&
+        const bool wider_accounting = (m_execution_pilots & 4u) != 0u;
+        while (end < n && end - i < (wider_accounting ? 32u : 16u) &&
                static_cast<int>(end) != ctrl_idx &&
                static_cast<int>(end) != delay_idx &&
                can_count_alu_run(block[end]))
         {
             ++end;
         }
-        if (end - i >= 3u)
+        if (end - i >= (wider_accounting ? 2u : 3u))
         {
             emit_counted_alu_run(block, i, end);
             i = end;
@@ -5070,7 +5074,7 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
         m_out.find("call i32 @ee_vu0_ir_q(") != std::string::npos ||
         m_out.find("call i32 @ee_vu0_ir_misc(") != std::string::npos)
     {
-        append_vu0_macro_ir(m_out);
+        append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
         m_out += k_vu_fmac_ir;
         m_out += k_vu_fmac4_ir;
         m_out += k_vu_q_status_ir;
@@ -6976,7 +6980,7 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
         m_out.find("call i32 @ee_vu0_ir_q(") != std::string::npos ||
         m_out.find("call i32 @ee_vu0_ir_misc(") != std::string::npos)
     {
-        append_vu0_macro_ir(m_out);
+        append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
         m_out += k_vu_fmac_ir;
         m_out += k_vu_fmac4_ir;
         m_out += k_vu_q_status_ir;
