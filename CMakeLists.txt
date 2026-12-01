@@ -425,6 +425,39 @@ if(EE_HOST_RUNTIME_IPO)
     message(STATUS "Host runtime IPO: ee_core iop_cpu ee_game_runner (Release)")
 endif()
 
+# Optional host-only instrumentation PGO, layered over Release IPO.
+# No flags are applied to external guest objects or the separate EE DLL.
+set(EE_HOST_RUNTIME_PGO "OFF" CACHE STRING "Host PGO mode: OFF, GENERATE or USE")
+set_property(CACHE EE_HOST_RUNTIME_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(EE_HOST_RUNTIME_PGO_DATA "" CACHE FILEPATH "Merged host Clang instrumentation profile")
+if(NOT EE_HOST_RUNTIME_PGO STREQUAL "OFF")
+    if(NOT EE_HOST_RUNTIME_IPO OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+       OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        message(FATAL_ERROR "Host PGO requires Clang GNU-style driver and host IPO")
+    endif()
+    if(EE_HOST_RUNTIME_PGO STREQUAL "GENERATE")
+        foreach(target ee_core iop_cpu ee_game_runner)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-fprofile-instr-generate;-fprofile-update=atomic>")
+        endforeach()
+        foreach(target ee_core iop_cpu)
+            target_link_options(${target} INTERFACE "$<$<CONFIG:Release>:-fprofile-instr-generate>")
+        endforeach()
+        target_link_options(ee_game_runner PRIVATE "$<$<CONFIG:Release>:-fprofile-instr-generate>")
+    elseif(EE_HOST_RUNTIME_PGO STREQUAL "USE")
+        if(NOT IS_ABSOLUTE "${EE_HOST_RUNTIME_PGO_DATA}" OR NOT EXISTS "${EE_HOST_RUNTIME_PGO_DATA}")
+            message(FATAL_ERROR "Host PGO requires an existing absolute merged profile path")
+        endif()
+        foreach(target ee_core iop_cpu ee_game_runner)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-fprofile-instr-use=${EE_HOST_RUNTIME_PGO_DATA};-Werror=profile-instr-out-of-date>")
+        endforeach()
+    else()
+        message(FATAL_ERROR "Invalid EE_HOST_RUNTIME_PGO mode")
+    endif()
+    message(STATUS "Host runtime PGO: ${EE_HOST_RUNTIME_PGO} (Release)")
+endif()
+
 set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
     "Static VU1 manifest selected for the current ELF by the parent launcher")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
