@@ -411,6 +411,20 @@ add_test(NAME ee_reached_isa_inventory COMMAND ee_reached_isa_inventory_test)
 add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
+# Host compiler experiment only. Guest AOT inputs remain external native
+# objects, and the generated EE DLL is built by the separate IR pipeline.
+option(EE_HOST_RUNTIME_IPO "Enable Release IPO for the EE/IOP host runtime and runner" OFF)
+if(EE_HOST_RUNTIME_IPO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT ee_host_ipo_supported OUTPUT ee_host_ipo_error LANGUAGES CXX)
+    if(NOT ee_host_ipo_supported)
+        message(FATAL_ERROR "Host runtime IPO unavailable: ${ee_host_ipo_error}")
+    endif()
+    set_property(TARGET ee_core iop_cpu ee_game_runner
+        PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    message(STATUS "Host runtime IPO: ee_core iop_cpu ee_game_runner (Release)")
+endif()
+
 set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
     "Static VU1 manifest selected for the current ELF by the parent launcher")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
