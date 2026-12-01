@@ -97,6 +97,9 @@ public:
         m_interrupt_callback = callback;
     }
     void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
+    void set_reuse_staged_code(bool enabled) { m_reuse_staged_code = enabled; }
+    uint64_t staged_code_copies() const { return m_staged_code_copies; }
+    uint64_t staged_code_reuses() const { return m_staged_code_reuses; }
     void set_prepare_narrow_unpack(bool enabled) { m_prepare_narrow_unpack = enabled; }
     uint64_t prepared_unpack_commands() const { return m_prepared_unpack_commands; }
     uint64_t prepared_unpack_vectors() const { return m_prepared_unpack_vectors; }
@@ -302,6 +305,9 @@ private:
     // during publication. Never skip a copy if the staged snapshot is stale.
     uint64_t m_code_revision = 0u;
     bool m_skip_unchanged_code_commit = false;
+    bool m_reuse_staged_code = false;
+    uint64_t m_staged_code_copies = 0u;
+    uint64_t m_staged_code_reuses = 0u;
     // Direct COP2 launch owns the resident VU1 pipeline independently of DMA.
     std::shared_ptr<s_ee_vu1_execution> m_cmsar1;
     // Host-only transaction storage. Never part of committed VIF state.

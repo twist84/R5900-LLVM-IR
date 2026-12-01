@@ -27,8 +27,32 @@ public:
     c_ee_vu1_resident_slot& operator=(const c_ee_vu1_resident_slot& other)
     {
         *m_value = *other.m_value;
+        m_code_stamp_valid = false;
         return *this;
     }
+
+    // A stamp is meaningful only within one owning VIF controller.
+    // Worker handoff swaps the stamp together with its private allocation.
+    bool snapshot_code(const c_ee_vu1_resident_slot& source, uint64_t revision)
+    {
+        const bool reuse = m_code_stamp_valid && m_code_stamp == revision;
+        if (!reuse)
+        {
+            m_value->m_code = source.m_value->m_code;
+        }
+        m_value->m_data = source.m_value->m_data;
+        m_value->m_state = source.m_value->m_state;
+        stamp_code(revision);
+        return reuse;
+    }
+
+    void stamp_code(uint64_t revision)
+    {
+        m_code_stamp = revision;
+        m_code_stamp_valid = true;
+    }
+
+    void invalidate_code_stamp() { m_code_stamp_valid = false; }
 
     s_ee_vu1_resident& operator*() { return *m_value; }
     const s_ee_vu1_resident& operator*() const { return *m_value; }
@@ -38,9 +62,13 @@ public:
     void swap(c_ee_vu1_resident_slot& other) noexcept
     {
         m_value.swap(other.m_value);
+        std::swap(m_code_stamp, other.m_code_stamp);
+        std::swap(m_code_stamp_valid, other.m_code_stamp_valid);
     }
 
 private:
+    uint64_t m_code_stamp = 0u;
+    bool m_code_stamp_valid = false;
     std::unique_ptr<s_ee_vu1_resident> m_value =
         std::make_unique<s_ee_vu1_resident>();
 };

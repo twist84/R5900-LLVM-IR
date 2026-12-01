@@ -428,6 +428,7 @@ bool c_ee_vif1::execute(
             break;
         case 0x4au: // MPG: 8 bytes per microinstruction
         {
+            machine.m_vu1.invalidate_code_stamp();
             const uint32_t count = num != 0u ? num : 256u;
             c_runtime_profile_scope profile_scope(e_runtime_profile_id::vif1_mpg, count);
             for (uint32_t i = 0u; i < count; ++i)
@@ -641,9 +642,26 @@ bool c_ee_vif1::prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc)
         return false;
     }
     auto& next = tx.m_next;
-    next = m_machine;
+    if (m_reuse_staged_code && m_vu0 == nullptr)
+    {
+        static_cast<s_machine_fields&>(next) =
+            static_cast<const s_machine_fields&>(m_machine);
+        if (next.m_vu1.snapshot_code(m_machine.m_vu1, m_code_revision))
+        {
+            ++m_staged_code_reuses;
+        }
+        else
+        {
+            ++m_staged_code_copies;
+        }
+    }
+    else
+    {
+        next = m_machine;
+    }
     next.m_vif0 = m_vu0 != nullptr;
-    tx.m_can_skip_code_commit = m_skip_unchanged_code_commit && !next.m_vif0;
+    tx.m_can_skip_code_commit =
+        (m_skip_unchanged_code_commit || m_reuse_staged_code) && !next.m_vif0;
     tx.m_code_revision = m_code_revision;
     if (next.m_vif0)
     {
@@ -1066,6 +1084,12 @@ bool c_ee_vif1::publish(s_transaction& tx)
     {
         m_machine = std::move(next);
         ++m_code_revision;
+    }
+    if (m_reuse_staged_code && m_vu0 == nullptr)
+    {
+        // The staged allocation contains exactly the published code.
+        // Rejected/cancelled MPG never reaches this point.
+        next.m_vu1.stamp_code(m_code_revision);
     }
     if (m_vu0 != nullptr)
     {

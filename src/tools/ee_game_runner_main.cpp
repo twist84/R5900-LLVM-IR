@@ -4399,6 +4399,24 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
     }
+    std::string vif1_staged_code_environment;
+    const char* vif1_staged_code_value = read_host_environment(
+        "PS2_VIF1_REUSE_STAGED_CODE", &vif1_staged_code_environment);
+    if (vif1_staged_code_value != nullptr && *vif1_staged_code_value != '\0' &&
+        std::strcmp(vif1_staged_code_value, "0") != 0 &&
+        std::strcmp(vif1_staged_code_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_REUSE_STAGED_CODE (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_reuse_staged_code = async_vu1 && !vu1_deterministic_join &&
+        !vu1_observation_join && vif1_staged_code_value != nullptr &&
+        std::strcmp(vif1_staged_code_value, "1") == 0;
+    vif1.set_reuse_staged_code(vif1_reuse_staged_code);
+    if (async_vu1)
+    {
+        std::printf("VIF1 reuse staged code: %u\n", vif1_reuse_staged_code ? 1u : 0u);
+    }
     std::string vu1_unpack_prepare_environment;
     const char* vu1_unpack_prepare_value = read_host_environment(
         "PS2_VIF1_PREPARE_NARROW_UNPACK", &vu1_unpack_prepare_environment);
@@ -10573,6 +10591,9 @@ int main(int argc, char** argv)
     }
     if (async_vu1)
     {
+        std::fprintf(stderr, "VIF1 staged code: copies=%llu reuses=%llu\n",
+            static_cast<unsigned long long>(vif1.staged_code_copies()),
+            static_cast<unsigned long long>(vif1.staged_code_reuses()));
         std::fprintf(stderr, "VIF1 prepared narrow UNPACK: commands=%llu vectors=%llu\n",
             static_cast<unsigned long long>(vif1.prepared_unpack_commands()),
             static_cast<unsigned long long>(vif1.prepared_unpack_vectors()));
@@ -11432,7 +11453,13 @@ int main(int argc, char** argv)
             cpu.m_cop0[ee::COP0_Status], cpu.m_pc);
         return 3;
     }
-    if (status == 1u && remaining == 0)
+    // An accepted HOST_YIELD can consume the final dispatch just like
+    // an ordinary native return. Do not report a watchdog failure unless
+    // the actual no-progress cap was reached.
+    if (remaining == 0 && (status == 1u ||
+        (status == 0u && reason == static_cast<uint32_t>(
+            ee::e_ee_exit_reason::EE_EXIT_HOST_YIELD) &&
+         loop_yield_budget.without_progress() < loop_yield_resumes)))
     {
         std::fprintf(stderr, "dispatch budget exhausted; resume or raise the limit\n");
         return 4;

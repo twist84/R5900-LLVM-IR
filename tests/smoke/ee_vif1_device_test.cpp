@@ -1336,6 +1336,54 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // A private code stamp is invalidated by MPG, committed MMIO writes,
+    // and reset. Worker ownership transfers the stamp with the bank.
+    {
+        ee::c_ee_vif1 reference{}, cached{};
+        cached.set_reuse_staged_code(true);
+        if (!check(cached.enable_deferred(), "code snapshot worker setup"))
+        {
+            return 1;
+        }
+        const std::vector<uint32_t> upload{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper, 0u, 0u, 0u};
+        const std::vector<uint32_t> launch{0x14000000u, 0u, 0u, 0u};
+        const auto compare = [&](const std::vector<uint32_t>& words)
+        {
+            return send(reference, words) && send(cached, words) &&
+                std::memcmp(reference.vu1_code(), cached.vu1_code(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                std::memcmp(reference.vu1_data(), cached.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    cached.diagnostic().m_committed_opcodes;
+        };
+        if (!check(compare(upload) && compare(launch) && compare(launch) &&
+                cached.staged_code_reuses() != 0u,
+                "unchanged private code snapshot did not reuse") ||
+            !check(!send(reference, {0x4a010010u, 0u, 0u, 0x09000000u}) &&
+                !send(cached, {0x4a010010u, 0u, 0u, 0x09000000u}) &&
+                compare(launch), "rejected MPG leaked stale private code"))
+        {
+            return 1;
+        }
+        const ee::s_ee_u128 code{0x11223344u, 0u};
+        const uint32_t address = ee::c_ee_vif1::k_vu1_code_base + 0x80u;
+        if (!check(ee::c_ee_vif1::mmio_write(&reference, address, 4u, &code) &&
+                ee::c_ee_vif1::mmio_write(&cached, address, 4u, &code) &&
+                compare(launch), "MMIO code revision did not invalidate snapshot"))
+        {
+            return 1;
+        }
+        reference.reset();
+        cached.reset();
+        if (!check(compare(upload) && compare(launch),
+                "full reset did not invalidate private code snapshot"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.
