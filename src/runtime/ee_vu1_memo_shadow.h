@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <list>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,10 @@ public:
     static constexpr std::array<size_t, 4> k_capacities{16u, 64u, 256u, 1024u};
     static constexpr size_t k_payload_budget = 64u * 1024u * 1024u;
     static constexpr size_t k_entry_budget = 128u * 1024u;
+
+    c_vu1_memo_shadow() = default;
+    c_vu1_memo_shadow(const c_vu1_memo_shadow&) = delete;
+    c_vu1_memo_shadow& operator=(const c_vu1_memo_shadow&) = delete;
 
     static uint64_t elapsed(t_clock::time_point start)
     {
