@@ -4399,6 +4399,24 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
     }
+    std::string vu1_unpack_prepare_environment;
+    const char* vu1_unpack_prepare_value = read_host_environment(
+        "PS2_VIF1_PREPARE_NARROW_UNPACK", &vu1_unpack_prepare_environment);
+    if (vu1_unpack_prepare_value != nullptr && *vu1_unpack_prepare_value != '\0' &&
+        std::strcmp(vu1_unpack_prepare_value, "0") != 0 &&
+        std::strcmp(vu1_unpack_prepare_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_PREPARE_NARROW_UNPACK (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_unpack_prepare = async_vu1 && !vu1_deterministic_join &&
+        !vu1_observation_join && vu1_unpack_prepare_value != nullptr &&
+        std::strcmp(vu1_unpack_prepare_value, "1") == 0;
+    vif1.set_prepare_narrow_unpack(vu1_unpack_prepare);
+    if (async_vu1)
+    {
+        std::printf("VIF1 prepare narrow UNPACK: %u\n", vu1_unpack_prepare ? 1u : 0u);
+    }
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
         "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
@@ -10552,6 +10570,12 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(ipu.bad_codes()),
                 ipu.busy() ? 1 : 0);
         }
+    }
+    if (async_vu1)
+    {
+        std::fprintf(stderr, "VIF1 prepared narrow UNPACK: commands=%llu vectors=%llu\n",
+            static_cast<unsigned long long>(vif1.prepared_unpack_commands()),
+            static_cast<unsigned long long>(vif1.prepared_unpack_vectors()));
     }
     if (!pad0_script.empty() && iop_kernel != nullptr)
     {

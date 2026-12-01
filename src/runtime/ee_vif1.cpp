@@ -556,6 +556,7 @@ void c_ee_vif1::s_transaction::acquire()
     m_before1 = 0u;
     m_before2 = 0u;
     m_waiting_words = 0u;
+    m_prepared_unpack_count = 0u;
     m_issue = {};
     m_rejection = e_reject::none;
     m_rejected_code = 0u;
@@ -744,6 +745,97 @@ bool c_ee_vif1::record_command(s_transaction& tx, uint32_t code, uint32_t words)
 
 // Returns false only after dispatching a detached VU1 job. No GIF
 // parser or committed VIF machine is touched until publish().
+// Decode only a bounded, input-only suffix while VU1 owns its resident
+// memory. No guest address is dereferenced and no VIF register is changed.
+void c_ee_vif1::prepare_following_unpack(s_transaction& tx)
+{
+    tx.m_prepared_unpack_count = 0u;
+    const auto& next = tx.m_next;
+    if (!m_prepare_narrow_unpack || next.m_vif0 || next.m_mode != 0u ||
+        !host_little_endian())
+    {
+        return;
+    }
+    size_t index = tx.m_index + 1u + tx.m_waiting_words;
+    uint32_t cycle = next.m_cycle;
+    for (unsigned lookahead = 0u; lookahead < 8u && index < next.m_pending.size();
+         ++lookahead, ++index)
+    {
+        const uint32_t code = next.m_pending[index];
+        const uint32_t op = (code >> 24u) & 0x7fu;
+        if ((code & 0x80000000u) != 0u)
+        {
+            break;
+        }
+        if (op == 0x00u)
+        {
+            continue;
+        }
+        if (op == 0x01u)
+        {
+            cycle = code & 0xffffu;
+            continue;
+        }
+        const uint32_t wl = ((cycle >> 8u) & 0xffu) != 0u ?
+            (cycle >> 8u) & 0xffu : 256u;
+        if ((op != 0x6du && op != 0x6eu) || (cycle & 0xffu) != wl)
+        {
+            break;
+        }
+        const uint32_t num = (code >> 16u) & 0xffu;
+        const uint32_t count = num != 0u ? num : 256u;
+        const uint32_t words = count * (op == 0x6du ? 2u : 1u);
+        if (words > next.m_pending.size() - index - 1u)
+        {
+            break;
+        }
+        const bool unsigned_value = (code & 0x4000u) != 0u;
+        const auto decode = op == 0x6du
+            ? (unsigned_value ? unpack_v4_narrow<16, true> : unpack_v4_narrow<16, false>)
+            : (unsigned_value ? unpack_v4_narrow<8, true> : unpack_v4_narrow<8, false>);
+        decode(reinterpret_cast<const uint8_t*>(next.m_pending.data() + index + 1u),
+            tx.m_prepared_unpack.data(), count);
+        tx.m_prepared_unpack_index = index;
+        tx.m_prepared_unpack_count = count;
+        break;
+    }
+}
+
+// The worker result is already collected. Compute TOPS and wrap using
+// the actual post-launch VIF state, and apply writes in original order.
+bool c_ee_vif1::apply_prepared_unpack(s_transaction& tx, uint32_t code)
+{
+    const uint32_t count = tx.m_prepared_unpack_count;
+    if (count == 0u || tx.m_prepared_unpack_index != tx.m_index)
+    {
+        return false;
+    }
+    auto& next = tx.m_next;
+    uint32_t start = code & 0x3ffu;
+    if ((code & 0x8000u) != 0u)
+    {
+        start += next.m_tops;
+    }
+    start &= 0x3ffu;
+    const uint32_t first = std::min(count, 1024u - start);
+    auto* data = next.m_vu1->m_data.data();
+    std::memcpy(data + start * 16u, tx.m_prepared_unpack.data(), first * 16u);
+    if (first < count)
+    {
+        std::memcpy(data, tx.m_prepared_unpack.data() + first * 16u,
+            (count - first) * 16u);
+    }
+    next.m_code = code;
+    next.m_num = 0u;
+    ++next.m_unpack_commands;
+    ++next.m_commands;
+    ++next.m_committed_opcodes[(code >> 24u) & 0x7fu];
+    ++m_prepared_unpack_commands;
+    m_prepared_unpack_vectors += count;
+    tx.m_prepared_unpack_count = 0u;
+    return true;
+}
+
 bool c_ee_vif1::advance(s_transaction& tx, c_ee_vu1_worker* worker)
 {
     auto& next = tx.m_next;
@@ -809,6 +901,7 @@ bool c_ee_vif1::advance(s_transaction& tx, c_ee_vu1_worker* worker)
                 ++m_worker_profile.m_submitted;
                 m_native_interval_start = handoff;
                 tx.m_waiting_words = words;
+                prepare_following_unpack(tx);
                 return false;
             }
             next.m_vu1.swap(job->m_resident);
@@ -820,7 +913,8 @@ bool c_ee_vif1::advance(s_transaction& tx, c_ee_vu1_worker* worker)
             break;
         }
 
-        if (!execute(next, code, next.m_pending.data() + tx.m_index + 1u,
+        if (!apply_prepared_unpack(tx, code) &&
+            !execute(next, code, next.m_pending.data() + tx.m_index + 1u,
                      tx.m_path2, tx.m_path1, &tx.m_issue, &tx.m_rejection))
         {
             tx.m_rejected_code = code;

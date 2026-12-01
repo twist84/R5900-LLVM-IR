@@ -97,6 +97,9 @@ public:
         m_interrupt_callback = callback;
     }
     void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
+    void set_prepare_narrow_unpack(bool enabled) { m_prepare_narrow_unpack = enabled; }
+    uint64_t prepared_unpack_commands() const { return m_prepared_unpack_commands; }
+    uint64_t prepared_unpack_vectors() const { return m_prepared_unpack_vectors; }
     void reset();
     bool consume(const uint8_t* data, uint32_t qwc);
     const s_diagnostic& diagnostic() const
@@ -227,6 +230,10 @@ private:
         size_t m_before1 = 0u;
         size_t m_before2 = 0u;
         uint32_t m_waiting_words = 0u;
+        // Input-only decoded vectors; the detached worker never sees this buffer.
+        std::array<uint8_t, 256u * 16u> m_prepared_unpack;
+        size_t m_prepared_unpack_index = 0u;
+        uint32_t m_prepared_unpack_count = 0u;
         s_ee_vu1_issue m_issue{};
         e_reject m_rejection = e_reject::none;
         uint32_t m_rejected_code = 0u;
@@ -241,6 +248,8 @@ private:
     void reject_packet(e_reject reason, uint32_t code);
     bool prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc);
     bool advance(s_transaction& tx, c_ee_vu1_worker* worker);
+    void prepare_following_unpack(s_transaction& tx);
+    bool apply_prepared_unpack(s_transaction& tx, uint32_t code);
     bool record_command(s_transaction& tx, uint32_t code, uint32_t words);
     bool publish(s_transaction& tx);
     e_deferred_result resume_deferred(bool wait);
@@ -331,6 +340,9 @@ private:
         uint64_t m_native_completed_at_entry = 0u;
         uint64_t m_native_completed_at_exit = 0u;
     } m_worker_profile{};
+    bool m_prepare_narrow_unpack = false;
+    uint64_t m_prepared_unpack_commands = 0u;
+    uint64_t m_prepared_unpack_vectors = 0u;
     bool m_native_overlap_profile = true;
     bool m_native_executing = false;
     uint64_t m_native_interval_start = 0u;

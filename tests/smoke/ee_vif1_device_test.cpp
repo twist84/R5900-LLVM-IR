@@ -1278,6 +1278,64 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // Input-only lookahead must preserve signedness, TOPS after DBF toggle,
+    // wraparound, command counters and transactional publication.
+    for (const uint32_t op : {0x6du, 0x6eu})
+    {
+        for (const bool unsigned_value : {false, true})
+        {
+            ee::c_ee_vif1 reference{}, prepared{};
+            prepared.set_prepare_narrow_unpack(true);
+            std::vector<uint32_t> words{
+                0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+                0x030003feu, 0x02000001u, 0x14000000u, 0u, 0x01000101u,
+                (op << 24u) | 0x00028000u | (unsigned_value ? 0x4000u : 0u),
+                0x80ff017fu, 0x03020100u};
+            if (op == 0x6du)
+            {
+                words.push_back(0x8000ffffu);
+                words.push_back(0x7fff0001u);
+            }
+            while ((words.size() & 3u) != 0u)
+            {
+                words.push_back(0u);
+            }
+            const auto bytes = pack_words(words);
+            using result = ee::c_ee_vif1::e_deferred_result;
+            if (!check(send(reference, words) && prepared.enable_deferred() &&
+                    prepared.begin_deferred(bytes.data(),
+                        static_cast<uint32_t>(bytes.size() / 16u)) == result::pending &&
+                    prepared.prepared_unpack_commands() == 0u &&
+                    lane32(prepared.vu1_data(), 1023u, 0u) == 0u &&
+                    prepared.wait_deferred() == result::completed &&
+                    prepared.prepared_unpack_commands() == 1u &&
+                    prepared.prepared_unpack_vectors() == 2u &&
+                    std::memcmp(reference.vu1_data(), prepared.vu1_data(),
+                        ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                    reference.diagnostic().m_committed_opcodes ==
+                        prepared.diagnostic().m_committed_opcodes,
+                    "prepared narrow UNPACK differed from sequential reference"))
+            {
+                return 1;
+            }
+            // A cancelled suffix must not publish decoded data.
+            if (!check(prepared.begin_deferred(bytes.data(),
+                        static_cast<uint32_t>(bytes.size() / 16u)) == result::pending,
+                    "prepared narrow UNPACK cancellation setup"))
+            {
+                return 1;
+            }
+            prepared.cancel_deferred();
+            if (!check(prepared.prepared_unpack_commands() == 1u &&
+                    std::memcmp(reference.vu1_data(), prepared.vu1_data(),
+                        ee::c_ee_vif1::k_vu1_memory_size) == 0,
+                    "cancelled prepared UNPACK leaked staged data"))
+            {
+                return 1;
+            }
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.
