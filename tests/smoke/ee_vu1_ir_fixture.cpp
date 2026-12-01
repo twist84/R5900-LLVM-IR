@@ -358,6 +358,32 @@ int main(int argc, char** argv)
         append((0x1cu << 25u) | (8u << 16u));
         append(scalar(0x38u, 21u, 22u, 0u, 0u)); // E drain
     }
+    const bool p_case = std::strcmp(argv[2], "p") == 0;
+    if (p_case)
+    {
+        const auto special = [](uint32_t index, uint32_t ft, uint32_t mask)
+        {
+            return 0x80000000u | (mask << 21u) | (ft << 16u) |
+                ((index >> 2u) << 6u) | 0x3cu | (index & 3u);
+        };
+        append(special(0x64u, 26u, 15u)); // initial P
+        append(special(0x70u, 0u, 0u));  // ESADD VF0.xyz = 0, 11 cycles
+        append(special(0x64u, 27u, 15u)); // pending P is not yet visible
+        append(special(0x7bu, 0u, 0u));  // WAITP
+        append(special(0x64u, 28u, 15u));
+        append((0x08u << 25u) | (13u << 16u) | 3u);
+        // Back edge and branch-delay pair must join readiness bounds.
+        append(special(0x70u, 0u, 0u));
+        append(integer(0x32u, 31u, 13u, 13u));
+        append((0x29u << 25u) | (13u << 11u) | 0x7fdu);
+        append(special(0x64u, 29u, 15u));
+        for (uint32_t n = 0u; n < 56u; ++n)
+        {
+            append(k_nop);
+        }
+        append(special(0x64u, 30u, 15u)); // natural P retirement
+        append(special(0x70u, 0u, 0u)); // final drain
+    }
     const bool random_case = std::strcmp(argv[2], "random") == 0;
     if (random_case)
     {
@@ -468,13 +494,14 @@ int main(int argc, char** argv)
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
     const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness);
-    if (scalar_readiness && q_case)
+    if (scalar_readiness && (q_case || p_case))
     {
         const auto baseline = ee::vu1_lift_program_ir(code, start);
-        const auto count_sync = [](const std::string& ir)
+        const auto count_sync = [q_case](const std::string& ir)
         {
+            const char* marker = q_case ? "call void @vu_q_sync(" : "call void @vu_scalar_sync(";
             size_t count = 0u;
-            for (size_t pos = 0u; (pos = ir.find("call void @vu_q_sync(", pos)) != std::string::npos; ++pos)
+            for (size_t pos = 0u; (pos = ir.find(marker, pos)) != std::string::npos; ++pos)
             {
                 ++count;
             }
@@ -485,7 +512,7 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    if (program.m_ir.empty() || (program.m_steps == 0u) != (branches || flag_case || q_case) ||
+    if (program.m_ir.empty() || (program.m_steps == 0u) != (branches || flag_case || q_case || p_case) ||
         program.m_writes_data != (conversion_case || acc_case || flag_case || q_case ||
             std::strcmp(argv[2], "stores") == 0))
     {
@@ -541,7 +568,7 @@ int main(int argc, char** argv)
     std::vector<uint8_t> path1;
     if (!ee::c_ee_vu1::run(state, code, data, start, 0x12345u, 0x23456u,
             path1, &issue) || !path1.empty() ||
-        (!branches && !flag_case && !q_case && (issue.m_steps != program.m_steps ||
+        (!branches && !flag_case && !q_case && !p_case && (issue.m_steps != program.m_steps ||
             issue.m_cycles != program.m_cycles || state.m_tpc != program.m_next_pc)))
     {
         return 1;

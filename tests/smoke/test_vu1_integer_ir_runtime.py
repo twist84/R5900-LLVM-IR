@@ -227,11 +227,11 @@ def main():
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
-        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "random"):
+        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random"):
             path = pathlib.Path(directory) / f"{case}.ll"
-            readiness = case == "q-readiness"
+            readiness = case.endswith("-readiness")
             if readiness:
-                case = "q"
+                case = case.removesuffix("-readiness")
             expected = list(map(int, subprocess.check_output(
                 [sys.argv[1], str(path), case] + (["--scalar-readiness"] if readiness else []),
                 text=True).split()))
@@ -346,11 +346,19 @@ def main():
                 cycles = ctypes.c_uint32(0)
                 last_pc = ctypes.c_uint32(0)
                 acc_overflow = ctypes.c_uint32(0)
+                # ESADD fixture only reads canonical VF0.xyz. Share
+                # the interpreter's exact zero result and 11-cycle latency.
+                efu = None
+                if case == "p":
+                    def esadd(index, component, x, y, z, w):
+                        assert (index, component, x, y, z, w) == (0x70, 0, 0, 0, 0, 0x3f800000)
+                        return 11 << 32
+                    efu = ctypes.CFUNCTYPE(ctypes.c_uint64, *([ctypes.c_uint32] * 6))(esadd)
                 steps = function(vi, ctypes.byref(immediate), ctypes.byref(tpc),
                                  0x12345, 0x23456, vf, ctypes.byref(q),
                                  ctypes.byref(mac), ctypes.byref(status), data,
                                  ctypes.byref(cycles), ctypes.byref(last_pc), acc, ctypes.byref(clip), None, None,
-                                 ctypes.byref(p), ctypes.byref(r), None, ctypes.byref(acc_overflow))
+                                 ctypes.byref(p), ctypes.byref(r), efu, ctypes.byref(acc_overflow))
                 actual = [steps, cycles.value, tpc.value, immediate.value, last_pc.value,
                           *vi, *vf, mac.value, status.value, clip.value, q.value, p.value, r.value, *acc, acc_overflow.value, *data]
                 assert actual == expected, (case, opt, actual, expected)
