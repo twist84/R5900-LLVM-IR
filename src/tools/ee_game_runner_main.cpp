@@ -4134,6 +4134,7 @@ int main(int argc, char** argv)
     const bool profile_ee_phases = ee_phase_profile_value != nullptr &&
         std::strcmp(ee_phase_profile_value, "1") == 0;
     uint64_t ee_phase_attempt = 0u;
+    uint64_t ee_outer_turn = 0u;
     std::string ee_idle_lookup_environment;
     const char* ee_idle_lookup_value = read_host_environment(
         "PS2_EE_SKIP_INELIGIBLE_IDLE_LOOKUP", &ee_idle_lookup_environment);
@@ -4960,6 +4961,18 @@ int main(int argc, char** argv)
 
     while (remaining != 0)
     {
+        // Outer turns include HLE continuations and are sampled separately
+        // from native attempts. Stop scopes before device service, periodic
+        // report serialization and native invocation; those have their own
+        // accounting. RAII closes a partial sample on early exit/continue.
+        const bool sample_outer = profile_ee_phases &&
+            ee::g_runtime_profile.m_enabled &&
+            ee::runtime_profile_sample_ee_attempt(ee_outer_turn++);
+        std::optional<ee::c_runtime_profile_scope> outer_scope;
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_loop_admission);
+        }
         if (pad_poll.failed())
         {
             pad_poll.summary(stderr);
@@ -4996,6 +5009,7 @@ int main(int argc, char** argv)
             }
             if (cycle != runtime.m_ee_cycle_scheduler.current_cycle())
             {
+                outer_scope.reset();
                 const auto device_result = service_devices();
                 if (device_result == e_device_service::failed)
                 {
@@ -5012,6 +5026,7 @@ int main(int argc, char** argv)
         // elapsed EE cycle, including polling, timer, and idle periods.
         // Dividing by eight is reference compatibility timing, not an
         // assertion of verified R5900 cycle accuracy.
+        outer_scope.reset();
         const bool measure_iop = report_path != nullptr && report_boundary_timing;
         std::optional<ee::c_runtime_profile_scope> iop_profile_scope;
         if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
@@ -5318,6 +5333,10 @@ int main(int argc, char** argv)
             iop_time_ns += iop_duration_ns;
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_irq_admission);
+        }
         // Kernel HLE services completed device interrupts before handing
         // control back to its main thread. There is no synthetic DMA
         // status: only actual masked D_STAT completion bits can enter here.
@@ -5382,6 +5401,7 @@ int main(int argc, char** argv)
             enter_irq_callback(irq_callback_handlers[irq_callback_index++]);
             continue;
         }
+        outer_scope.reset();
         if (report_path != nullptr &&
             (report_snapshot_milliseconds != 0u
                 ? (report_clock_cadence.poll() &&
@@ -5561,6 +5581,10 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_entry_prepare);
+        }
         const uint32_t from_pc = cpu.m_pc;
         if (state_trace_first != 0u && dispatched + 1u >= state_trace_first &&
             dispatched + 1u <= state_trace_last)
@@ -5974,6 +5998,7 @@ int main(int argc, char** argv)
                 }
             }
         }
+        outer_scope.reset();
         bool hot_expand_budget_reached = false;
         for (;;)
         {
@@ -6470,6 +6495,10 @@ int main(int argc, char** argv)
                 replacement.string().c_str());
             std::fflush(stdout);
         }
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_dispatch_account);
+        }
         if (hot_expand_budget_reached)
         {
             break;
@@ -6621,6 +6650,7 @@ int main(int argc, char** argv)
         {
             break;
         }
+        outer_scope.reset();
         const auto device_result = service_devices();
         if (device_result == e_device_service::failed)
         {
@@ -6781,6 +6811,10 @@ int main(int argc, char** argv)
                         out_pc, exit_name(reason), reason, status);
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_exit_route);
+        }
         // Each HOST_YIELD has committed its original guest branch,
         // delay slot and register writes. Bound subsequent native
         // watchdog resumes until a *real* GS field, GIF write, or IOP
@@ -6989,6 +7023,7 @@ int main(int argc, char** argv)
             break;
         }
 
+        outer_scope.reset();
         const auto intc_result = service_intc(reason);
         if (intc_result == e_intc_service::failed)
         {

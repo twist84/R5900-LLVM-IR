@@ -272,6 +272,60 @@ int main()
             return 24;
         }
     }
+    // Outer-turn measurements are independent of native attempt samples.
+    // Partial turns (continue/break) must close the optional scope, and
+    // nested work must remain accounted for exactly once.
+    ee::runtime_profile_begin(true);
+    for (uint32_t turn = 0u; turn < 3u; ++turn)
+    {
+        std::optional<ee::c_runtime_profile_scope> outer;
+        outer.emplace(e_runtime_profile_id::ee_sampled_loop_admission);
+        {
+            ee::c_runtime_profile_scope child(e_runtime_profile_id::vif1_deferred_resume);
+        }
+        if (turn == 0u)
+        {
+            continue;
+        }
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_irq_admission);
+        if (turn == 1u)
+        {
+            continue;
+        }
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_entry_prepare);
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_dispatch_account);
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_exit_route);
+        break;
+    }
+    {
+        const auto& profile = ee::g_runtime_profile;
+        const auto& counters = profile.m_counters;
+        const auto& admission = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_loop_admission)];
+        const auto& deferred = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::vif1_deferred_resume)];
+        const auto& irq = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_irq_admission)];
+        const auto& prepare = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_entry_prepare)];
+        const auto& account = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_dispatch_account)];
+        const auto& route = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_exit_route)];
+        if (profile.m_active != nullptr || admission.m_calls != 3u ||
+            deferred.m_calls != 3u || irq.m_calls != 2u || prepare.m_calls != 1u ||
+            account.m_calls != 1u || route.m_calls != 1u ||
+            admission.m_inclusive_ns != admission.m_exclusive_ns + deferred.m_inclusive_ns ||
+            profile.m_covered_ns != admission.m_inclusive_ns + irq.m_inclusive_ns +
+                prepare.m_inclusive_ns + account.m_inclusive_ns + route.m_inclusive_ns)
+        {
+            return 30;
+        }
+    }
     ee::runtime_profile_begin(false);
     {
         ee::c_runtime_profile_scope scope(e_runtime_profile_id::ee_native_boundary);

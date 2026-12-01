@@ -59,6 +59,11 @@ enum class e_runtime_profile_id : std::size_t
     ee_sampled_native_return,
     ee_sampled_iop_lookahead,
     ee_sampled_direct_entry,
+    ee_sampled_loop_admission,
+    ee_sampled_irq_admission,
+    ee_sampled_entry_prepare,
+    ee_sampled_dispatch_account,
+    ee_sampled_exit_route,
     count
 };
 
@@ -118,7 +123,12 @@ inline constexpr std::array<s_runtime_profile_descriptor,
     {"ee_sampled_native_invoke", "none"},
     {"ee_sampled_native_return", "none"},
     {"ee_sampled_iop_lookahead", "none"},
-    {"ee_sampled_direct_entry", "none"}
+    {"ee_sampled_direct_entry", "none"},
+    {"ee_sampled_loop_admission", "none"},
+    {"ee_sampled_irq_admission", "none"},
+    {"ee_sampled_entry_prepare", "none"},
+    {"ee_sampled_dispatch_account", "none"},
+    {"ee_sampled_exit_route", "none"}
 }};
 
 // One attempt per 256-attempt group, rotating the selected position to
