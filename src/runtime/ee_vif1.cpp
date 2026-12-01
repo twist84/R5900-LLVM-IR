@@ -765,6 +765,47 @@ bool c_ee_vif1::record_command(s_transaction& tx, uint32_t code, uint32_t words)
 // parser or committed VIF machine is touched until publish().
 // Decode only a bounded, input-only suffix while VU1 owns its resident
 // memory. No guest address is dereferenced and no VIF register is changed.
+void c_ee_vif1::profile_launch_suffix(const s_transaction& tx)
+{
+    if (!m_launch_suffix_profile)
+    {
+        return;
+    }
+    const auto& pending = tx.m_next.m_pending;
+    size_t index = tx.m_index + 1u + tx.m_waiting_words;
+    // First substantive opcode within the same lookahead as P3.
+    // Bucket 128 means no such opcode within the available prefix.
+    uint32_t bucket = 128u;
+    for (unsigned lookahead = 0u; lookahead < 8u && index < pending.size();
+         ++lookahead, ++index)
+    {
+        const uint32_t code = pending[index];
+        const uint32_t op = (code >> 24u) & 0x7fu;
+        if ((code & 0x80000000u) == 0u && (op == 0u || op == 1u))
+        {
+            continue;
+        }
+        bucket = op;
+        break;
+    }
+    ++m_launch_suffix_counts[bucket];
+}
+
+void c_ee_vif1::write_launch_suffix_profile(FILE* output) const
+{
+    if (m_launch_suffix_profile)
+    {
+        for (unsigned op = 0u; op < m_launch_suffix_counts.size(); ++op)
+        {
+            if (m_launch_suffix_counts[op] != 0u)
+            {
+                std::fprintf(output, "VIF1 launch suffix: opcode=%u count=%llu\n",
+                    op, static_cast<unsigned long long>(m_launch_suffix_counts[op]));
+            }
+        }
+    }
+}
+
 void c_ee_vif1::prepare_following_unpack(s_transaction& tx)
 {
     tx.m_prepared_unpack_count = 0u;
@@ -919,6 +960,7 @@ bool c_ee_vif1::advance(s_transaction& tx, c_ee_vu1_worker* worker)
                 ++m_worker_profile.m_submitted;
                 m_native_interval_start = handoff;
                 tx.m_waiting_words = words;
+                profile_launch_suffix(tx);
                 prepare_following_unpack(tx);
                 return false;
             }

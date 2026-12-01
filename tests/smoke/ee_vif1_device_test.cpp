@@ -1361,8 +1361,8 @@ static int run_device_tests(bool skip_code_commit)
         if (!check(compare(upload) && compare(launch) && compare(launch) &&
                 cached.staged_code_reuses() != 0u,
                 "unchanged private code snapshot did not reuse") ||
-            !check(!send(reference, {0x4a010010u, 0u, 0u, 0x09000000u}) &&
-                !send(cached, {0x4a010010u, 0u, 0u, 0x09000000u}) &&
+            !check(!send(reference, {0x4a010010u, 0xabcdef01u, 0x12345678u, 0x09000000u}) &&
+                !send(cached, {0x4a010010u, 0xabcdef01u, 0x12345678u, 0x09000000u}) &&
                 compare(launch), "rejected MPG leaked stale private code"))
         {
             return 1;

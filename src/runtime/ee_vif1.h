@@ -97,6 +97,8 @@ public:
         m_interrupt_callback = callback;
     }
     void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
+    void set_launch_suffix_profile(bool enabled) { m_launch_suffix_profile = enabled; }
+    void write_launch_suffix_profile(FILE* output) const;
     void set_reuse_staged_code(bool enabled) { m_reuse_staged_code = enabled; }
     uint64_t staged_code_copies() const { return m_staged_code_copies; }
     uint64_t staged_code_reuses() const { return m_staged_code_reuses; }
@@ -251,6 +253,7 @@ private:
     void reject_packet(e_reject reason, uint32_t code);
     bool prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc);
     bool advance(s_transaction& tx, c_ee_vu1_worker* worker);
+    void profile_launch_suffix(const s_transaction& tx);
     void prepare_following_unpack(s_transaction& tx);
     bool apply_prepared_unpack(s_transaction& tx, uint32_t code);
     bool record_command(s_transaction& tx, uint32_t code, uint32_t words);
@@ -306,6 +309,8 @@ private:
     uint64_t m_code_revision = 0u;
     bool m_skip_unchanged_code_commit = false;
     bool m_reuse_staged_code = false;
+    bool m_launch_suffix_profile = false;
+    std::array<uint64_t, 129u> m_launch_suffix_counts{};
     uint64_t m_staged_code_copies = 0u;
     uint64_t m_staged_code_reuses = 0u;
     // Direct COP2 launch owns the resident VU1 pipeline independently of DMA.

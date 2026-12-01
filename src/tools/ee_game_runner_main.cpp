@@ -4399,6 +4399,18 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
     }
+    std::string vif1_suffix_environment;
+    const char* vif1_suffix_value = read_host_environment(
+        "PS2_VIF1_LAUNCH_SUFFIX_PROFILE", &vif1_suffix_environment);
+    if (vif1_suffix_value != nullptr && *vif1_suffix_value != '\0' &&
+        std::strcmp(vif1_suffix_value, "0") != 0 &&
+        std::strcmp(vif1_suffix_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_LAUNCH_SUFFIX_PROFILE (expected 0 or 1)\n");
+        return 2;
+    }
+    vif1.set_launch_suffix_profile(async_vu1 && vif1_suffix_value != nullptr &&
+        std::strcmp(vif1_suffix_value, "1") == 0);
     std::string vif1_staged_code_environment;
     const char* vif1_staged_code_value = read_host_environment(
         "PS2_VIF1_REUSE_STAGED_CODE", &vif1_staged_code_environment);
@@ -10591,6 +10603,7 @@ int main(int argc, char** argv)
     }
     if (async_vu1)
     {
+        vif1.write_launch_suffix_profile(stderr);
         std::fprintf(stderr, "VIF1 staged code: copies=%llu reuses=%llu\n",
             static_cast<unsigned long long>(vif1.staged_code_copies()),
             static_cast<unsigned long long>(vif1.staged_code_reuses()));
