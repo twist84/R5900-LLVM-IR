@@ -2,6 +2,7 @@
 #include "ee_runtime.h"
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
+#include "ee_native_successor_links.h"
 #include "ee_event_budget_offset_cache.h"
 #include "ee_runtime_profile.h"
 #include "ee_pc_profile.h"
@@ -2738,6 +2739,20 @@ int main(int argc, char** argv)
     t_game_alu_words native_alu_certificate = module.alu_certificate();
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
+    std::string successor_links_environment;
+    const char* successor_links_setting = read_host_environment(
+        "PS2_EE_SUCCESSOR_LINKS", &successor_links_environment);
+    if (successor_links_setting != nullptr && *successor_links_setting != '\0' &&
+        std::strcmp(successor_links_setting, "0") != 0 &&
+        std::strcmp(successor_links_setting, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_EE_SUCCESSOR_LINKS (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool successor_links = successor_links_setting != nullptr &&
+        std::strcmp(successor_links_setting, "1") == 0;
+    ee::c_native_successor_links native_links;
+    std::printf("EE successor links: %u\n", successor_links ? 1u : 0u);
     std::string event_budget_reuse_environment;
     const char* event_budget_reuse_setting = read_host_environment(
         "PS2_EE_REUSE_EVENT_BUDGET", &event_budget_reuse_environment);
@@ -6181,8 +6196,9 @@ int main(int argc, char** argv)
                 ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_target_lookup);
             }
             const uint32_t exit_reason_before = cpu.m_exit_reason;
-            const auto resolved = slice == 1u && native_resolve != nullptr ?
-                native_targets.resolve(from_pc, [&](uint32_t pc)
+            const auto lookup_native = [&](uint32_t target_pc)
+            {
+                return native_targets.resolve(target_pc, [&](uint32_t pc)
                 {
                     auto target = native_resolve(pc);
                     for (const auto resolve : overlay_resolvers)
@@ -6201,7 +6217,11 @@ int main(int argc, char** argv)
                         target = resolve(pc);
                     }
                     return target;
-                }) : nullptr;
+                });
+            };
+            const auto resolved = slice == 1u && native_resolve != nullptr ?
+                (successor_links ? native_links.resolve(from_pc, lookup_native) :
+                    lookup_native(from_pc)) : nullptr;
             if (horizon_alu_slots != 0u)
             {
                 // Exact cached identity is valid only while its native
@@ -6501,6 +6521,7 @@ int main(int argc, char** argv)
                 // Native pointers must be invalidated before unloading
                 // any owning library, not after a stale cache hit.
                 native_targets.clear();
+                native_links.clear();
                 alu_identities.clear();
                 overlay_owner_by_pc.clear();
                 overlay_runs.clear();
@@ -10672,6 +10693,11 @@ int main(int argc, char** argv)
         }
     }
 
+    if (successor_links)
+    {
+        std::printf("EE successor link hits: %llu\n",
+            static_cast<unsigned long long>(native_links.hits()));
+    }
     if (direct_dispatch)
     {
         std::fprintf(stderr,
