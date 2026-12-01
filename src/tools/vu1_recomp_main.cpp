@@ -12,7 +12,7 @@ int main(int argc, char** argv)
     uint32_t register_pilots = 0u;
     if (argc < 4)
     {
-        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll [--scalar-readiness] [--register-pilots=1..3]\n");
+        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll [--scalar-readiness] [--register-pilots=1..127]\n");
         return 2;
     }
     for (int i = 4; i < argc; ++i)
@@ -21,10 +21,17 @@ int main(int argc, char** argv)
         {
             scalar_readiness = true;
         }
-        else if (std::strncmp(argv[i], "--register-pilots=", 18) == 0 &&
-                 std::strlen(argv[i]) == 19u && argv[i][18] >= '1' && argv[i][18] <= '3')
+        else if (std::strncmp(argv[i], "--register-pilots=", 18) == 0)
         {
-            register_pilots = static_cast<uint32_t>(argv[i][18] - '0');
+            char* mask_end = nullptr;
+            errno = 0;
+            const unsigned long mask = std::strtoul(argv[i] + 18, &mask_end, 10);
+            if (errno != 0 || mask_end == argv[i] + 18 || *mask_end != '\0' ||
+                mask == 0u || mask > 127u)
+            {
+                return 2;
+            }
+            register_pilots = static_cast<uint32_t>(mask);
         }
         else
         {

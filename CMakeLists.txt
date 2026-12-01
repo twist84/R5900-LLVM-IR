@@ -1148,7 +1148,7 @@ if(EE_HAVE_LLVM_JIT_TEST)
                 ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/smoke/test_ee_timing_observer_ir_runtime.py
                 $<TARGET_FILE:ee_control_flow_ir_fixture>)
-    foreach(mask 1 2 3)
+    foreach(mask 1 2 3 4 8 16 32 64 124)
         add_test(NAME ee_p5o_vu1_registers_${mask}
             COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_VU1_REGISTER_PILOTS=${mask}
                     ${Python3_EXECUTABLE}

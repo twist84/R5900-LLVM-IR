@@ -1,5 +1,6 @@
 #include "ee_vu1_ir.h"
 #include "ee_vu1_dependency.h"
+#include "ee_vu1_ready_plan.h"
 #include "ee_vu1_aot.h"
 #include "../llvm/ee_cop1_rsqrt_ir.h"
 #include "../llvm/ee_cop1_add_ir.h"
@@ -354,6 +355,12 @@ public:
         m_dynamic_local_offset = m_ir.size();
     }
 
+    void set_ready_plan(const std::bitset<144>& used)
+    {
+        m_ready_plan_enabled = true;
+        m_runtime_ready = used;
+    }
+
     // The dynamic path uses the same per-pair arithmetic emitter as the
     // straight-line path. PC and delayed NPC are independent values, so
     // branches in delay slots and E termination obey interpreter order.
@@ -403,8 +410,17 @@ public:
             line("store [16 x i16] zeroinitializer, ptr %previous_vi, align 2");
             line("store i32 0, ptr %previous_vi_mask, align 4");
         }
-        line("%ready = alloca [144 x i32], align 4");
-        line("store [144 x i32] zeroinitializer, ptr %ready, align 4");
+        if (!m_ready_plan_enabled || m_runtime_ready.any())
+        {
+            line("%ready = alloca [144 x i32], align 4");
+            line("store [144 x i32] zeroinitializer, ptr %ready, align 4");
+        }
+        m_defer_mac = (m_register_pilots & 16u) != 0u &&
+            (flag_history_mask & k_mac_history) == 0u;
+        if (m_defer_mac)
+        {
+            init_deferred_mac();
+        }
         line("store i32 " + std::to_string(start) + ", ptr %pc, align 4");
         line("store i32 " + std::to_string((start + 8u) & 0x3fffu) + ", ptr %npc, align 4");
         line("store i32 0, ptr %step_count, align 4");
@@ -432,7 +448,8 @@ public:
     bool emit_dynamic_pair(uint32_t pc, uint32_t lo, uint32_t hi,
         uint32_t direct_pc, uint32_t alternate_pc, bool direct_proven,
         uint32_t incoming_npc, bool ending_known, bool incoming_ending,
-        bool q_may_be_pending, bool p_may_be_pending)
+        bool q_may_be_pending, bool p_may_be_pending,
+        const s_vu1_ready_plan& ready_plan)
     {
         const auto suffix = std::to_string(pc);
         m_ir += "pair_" + suffix + ":\n";
@@ -477,14 +494,26 @@ public:
         // s_ee_vu1_dependency. Readiness is local to this invocation.
         const auto use = s_ee_vu1_dependency::decode(lo, hi);
         const auto old = operation("load i32, ptr %cycle, align 4");
-        auto cycle = operation("add i32 " + old + ", 1");
-        for (uint32_t index = 0u; index < use.m_read_lane_count; ++index)
+        auto cycle = operation("add i32 " + old + ", " +
+            std::to_string(ready_plan.m_fixed_issue != 0u ? ready_plan.m_fixed_issue : 1u));
+        if (ready_plan.m_fixed_issue == 0u)
         {
-            cycle = max_ready(cycle, use.m_read_lanes[index]);
-        }
-        for (uint32_t index = 0u; index < use.m_vi_index_count; ++index)
-        {
-            cycle = max_ready(cycle, 128u + use.m_vi_indices[index]);
+            for (uint32_t index = 0u; index < use.m_read_lane_count; ++index)
+            {
+                const auto lane = use.m_read_lanes[index];
+                if (!m_ready_plan_enabled || ready_plan.m_checks.test(lane))
+                {
+                    cycle = max_ready(cycle, lane);
+                }
+            }
+            for (uint32_t index = 0u; index < use.m_vi_index_count; ++index)
+            {
+                const uint32_t lane = 128u + use.m_vi_indices[index];
+                if (!m_ready_plan_enabled || ready_plan.m_checks.test(lane))
+                {
+                    cycle = max_ready(cycle, lane);
+                }
+            }
         }
         line("store i32 " + cycle + ", ptr %cycle, align 4");
         if (m_q_pipeline && q_may_be_pending)
@@ -509,10 +538,14 @@ public:
             const auto ready = operation("add i32 " + cycle + ", 4");
             for (uint32_t index = 0u; index < use.m_write_lane_count; ++index)
             {
-                line("store i32 " + ready + ", ptr " +
-                    ready_pointer(use.m_write_lanes[index]) + ", align 4");
+                if (!m_ready_plan_enabled || m_runtime_ready.test(use.m_write_lanes[index]))
+                {
+                    line("store i32 " + ready + ", ptr " +
+                        ready_pointer(use.m_write_lanes[index]) + ", align 4");
+                }
             }
-            if (use.m_vi_load != 0u)
+            if (use.m_vi_load != 0u &&
+                (!m_ready_plan_enabled || m_runtime_ready.test(128u + use.m_vi_load)))
             {
                 line("store i32 " + ready + ", ptr " +
                     ready_pointer(128u + use.m_vi_load) + ", align 4");
@@ -595,11 +628,13 @@ public:
         line("store i32 " + next_pc + ", ptr %tpc, align 4");
         const auto steps = operation("load i32, ptr %step_count, align 4");
         flush_dynamic_vectors();
+        flush_deferred_mac();
         line("ret i32 " + steps);
         m_ir += "fail:\n";
         // Preserve even failed invocation's staged register writes. The
         // runtime discards the staged state on failure.
         flush_dynamic_vectors();
+        flush_deferred_mac();
         line("ret i32 0");
         m_ir += "}\n";
         initialize_dynamic_vectors();
@@ -1577,6 +1612,56 @@ private:
         }
     }
 
+    void init_deferred_mac()
+    {
+        line("%mac_pending = alloca i1, align 1");
+        line("store i1 false, ptr %mac_pending, align 1");
+        line("%mac_lanes = alloca <4 x i32>, align 16");
+        line("store <4 x i32> zeroinitializer, ptr %mac_lanes, align 16");
+    }
+
+    void flush_deferred_mac()
+    {
+        if (!m_defer_mac)
+        {
+            return;
+        }
+        const auto lanes = operation("load <4 x i32>, ptr %mac_lanes, align 16");
+        // Each lane holds Z/S/U/O in bits 0..3. Spread those bits into
+        // architectural MAC positions, then combine the four lanes.
+        std::string mac = "0";
+        for (uint32_t group = 0u; group < 4u; ++group)
+        {
+            const auto bit = std::to_string(1u << group);
+            const auto bits = operation("and <4 x i32> " + lanes +
+                ", <i32 " + bit + ", i32 " + bit + ", i32 " + bit + ", i32 " + bit + ">");
+            const auto set = operation("icmp ne <4 x i32> " + bits + ", zeroinitializer");
+            const auto packed = pack_flags(set, 15u);
+            const auto shifted = operation("shl i32 " + packed + ", " + std::to_string(group * 4u));
+            mac = operation("or i32 " + mac + ", " + shifted);
+        }
+        const auto pending = operation("load i1, ptr %mac_pending, align 1");
+        const auto old = operation("load i32, ptr %mac, align 4");
+        const auto result = operation("select i1 " + pending + ", i32 " + mac + ", i32 " + old);
+        line("store i32 " + result + ", ptr %mac, align 4");
+    }
+
+    std::string folded_mac_status(const std::string& mac)
+    {
+        const auto shift1 = operation("lshr i32 " + mac + ", 1");
+        const auto fold1 = operation("or i32 " + mac + ", " + shift1);
+        const auto shift2 = operation("lshr i32 " + fold1 + ", 2");
+        const auto fold2 = operation("or i32 " + fold1 + ", " + shift2);
+        const auto nibble = operation("and i32 " + fold2 + ", 4369");
+        auto packed = nibble;
+        for (uint32_t shift : {3u, 6u, 9u})
+        {
+            const auto moved = operation("lshr i32 " + nibble + ", " + std::to_string(shift));
+            packed = operation("or i32 " + packed + ", " + moved);
+        }
+        return operation("and i32 " + packed + ", 15");
+    }
+
     std::string pack_flags(const std::string& lanes, uint32_t mask)
     {
         // x,y,z,w map to guest MAC bits 8,4,2,1 respectively.
@@ -1591,20 +1676,53 @@ private:
     void emit_flags(const std::array<std::string, 4>& values, uint32_t mask)
     {
         std::string mac = "0";
+        std::string deferred_current;
         if (!m_upper_vector.empty())
         {
             const auto exp = operation("and <4 x i32> " + m_upper_vector +
                 ", <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>");
             const auto zero = operation("icmp eq <4 x i32> " + exp + ", zeroinitializer");
             const auto sign = operation("icmp slt <4 x i32> " + m_upper_vector + ", zeroinitializer");
-            mac = pack_flags(zero, mask);
-            for (const auto& group : {std::make_pair(sign, 4u),
-                                      std::make_pair(m_upper_under_vector, 8u),
-                                      std::make_pair(m_upper_over_vector, 12u)})
+            if (m_defer_mac)
             {
-                const auto bits = pack_flags(group.first, mask);
-                const auto shifted = operation("shl i32 " + bits + ", " + std::to_string(group.second));
-                mac = operation("or i32 " + mac + ", " + shifted);
+                std::string lanes = "zeroinitializer";
+                for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
+                    std::make_pair(m_upper_under_vector, 4u), std::make_pair(m_upper_over_vector, 8u)})
+                {
+                    const auto bit = std::to_string(group.second);
+                    const auto value = operation("select <4 x i1> " + group.first +
+                        ", <4 x i32> <i32 " + bit + ", i32 " + bit + ", i32 " + bit +
+                        ", i32 " + bit + ">, <4 x i32> zeroinitializer");
+                    lanes = operation("or <4 x i32> " + lanes + ", " + value);
+                }
+                if (mask != 15u)
+                {
+                    std::string active = "<";
+                    for (uint32_t lane = 0u; lane < 4u; ++lane)
+                    {
+                        if (lane != 0u)
+                        {
+                            active += ", ";
+                        }
+                        active += (mask & (8u >> lane)) != 0u ? "i32 -1" : "i32 0";
+                    }
+                    lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
+                }
+                line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
+                line("store i1 true, ptr %mac_pending, align 1");
+                deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
+            }
+            else
+            {
+                mac = pack_flags(zero, mask);
+                for (const auto& group : {std::make_pair(sign, 4u),
+                                          std::make_pair(m_upper_under_vector, 8u),
+                                          std::make_pair(m_upper_over_vector, 12u)})
+                {
+                    const auto bits = pack_flags(group.first, mask);
+                    const auto shifted = operation("shl i32 " + bits + ", " + std::to_string(group.second));
+                    mac = operation("or i32 " + mac + ", " + shifted);
+                }
             }
         }
         else for (uint32_t lane = 0u; lane < 4u; ++lane)
@@ -1629,7 +1747,14 @@ private:
                 mac = operation("or i32 " + mac + ", " + flag);
             }
         }
-        line("store i32 " + mac + ", ptr %mac, align 4");
+        if (deferred_current.empty())
+        {
+            line("store i32 " + mac + ", ptr %mac, align 4");
+            if (m_defer_mac)
+            {
+                line("store i1 false, ptr %mac_pending, align 1");
+            }
+        }
         const auto old = operation("load i32, ptr %status, align 4");
         auto status = operation("and i32 " + old + ", 4080");
         if (!m_upper_sticky_vector.empty() && mask == 15u)
@@ -1648,7 +1773,14 @@ private:
                 }
             }
         }
-        for (uint32_t group = 0u; group < 4u; ++group)
+        if (!deferred_current.empty() || (m_register_pilots & 32u) != 0u)
+        {
+            const auto current = deferred_current.empty() ? folded_mac_status(mac) : deferred_current;
+            const auto sticky = operation("shl i32 " + current + ", 6");
+            const auto flags = operation("or i32 " + current + ", " + sticky);
+            status = operation("or i32 " + status + ", " + flags);
+        }
+        else for (uint32_t group = 0u; group < 4u; ++group)
         {
             const auto bits = operation("and i32 " + mac + ", " +
                 std::to_string(15u << (group * 4u)));
@@ -1848,14 +1980,27 @@ private:
                 latched = operation("icmp ne <4 x i32> " + bits + ", zeroinitializer");
             }
             const std::string type = "{ <4 x i32>, <4 x i1>, <4 x i1>, <4 x i32> }";
-            const auto result = operation("call " + type + " @vu_fmac4(i32 " +
-                std::to_string(kind) + ", <4 x i32> " + acc_value +
-                ", <4 x i32> " + lhs + ", <4 x i32> " + rhs +
-                ", <4 x i1> " + latched + ")");
-            const auto bits = operation("extractvalue " + type + " " + result + ", 0");
-            const auto over = operation("extractvalue " + type + " " + result + ", 1");
-            const auto under = operation("extractvalue " + type + " " + result + ", 2");
-            const auto sticky = operation("extractvalue " + type + " " + result + ", 3");
+            std::string bits, over, under, sticky;
+            if ((m_register_pilots & 64u) != 0u && kind == 2u && !cross &&
+                op <= 0x1bu && ft == 0u && (funct & 3u) != 3u)
+            {
+                // VF0.xyz is +0. Exact multiplication is signed zero
+                // even for exponent-255 operands, with no range events.
+                bits = operation("and <4 x i32> " + lhs +
+                    ", <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>");
+                over = under = sticky = "zeroinitializer";
+            }
+            else
+            {
+                const auto result = operation("call " + type + " @vu_fmac4(i32 " +
+                    std::to_string(kind) + ", <4 x i32> " + acc_value +
+                    ", <4 x i32> " + lhs + ", <4 x i32> " + rhs +
+                    ", <4 x i1> " + latched + ")");
+                bits = operation("extractvalue " + type + " " + result + ", 0");
+                over = operation("extractvalue " + type + " " + result + ", 1");
+                under = operation("extractvalue " + type + " " + result + ", 2");
+                sticky = operation("extractvalue " + type + " " + result + ", 3");
+            }
             m_upper_vector = bits;
             m_upper_over_vector = over;
             m_upper_under_vector = under;
@@ -2011,6 +2156,9 @@ private:
 
     std::string m_ir;
     const uint32_t m_register_pilots;
+    bool m_ready_plan_enabled = false;
+    std::bitset<144> m_runtime_ready{};
+    bool m_defer_mac = false;
     std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
     // straight-line path. Lower writes update cache before upper retirement.
@@ -2303,7 +2451,71 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
             }
         }
     }
+    // A complete direct-flow graph is required. Joining PC/NPC/E
+    // states at the PC only over-approximates readiness, never removes
+    // a possible predecessor. Unknown indirect edges keep the scoreboard.
+    const bool plan_ready = (register_pilots & 12u) != 0u &&
+        !has_indirect && incomplete_successors.none();
+    std::vector<s_vu1_ready_plan> ready_plans(reached.size());
+    std::bitset<144> runtime_ready;
+    bool ready_complete = plan_ready;
+    if (plan_ready)
+    {
+        std::vector<s_vu1_ready_interval> states(reached.size());
+        states[start >> 3u].m_reached = true;
+        std::vector<uint32_t> work{start >> 3u};
+        std::bitset<2048> queued;
+        queued.set(start >> 3u);
+        while (!work.empty())
+        {
+            const auto index = work.back();
+            work.pop_back();
+            queued.reset(index);
+            const auto use = s_ee_vu1_dependency::decode(
+                read_word(code.data() + index * 8u), read_word(code.data() + index * 8u + 4u));
+            const auto next = vu1_ready_successor(states[index], use, has_q || has_p);
+            for (uint32_t pc : {direct_successors[index], alternate_successors[index]})
+            {
+                if (pc == k_unknown_pc || !reached.test(pc >> 3u))
+                {
+                    continue;
+                }
+                const auto successor = pc >> 3u;
+                if (vu1_join_ready(states[successor], next) && !queued.test(successor))
+                {
+                    queued.set(successor);
+                    work.push_back(successor);
+                }
+            }
+        }
+        for (uint32_t index = 0u; index < reached.size(); ++index)
+        {
+            if (!reached.test(index))
+            {
+                continue;
+            }
+            if (!states[index].m_reached)
+            {
+                ready_complete = false;
+                break;
+            }
+            const auto use = s_ee_vu1_dependency::decode(
+                read_word(code.data() + index * 8u), read_word(code.data() + index * 8u + 4u));
+            ready_plans[index] = vu1_make_ready_plan(states[index], use,
+                (register_pilots & 4u) != 0u, (register_pilots & 8u) != 0u);
+            runtime_ready |= ready_plans[index].m_checks;
+        }
+    }
     c_straight_line_emitter emitter(register_pilots);
+    if (ready_complete)
+    {
+        emitter.set_ready_plan(runtime_ready);
+    }
+    else
+    {
+        // Do not consume partially computed fixed stalls on fallback.
+        ready_plans.assign(reached.size(), {});
+    }
     // VI0 is constant, and JR/JALR consume live VI values.
     emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
         branch_vi_mask & ~1u, flag_history_mask, analyze_scalar);
@@ -2334,7 +2546,7 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
                 alternate_emitted ? alternate : k_unknown_pc, proven,
                 incoming_npc, ending_known, ending_seen.test(index),
                 !analyze_scalar || pending[index].m_q != 0u,
-                !analyze_scalar || pending[index].m_p != 0u))
+                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index]))
         {
             return {};
         }
