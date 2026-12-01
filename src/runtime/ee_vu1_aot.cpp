@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <utility>
 
 #if defined(_WIN32)
@@ -120,7 +121,25 @@ uint64_t native_efu(uint32_t index, uint32_t component, uint32_t x,
 c_ee_vu1_aot::c_ee_vu1_aot()
 {
     const char* enabled = std::getenv("PS2_VU1_MEMO_SHADOW");
-    m_memo_enabled = enabled != nullptr && std::strcmp(enabled, "1") == 0;
+    if (enabled != nullptr && std::strcmp(enabled, "1") == 0)
+    {
+        const char* targets = std::getenv("PS2_VU1_MEMO_TARGETS");
+        unsigned int pc0 = 0u, pc1 = 0u;
+        unsigned long long hash0 = 0u, hash1 = 0u;
+        char trailing = '\0';
+        if (targets != nullptr &&
+            std::sscanf(targets, "%4x:%16llx,%4x:%16llx%c", &pc0, &hash0, &pc1, &hash1, &trailing) == 4 &&
+            pc0 < c_ee_vu1::k_memory_size && pc1 < c_ee_vu1::k_memory_size &&
+            (pc0 & 7u) == 0u && (pc1 & 7u) == 0u && (pc0 != pc1 || hash0 != hash1))
+        {
+            m_memo_targets = {{{pc0, static_cast<uint64_t>(hash0)}, {pc1, static_cast<uint64_t>(hash1)}}};
+            m_memo_enabled = true;
+        }
+        else
+        {
+            std::fputs("VU1 memo shadow disabled: expected two pc:code_fnv1a64 targets\n", stderr);
+        }
+    }
 }
 
 c_ee_vu1_aot::~c_ee_vu1_aot()
@@ -517,21 +536,27 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             s_native_kick_context kick{native_data, path1, {}};
             // Limit to two exact matched program identities per backend.
             // At most 256 MiB of stored key/output payload in total.
-            if (m_memo_enabled && (pc == 0x0730u || pc == 0x0620u) &&
-                !program.m_memo && m_memo_programs < 2u)
+            if (m_memo_enabled && !program.m_memo && m_memo_programs < m_memo_targets.size() &&
+                std::find(m_memo_targets.begin(), m_memo_targets.end(),
+                    std::pair<uint32_t, uint64_t>{pc, program.m_code_hash}) != m_memo_targets.end())
             {
                 program.m_memo = std::make_unique<s_vu1_memo_profile>();
                 ++m_memo_programs;
             }
             auto* memo = program.m_memo.get();
-            std::string memo_full, memo_data;
-            std::vector<uint32_t> memo_kicks;
+            struct s_memo_observation
+            {
+                std::string m_full, m_data;
+                std::vector<uint32_t> m_kicks;
+            };
+            std::optional<s_memo_observation> observation;
             if (memo != nullptr)
             {
                 const auto start = c_vu1_memo_shadow::t_clock::now();
-                memo_full = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, true);
-                memo_data = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, false);
-                kick.m_memo_kicks = &memo_kicks;
+                observation.emplace();
+                observation->m_full = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, true);
+                observation->m_data = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, false);
+                kick.m_memo_kicks = &observation->m_kicks;
                 memo->m_snapshot_ns += c_vu1_memo_shadow::elapsed(start);
             }
             std::array<uint32_t, 128> vf{};
@@ -603,11 +628,11 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             {
                 const auto start = c_vu1_memo_shadow::t_clock::now();
                 const auto result = c_vu1_memo_shadow::output(state, data, steps, cycles,
-                    last_pc, memo_kicks, path1, path1_before);
+                    last_pc, observation->m_kicks, path1, path1_before);
                 memo->m_output_ns += c_vu1_memo_shadow::elapsed(start);
                 const uint64_t native_ns = profiled ? compiled.m_exclusive_ns - before : 0u;
-                memo->m_full.observe(std::move(memo_full), result, native_ns);
-                memo->m_data_only.observe(std::move(memo_data), result, native_ns);
+                memo->m_full.observe(std::move(observation->m_full), result, native_ns);
+                memo->m_data_only.observe(std::move(observation->m_data), result, native_ns);
             }
             ++program.m_native_runs;
             program.m_native_pairs += steps;

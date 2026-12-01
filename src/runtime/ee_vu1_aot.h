@@ -121,6 +121,7 @@ private:
         s_program& program, std::string* error) const;
     bool m_memo_enabled = false;
     size_t m_memo_programs = 0u;
+    std::array<std::pair<uint32_t, uint64_t>, 2> m_memo_targets{};
     uint64_t m_library_load_ns = 0u;
     uint64_t m_symbol_lookup_ns = 0u;
     uint64_t m_registration_ns = 0u;
