@@ -1442,6 +1442,53 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // XGKICK must observe each intervening UNPACK, not the last input
+    // for every launch. PATH1 byte order and rollback remain transactional.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        ee::c_ee_gif_path3 path_reference{}, path_batched{};
+        s_capture capture_reference{}, capture_batched{};
+        path_reference.bind_event_sink(&capture_reference, capture_gif);
+        path_batched.bind_event_sink(&capture_batched, capture_gif);
+        reference.bind_path1(&path_reference);
+        batched.bind_path1(&path_batched);
+        batched.set_batch_vu1_launches(true);
+        const std::vector<uint32_t> upload{
+            0x4a030000u, vi1_two, nop_upper,
+            0x80000efcu, 0x400002ffu, nop_lower, nop_upper, 0u};
+        const std::vector<uint32_t> sequence{
+            0x01000101u,
+            0x6c020002u, 0x8001u, 0x10000000u, 0xeu, 0u, 1u, 0u, 0u, 0u,
+            0x14000000u,
+            0x6c010003u, 2u, 0u, 0u, 0u,
+            0x14000000u,
+            0x6c010003u, 3u, 0u, 0u, 0u,
+            0x14000000u, 0u};
+        if (!check(batched.enable_deferred() && send(reference, upload) &&
+                send(batched, upload) && send(reference, sequence) &&
+                send(batched, sequence) &&
+                batched.batched_vu1_launches() == 2u &&
+                capture_reference.m_events.size() == 6u &&
+                capture_batched.m_events.size() == 6u &&
+                capture_batched.m_events[1].m_word0 == 1u &&
+                capture_batched.m_events[3].m_word0 == 2u &&
+                capture_batched.m_events[5].m_word0 == 3u &&
+                capture_reference.m_calls == capture_batched.m_calls &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes,
+                "batched XGKICK did not observe sequential UNPACK inputs"))
+        {
+            return 1;
+        }
+        auto invalid = sequence;
+        invalid.back() = 0x09000000u;
+        if (!check(!send(batched, invalid) && capture_batched.m_events.size() == 6u,
+                "failed batched transaction published PATH1"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.

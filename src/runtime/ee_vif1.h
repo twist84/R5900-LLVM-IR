@@ -22,6 +22,10 @@ namespace ee
 class c_ee_vif1
 {
 public:
+    // Detached batch descriptors borrow the staged packet's immutable words.
+    // Retire the worker before the transaction member is destroyed.
+    ~c_ee_vif1() { cancel_deferred(); }
+
     static constexpr uint32_t k_vif0_register_base = 0x10003800u;
     static constexpr uint32_t k_vif0_fifo_base = 0x10004000u;
     static constexpr uint32_t k_register_base = 0x10003c00u;
