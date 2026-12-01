@@ -1578,6 +1578,54 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // Retail-shaped continuation: an initial MSCALF stays separate, then
+    // three MSCNTs reuse the worker, with TOPS-relative V4-32 writes.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        ee::c_ee_gif_path3 path_reference{}, path_batched{};
+        s_capture capture_reference{}, capture_batched{};
+        path_reference.bind_event_sink(&capture_reference, capture_gif);
+        path_batched.bind_event_sink(&capture_batched, capture_gif);
+        reference.bind_path2(&path_reference);
+        batched.bind_path2(&path_batched);
+        batched.set_batch_vu1_launches(true);
+        const std::vector<uint32_t> upload{
+            0x4a080000u,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0u, 0u, 0u};
+        const std::vector<uint32_t> sequence{
+            0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u, 10u, 0u, 0u, 0u,
+            0x03000020u, 0x02000010u, 0x01000101u,
+            0x15000000u,
+            0x6c018000u, 1u, 2u, 3u, 4u, 0x17000000u,
+            0x6c018000u, 5u, 6u, 7u, 8u, 0x17000000u,
+            0x6c018000u, 9u, 10u, 11u, 12u, 0x17000000u,
+            0x13000000u};
+        if (!check(batched.enable_deferred() && send(reference, upload) &&
+                send(batched, upload) && send(reference, sequence) &&
+                send(batched, sequence) &&
+                batched.batched_vu1_jobs() == 1u &&
+                batched.batched_vu1_launches() == 2u &&
+                std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                lane32(batched.vu1_data(), 0x20u, 0u) == 5u &&
+                lane32(batched.vu1_data(), 0x30u, 0u) == 9u &&
+                batched.read_register(0xe0u) == 0x30u &&
+                batched.read_register(0xc0u) == 0x20u &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes &&
+                batched.diagnostic().m_committed_opcodes[0x17u] == 3u &&
+                capture_reference.m_events.size() == 2u &&
+                capture_batched.m_events.size() == 2u,
+                "batched MSCNT continuation after MSCALF with PATH2 prefix"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.
