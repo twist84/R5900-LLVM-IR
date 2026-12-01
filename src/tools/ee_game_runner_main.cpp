@@ -2,6 +2,7 @@
 #include "ee_runtime.h"
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
+#include "ee_event_budget_offset_cache.h"
 #include "ee_runtime_profile.h"
 #include "ee_pc_profile.h"
 #include "ee_host_audio.h"
@@ -2737,6 +2738,23 @@ int main(int argc, char** argv)
     t_game_alu_words native_alu_certificate = module.alu_certificate();
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
+    std::string event_budget_reuse_environment;
+    const char* event_budget_reuse_setting = read_host_environment(
+        "PS2_EE_REUSE_EVENT_BUDGET", &event_budget_reuse_environment);
+    if (event_budget_reuse_setting != nullptr &&
+        *event_budget_reuse_setting != '\0' &&
+        std::strcmp(event_budget_reuse_setting, "0") != 0 &&
+        std::strcmp(event_budget_reuse_setting, "1") != 0)
+    {
+        std::fprintf(stderr, "PS2_EE_REUSE_EVENT_BUDGET must be 0 or 1\n");
+        return 1;
+    }
+    const bool event_budget_reuse = event_budget_reuse_setting != nullptr &&
+        std::strcmp(event_budget_reuse_setting, "1") == 0;
+    static_assert(ee::c_ee_event_budget_offset_cache::k_hle_cost ==
+        ee::k_reference_syscall_cost);
+    ee::c_ee_event_budget_offset_cache event_budget_offset;
+    std::printf("EE event budget offset reuse: %u\n", event_budget_reuse ? 1u : 0u);
     if (direct_dispatch)
     {
         std::printf("EE direct dispatch: %s (one architectural boundary per entry)\n",
@@ -6070,8 +6088,11 @@ int main(int argc, char** argv)
                 const uint64_t now =
                     runtime.m_ee_cycle_scheduler.current_cycle();
                 uint64_t live = 0u;
-                if (!ee::ee_reference_compatibility_cycle(runtime, live) ||
-                    live != now)
+                const bool clock_matches = event_budget_reuse ?
+                    event_budget_offset.matches(runtime.m_reference_instruction_slots,
+                        runtime.m_cop0_clock_idle, runtime.m_hle_timing_boundaries, now) :
+                    (ee::ee_reference_compatibility_cycle(runtime, live) && live == now);
+                if (!clock_matches)
                 {
                     std::fprintf(stderr,
                         "EE event budget refused stale compatibility clock\n");
