@@ -335,7 +335,8 @@ uint32_t relative_target(uint32_t pc, uint32_t lo)
 class c_straight_line_emitter
 {
 public:
-    c_straight_line_emitter()
+    explicit c_straight_line_emitter(uint32_t register_pilots)
+        : m_register_pilots(register_pilots)
     {
         m_ir = llvm::k_ee_cop1_rsqrt_ir;
         m_ir += llvm::k_ee_cop1_add_ir;
@@ -350,6 +351,7 @@ public:
             "ptr %mac, ptr %status, ptr %data, ptr %cycles_out, "
             "ptr %last_pc_out, ptr %acc, ptr %clip, ptr %kick, "
             "ptr %kick_context, ptr %p, ptr %r, ptr %efu, ptr %acc_overflow) {\nentry:\n";
+        m_dynamic_local_offset = m_ir.size();
     }
 
     // The dynamic path uses the same per-pair arithmetic emitter as the
@@ -834,8 +836,16 @@ public:
         line("store i32 " + std::to_string((next_pc - 8u) & 0x3fffu) +
             ", ptr %last_pc_out, align 4");
         line("store i32 " + std::to_string(next_pc) + ", ptr %tpc, align 4");
+        if ((m_register_pilots & 1u) != 0u)
+        {
+            flush_dynamic_vectors();
+        }
         line("ret i32 " + std::to_string(steps));
         m_ir += "}\n";
+        if ((m_register_pilots & 1u) != 0u)
+        {
+            initialize_dynamic_vectors();
+        }
         return m_ir;
     }
 
@@ -1208,9 +1218,11 @@ private:
         return "%vf_local_" + std::to_string(reg_index);
     }
 
+    bool local_vectors() const { return m_dynamic || (m_register_pilots & 1u) != 0u; }
+
     std::string acc_base()
     {
-        if (!m_dynamic)
+        if (!local_vectors())
         {
             return "%acc";
         }
@@ -1243,6 +1255,21 @@ private:
                 "  %acc_local = alloca <4 x i32>, align 16\n"
                 "  store <4 x i32> %acc_initial, ptr %acc_local, align 16\n";
         }
+        // The native ABI gives VI its own storage, inaccessible to kick
+        // and EFU callbacks. Preserve every initial value, including paths
+        // that do not execute a statically discovered write.
+        for (uint32_t index = 1u; index < 16u; ++index)
+        {
+            if (!m_local_vi_accessed.test(index))
+            {
+                continue;
+            }
+            const auto suffix = std::to_string(index);
+            prologue += "  %vi_backing_" + suffix + " = getelementptr i16, ptr %vi, i32 " +
+                suffix + "\n  %vi_initial_" + suffix + " = load i16, ptr %vi_backing_" +
+                suffix + ", align 2\n  %vi_local_" + suffix + " = alloca i16, align 2\n" +
+                "  store i16 %vi_initial_" + suffix + ", ptr %vi_local_" + suffix + ", align 2\n";
+        }
         m_ir.insert(m_dynamic_local_offset, prologue);
     }
 
@@ -1263,11 +1290,20 @@ private:
             const auto value = operation("load <4 x i32>, ptr " + acc_base() + ", align 16");
             line("store <4 x i32> " + value + ", ptr %acc, align 4");
         }
+        for (uint32_t index = 1u; index < 16u; ++index)
+        {
+            if (m_local_vi_written.test(index))
+            {
+                const auto suffix = std::to_string(index);
+                const auto value = operation("load i16, ptr %vi_local_" + suffix + ", align 2");
+                line("store i16 " + value + ", ptr %vi_backing_" + suffix + ", align 2");
+            }
+        }
     }
 
     std::string vf_pointer(uint32_t reg_index, uint32_t lane)
     {
-        if (m_dynamic)
+        if (local_vectors())
         {
             const auto base = local_vf(reg_index);
             return lane == 0u ? base : operation("getelementptr i32, ptr " +
@@ -1395,7 +1431,7 @@ private:
     {
         if (target != 0u)
         {
-            if (m_dynamic)
+            if (local_vectors())
             {
                 m_dynamic_vf_written.set(target);
             }
@@ -1419,7 +1455,7 @@ private:
             write_full_vf(target, vector.empty() ? assemble_vector(values) : vector);
             return;
         }
-        if (m_dynamic)
+        if (local_vectors())
         {
             m_dynamic_vf_written.set(target);
         }
@@ -1481,7 +1517,7 @@ private:
     {
         if (m_upper_acc)
         {
-            if (m_dynamic && m_upper_mask != 0u)
+            if (local_vectors() && m_upper_mask != 0u)
             {
                 m_dynamic_acc_written = true;
             }
@@ -1911,6 +1947,12 @@ private:
 
     std::string pointer(uint32_t reg_index)
     {
+        if (m_dynamic && (m_register_pilots & 2u) != 0u &&
+            reg_index != 0u && reg_index < 16u)
+        {
+            m_local_vi_accessed.set(reg_index);
+            return "%vi_local_" + std::to_string(reg_index);
+        }
         const auto result = tmp();
         line(result + " = getelementptr i16, ptr %vi, i32 " +
             std::to_string(reg_index));
@@ -1934,6 +1976,10 @@ private:
         if (reg_index != 0u)
         {
             const auto address = pointer(reg_index);
+            if (m_dynamic && (m_register_pilots & 2u) != 0u && reg_index < 16u)
+            {
+                m_local_vi_written.set(reg_index);
+            }
             const uint32_t bit = 1u << reg_index;
             if (m_dynamic && m_delay_vi_writes &&
                 (m_branch_vi_mask & bit) != 0u && (m_delay_vi_mask & bit) == 0u)
@@ -1964,6 +2010,8 @@ private:
     }
 
     std::string m_ir;
+    const uint32_t m_register_pilots;
+    std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
     // straight-line path. Lower writes update cache before upper retirement.
     size_t m_dynamic_local_offset = 0u;
@@ -2006,13 +2054,13 @@ private:
 
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address)
+    uint32_t address, uint32_t register_pilots)
 {
     if ((address & 7u) != 0u)
     {
         return {};
     }
-    c_straight_line_emitter emitter;
+    c_straight_line_emitter emitter(register_pilots);
     s_ee_vu1_dependency dependencies{};
     uint32_t cycle = 16u;
     uint32_t pc = address & 0x3ff8u;
@@ -2045,9 +2093,9 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
 }
 s_ee_vu1_ir_program vu1_lift_program_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool scalar_readiness)
+    uint32_t address, bool scalar_readiness, uint32_t register_pilots)
 {
-    auto straight = vu1_lift_straight_line_ir(code, address);
+    auto straight = vu1_lift_straight_line_ir(code, address, register_pilots);
     if (!straight.m_ir.empty() || (address & 7u) != 0u)
     {
         return straight;
@@ -2255,7 +2303,7 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
             }
         }
     }
-    c_straight_line_emitter emitter;
+    c_straight_line_emitter emitter(register_pilots);
     // VI0 is constant, and JR/JALR consume live VI values.
     emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
         branch_vi_mask & ~1u, flag_history_mask, analyze_scalar);
@@ -2298,9 +2346,9 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
 
 std::string vu1_aot_module_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool windows_exports, bool scalar_readiness)
+    uint32_t address, bool windows_exports, bool scalar_readiness, uint32_t register_pilots)
 {
-    auto program = vu1_lift_program_ir(code, address, scalar_readiness);
+    auto program = vu1_lift_program_ir(code, address, scalar_readiness, register_pilots);
     if (program.m_ir.empty())
     {
         return {};

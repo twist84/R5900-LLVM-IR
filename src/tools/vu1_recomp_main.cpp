@@ -8,11 +8,28 @@
 
 int main(int argc, char** argv)
 {
-    const bool scalar_readiness = argc == 5 && std::strcmp(argv[4], "--scalar-readiness") == 0;
-    if (argc != 4 && !scalar_readiness)
+    bool scalar_readiness = false;
+    uint32_t register_pilots = 0u;
+    if (argc < 4)
     {
-        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll [--scalar-readiness]\n");
+        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll [--scalar-readiness] [--register-pilots=1..3]\n");
         return 2;
+    }
+    for (int i = 4; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--scalar-readiness") == 0)
+        {
+            scalar_readiness = true;
+        }
+        else if (std::strncmp(argv[i], "--register-pilots=", 18) == 0 &&
+                 std::strlen(argv[i]) == 19u && argv[i][18] >= '1' && argv[i][18] <= '3')
+        {
+            register_pilots = static_cast<uint32_t>(argv[i][18] - '0');
+        }
+        else
+        {
+            return 2;
+        }
     }
     char* end = nullptr;
     errno = 0;
@@ -36,7 +53,7 @@ int main(int argc, char** argv)
     constexpr bool windows_exports = false;
 #endif
     const auto ir = ee::vu1_aot_module_ir(code, static_cast<uint32_t>(start),
-        windows_exports, scalar_readiness);
+        windows_exports, scalar_readiness, register_pilots);
     if (ir.empty())
     {
         std::puts("VU1 program outside current supported control-flow/instruction subset");
