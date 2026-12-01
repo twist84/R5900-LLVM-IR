@@ -96,6 +96,7 @@ public:
         m_interrupt_user = user;
         m_interrupt_callback = callback;
     }
+    void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
     void reset();
     bool consume(const uint8_t* data, uint32_t qwc);
     const s_diagnostic& diagnostic() const
@@ -164,7 +165,7 @@ private:
     // VIF command reset preserves this entire value; a full reset clears it.
     // Keeping the memories and execution context together permits an
     // explicit ownership handoff without lending MMIO pointers to a worker.
-    struct s_machine
+    struct s_machine_fields
     {
         bool m_vif0 = false;
         bool m_path3_masked = false;
@@ -187,12 +188,16 @@ private:
         bool m_dbf = false;
         bool m_vu_debug_stopped = false;
         std::vector<uint32_t> m_pending;
-        c_ee_vu1_resident_slot m_vu1{};
         uint32_t m_commands = 0u;
         uint32_t m_mpg_uploads = 0u;
         uint32_t m_unpack_commands = 0u;
         uint32_t m_direct_qwc = 0u;
         std::array<uint64_t, 128u> m_committed_opcodes{};
+    };
+
+    struct s_machine : s_machine_fields
+    {
+        c_ee_vu1_resident_slot m_vu1{};
     };
 
     struct s_path_range
@@ -228,6 +233,8 @@ private:
         bool m_interrupt = false;
         bool m_committed = false;
         bool m_active = false;
+        bool m_can_skip_code_commit = false;
+        uint64_t m_code_revision = 0u;
     };
 
     void recycle_transaction(std::unique_ptr<s_transaction>& tx);
@@ -282,6 +289,10 @@ private:
 
     s_ee_vu0_state* m_vu0 = nullptr;
     s_machine m_machine{};
+    // Track writes to committed code, including writes from a GIF sink
+    // during publication. Never skip a copy if the staged snapshot is stale.
+    uint64_t m_code_revision = 0u;
+    bool m_skip_unchanged_code_commit = false;
     // Direct COP2 launch owns the resident VU1 pipeline independently of DMA.
     std::shared_ptr<s_ee_vu1_execution> m_cmsar1;
     // Host-only transaction storage. Never part of committed VIF state.

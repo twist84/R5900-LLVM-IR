@@ -2771,6 +2771,17 @@ int main(int argc, char** argv)
     vif0.bind_vu0(&vu0);
     hardware.bind_vif0(&vif0);
     ee::c_ee_vif1 vif1{};
+    std::string vif1_code_commit_environment;
+    const char* vif1_code_commit_setting = read_host_environment(
+        "PS2_VIF1_SKIP_UNCHANGED_CODE_COMMIT", &vif1_code_commit_environment);
+    const bool skip_vif1_code_commit = vif1_code_commit_setting != nullptr &&
+        std::strcmp(vif1_code_commit_setting, "1") == 0;
+    vif1.set_skip_unchanged_code_commit(skip_vif1_code_commit);
+    if (vif1_code_commit_setting != nullptr)
+    {
+        std::printf("VIF1 skip unchanged code commit: %u\n",
+            skip_vif1_code_commit ? 1u : 0u);
+    }
     ee::c_ee_gs_state gs_state{};
     hardware.bind_gs(&gs_state);
     gif_path3.bind_event_sink(&gs_state, &ee::c_ee_gs_state::gif_events);

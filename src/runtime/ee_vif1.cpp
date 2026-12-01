@@ -131,6 +131,7 @@ void c_ee_vif1::reset()
     cancel_deferred();
     const bool was_masked = m_machine.m_path3_masked;
     m_machine = {};
+    ++m_code_revision;
     if (was_masked && m_mask_callback != nullptr)
     {
         m_mask_callback(m_mask_user, false);
@@ -561,6 +562,8 @@ void c_ee_vif1::s_transaction::acquire()
     m_interrupt = false;
     m_committed = false;
     m_active = true;
+    m_can_skip_code_commit = false;
+    m_code_revision = 0u;
 }
 
 void c_ee_vif1::s_transaction::release()
@@ -639,6 +642,8 @@ bool c_ee_vif1::prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc)
     auto& next = tx.m_next;
     next = m_machine;
     next.m_vif0 = m_vu0 != nullptr;
+    tx.m_can_skip_code_commit = m_skip_unchanged_code_commit && !next.m_vif0;
+    tx.m_code_revision = m_code_revision;
     if (next.m_vif0)
     {
         // The EE memory aperture and COP2 operate on this same live VU0.
@@ -707,6 +712,12 @@ bool c_ee_vif1::record_command(s_transaction& tx, uint32_t code, uint32_t words)
         tx.m_rejection = e_reject::pending_limit;
         tx.m_rejected_code = code;
         return false;
+    }
+    // Only MPG mutates the staged microcode bank. VU execution reads
+    // code through a const reference, including the detached worker.
+    if (((code >> 24u) & 0x7fu) == 0x4au)
+    {
+        tx.m_can_skip_code_commit = false;
     }
     tx.m_index += 1u + words;
     if ((code & 0x80000000u) != 0u && (tx.m_next.m_err & 1u) == 0u)
@@ -948,7 +959,20 @@ bool c_ee_vif1::publish(s_transaction& tx)
     // staged vector becomes committed, including an incomplete command.
     m_machine.m_pending.swap(m_pending_scratch);
     const bool mask_changed = m_machine.m_path3_masked != next.m_path3_masked;
-    m_machine = std::move(next);
+    if (tx.m_can_skip_code_commit && tx.m_code_revision == m_code_revision)
+    {
+        // Keep committed bank addresses stable; move metadata and copy
+        // only the writable data bank and execution state.
+        static_cast<s_machine_fields&>(m_machine) =
+            std::move(static_cast<s_machine_fields&>(next));
+        m_machine.m_vu1->m_data = next.m_vu1->m_data;
+        m_machine.m_vu1->m_state = next.m_vu1->m_state;
+    }
+    else
+    {
+        m_machine = std::move(next);
+        ++m_code_revision;
+    }
     if (m_vu0 != nullptr)
     {
         std::memcpy(m_vu0->m_data_memory, m_machine.m_vu1->m_data.data(),
@@ -1545,6 +1569,10 @@ bool c_ee_vif1::mmio_write(void* user, uint32_t address,
         width > k_vu1_memory_size - offset)
     {
         return false;
+    }
+    if (destination == vif1->m_machine.m_vu1->m_code.data())
+    {
+        ++vif1->m_code_revision;
     }
     for (uint32_t lane = 0u; lane < width; ++lane)
     {

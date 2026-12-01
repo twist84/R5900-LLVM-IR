@@ -78,9 +78,10 @@ bool write_dmac(ee::c_ee_dmac& dmac, uint32_t offset, uint32_t value)
 }
 } // namespace
 
-int main()
+static int run_device_tests(bool skip_code_commit)
 {
     ee::c_ee_vif1 vif1{};
+    vif1.set_skip_unchanged_code_commit(skip_code_commit);
     ee::c_ee_gif_path3 path2{};
     s_capture capture{};
     path2.bind_event_sink(&capture, capture_gif);
@@ -981,6 +982,7 @@ int main()
     {
         using result = ee::c_ee_vif1::e_deferred_result;
         ee::c_ee_vif1 deferred{};
+        deferred.set_skip_unchanged_code_commit(skip_code_commit);
         ee::c_ee_gif_path3 deferred_path{};
         s_capture deferred_capture{};
         deferred_path.bind_event_sink(&deferred_capture, capture_gif);
@@ -1082,6 +1084,7 @@ int main()
     {
         using result = ee::c_ee_dmac::e_deferred_vif1;
         ee::c_ee_vif1 deferred{};
+        deferred.set_skip_unchanged_code_commit(skip_code_commit);
         ee::c_ee_gif_path3 deferred_path{};
         s_capture deferred_capture{};
         deferred_path.bind_event_sink(&deferred_capture, capture_gif);
@@ -1234,6 +1237,7 @@ int main()
     for (bool worker_mode : {false, true})
     {
         ee::c_ee_vif1 mixed{};
+        mixed.set_skip_unchanged_code_commit(skip_code_commit);
         if (worker_mode && !mixed.enable_deferred())
         {
             return 1;
@@ -1573,6 +1577,27 @@ int main()
         return 1;
     }
 
+    const auto* const committed_code_test = vif1.vu1_code();
+    const auto* const committed_data_test = vif1.vu1_data();
+    const ee::s_ee_u128 mmio_word_test{0x12345678u, 0u};
+    if (!check(ee::c_ee_vif1::mmio_write(&vif1,
+            ee::c_ee_vif1::k_vu1_code_base + 64u, 4u, &mmio_word_test) &&
+            send(vif1, {0u, 0u, 0u, 0u}) &&
+            !send(vif1, {0x4a010008u, 0u, 0u, 0x09000000u}) &&
+            vif1.vu1_code() == committed_code_test &&
+            vif1.vu1_data() == committed_data_test &&
+            committed_code_test[64u] == 0x78u && committed_code_test[67u] == 0x12u,
+            "unchanged code commit lost MMIO bytes or rollback"))
+    {
+        return 1;
+    }
+
     std::puts("EE native VIF1/MPG, VU1/XGKICK PATH1, PATH2 and TTE: PASS");
     return 0;
+}
+
+int main()
+{
+    const int baseline = run_device_tests(false);
+    return baseline != 0 ? baseline : run_device_tests(true);
 }
