@@ -1,7 +1,8 @@
 #pragma once
 
 #include "ee_dispatcher.h"
-#include <array>
+#include <algorithm>
+#include <vector>
 #include <cstdint>
 
 namespace ee
@@ -11,10 +12,15 @@ namespace ee
 class c_native_successor_links
 {
 public:
+    explicit c_native_successor_links(bool enabled)
+        : m_links(enabled ? 4096u : 0u)
+    {
+    }
+
     template<typename t_lookup>
     t_ee_translated_entry resolve(uint32_t pc, const t_lookup& lookup)
     {
-        if (pc == 0u || m_previous == 0u)
+        if (m_links.empty() || pc == 0u || m_previous == 0u)
         {
             m_previous = pc;
             return lookup(pc);
@@ -37,7 +43,7 @@ public:
 
     void clear()
     {
-        m_links.fill(s_link{});
+        std::fill(m_links.begin(), m_links.end(), s_link{});
         m_previous = 0u;
     }
 
@@ -50,7 +56,7 @@ private:
         uint32_t m_to = 0u;
         t_ee_translated_entry m_entry = nullptr;
     };
-    std::array<s_link, 4096u> m_links{};
+    std::vector<s_link> m_links;
     uint32_t m_previous = 0u;
     uint64_t m_hits = 0u;
 };

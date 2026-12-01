@@ -1127,6 +1127,34 @@ if(EE_HAVE_LLVM_JIT_TEST)
                 COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/smoke/test_scalar_specialize_ir_runtime.py
                 $<TARGET_FILE:ee_scalar_specialize_ir_fixture>)
+    add_test(NAME ee_p5o_cop1_residency
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=1
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_fpu_compare_ir_runtime.py
+                $<TARGET_FILE:ee_fpu_compare_ir_fixture>)
+    add_test(NAME ee_p5o_vu0_operands
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=2
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_vu0_transfer_ir_runtime.py
+                $<TARGET_FILE:ee_vu0_transfer_ir_fixture>
+                $<TARGET_FILE:ee_vu0_jit_helpers>)
+    add_test(NAME ee_p5o_accounting
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=4
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_scalar_specialize_ir_runtime.py
+                $<TARGET_FILE:ee_scalar_specialize_ir_fixture>)
+    add_test(NAME ee_p5o_accounting_observer
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=4
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_ee_timing_observer_ir_runtime.py
+                $<TARGET_FILE:ee_control_flow_ir_fixture>)
+    foreach(mask 1 2 3)
+        add_test(NAME ee_p5o_vu1_registers_${mask}
+            COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_VU1_REGISTER_PILOTS=${mask}
+                    ${Python3_EXECUTABLE}
+                    ${R5900_TESTS_DIR}/smoke/test_vu1_integer_ir_runtime.py
+                    $<TARGET_FILE:ee_vu1_ir_fixture>)
+    endforeach()
     add_test(NAME ee_source_lowering_comparison
         COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/tools/test_compare_ee_source_lowering.py)

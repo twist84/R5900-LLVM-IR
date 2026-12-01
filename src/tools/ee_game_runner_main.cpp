@@ -2751,7 +2751,7 @@ int main(int argc, char** argv)
     }
     const bool successor_links = successor_links_setting != nullptr &&
         std::strcmp(successor_links_setting, "1") == 0;
-    ee::c_native_successor_links native_links;
+    ee::c_native_successor_links native_links(successor_links);
     std::printf("EE successor links: %u\n", successor_links ? 1u : 0u);
     std::string event_budget_reuse_environment;
     const char* event_budget_reuse_setting = read_host_environment(
