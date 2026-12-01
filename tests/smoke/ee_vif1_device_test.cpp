@@ -1117,6 +1117,7 @@ static int run_device_tests(bool skip_code_commit)
         }
         dma.bind_deferred_vif1(&deferred);
         dma.set_deferred_vif1_observation_join(observation_join);
+        bus.set_vif1_background_poll_stride(8u);
         if (!check(write_dmac(dma, 0x10u, 0x100u) &&
                 write_dmac(dma, 0x20u, 1u) &&
                 write_dmac(dma, 0x00u, 0x101u) &&
@@ -1132,7 +1133,20 @@ static int run_device_tests(bool skip_code_commit)
                  dma.service_deferred_vif1(false) == result::pending &&
                  dma.status() == 0u && deferred_capture.m_calls == 0u),
                 "observation policy polled host readiness") ||
-            !check(dma.service_deferred_vif1(true) == result::completed &&
+            !check(observation_join ||
+                ([&]()
+                {
+                    for (unsigned index = 0u; index < 7u; ++index)
+                    {
+                        if (bus.service_background_vif1(false) != result::pending ||
+                            dma.status() != 0u || deferred_capture.m_calls != 0u)
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                })(), "background cadence published before poll boundary") ||
+            !check(bus.service_background_vif1(true) == result::completed &&
                 !dma.deferred_vif1_pending() &&
                 dma.vif1_channel_state().m_chcr == 1u &&
                 dma.vif1_channel_state().m_madr == 0x110u &&

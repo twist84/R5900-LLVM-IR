@@ -149,6 +149,34 @@ public:
         return m_dmac.service_deferred_vif1(wait);
     }
 
+    // Only the runner's opportunistic background service is throttled.
+    // Explicit MMIO observations, DMA conflicts, resets and field fences
+    // continue to use the original unthrottled service path.
+    void set_vif1_background_poll_stride(uint32_t stride)
+    {
+        m_vif1_background_poll_stride = stride != 0u ? stride : 1u;
+        m_vif1_background_poll_count = 0u;
+    }
+
+    c_ee_dmac::e_deferred_vif1 service_background_vif1(bool wait)
+    {
+        if (wait || m_vif1_background_poll_stride == 1u ||
+            m_dmac.deferred_vif1_observation_join())
+        {
+            return service_deferred_vif1(wait);
+        }
+        if (!m_dmac.deferred_vif1_pending())
+        {
+            return c_ee_dmac::e_deferred_vif1::idle;
+        }
+        if (++m_vif1_background_poll_count < m_vif1_background_poll_stride)
+        {
+            return c_ee_dmac::e_deferred_vif1::pending;
+        }
+        m_vif1_background_poll_count = 0u;
+        return service_deferred_vif1(false);
+    }
+
     c_ee_sif& sif()
     {
         return m_sif;
@@ -559,6 +587,8 @@ private:
 
     c_ee_intc m_intc;
     c_ee_dmac m_dmac;
+    uint32_t m_vif1_background_poll_stride = 1u;
+    uint32_t m_vif1_background_poll_count = 0u;
     c_ee_vif1* m_vif0 = nullptr;
     c_ee_vif1* m_vif1 = nullptr;
     c_ee_gs_state* m_gs = nullptr;

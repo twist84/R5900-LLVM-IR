@@ -4379,6 +4379,26 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 join at field: %u\n", vu1_join_at_field ? 1u : 0u);
     }
+    uint32_t vu1_background_poll_stride = 1u;
+    std::string vu1_background_poll_environment;
+    const char* vu1_background_poll_value = read_host_environment(
+        "PS2_VU1_BACKGROUND_POLL_STRIDE", &vu1_background_poll_environment);
+    if (vu1_background_poll_value != nullptr && *vu1_background_poll_value != '\0' &&
+        (!parse_u32(vu1_background_poll_value, &vu1_background_poll_stride) ||
+         vu1_background_poll_stride == 0u || vu1_background_poll_stride > 64u))
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_BACKGROUND_POLL_STRIDE (expected 1..64)\n");
+        return 2;
+    }
+    if (vu1_deterministic_join || vu1_observation_join)
+    {
+        vu1_background_poll_stride = 1u;
+    }
+    hardware.set_vif1_background_poll_stride(vu1_background_poll_stride);
+    if (async_vu1)
+    {
+        std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
+    }
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
         "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
@@ -4717,7 +4737,7 @@ int main(int argc, char** argv)
                 hardware.scanout().enabled() &&
                 hardware.scanout().next_field_cycle() <=
                     runtime.m_ee_cycle_scheduler.current_cycle();
-            (void)hardware.service_deferred_vif1(field_fence || vu1_deterministic_join);
+            (void)hardware.service_background_vif1(field_fence || vu1_deterministic_join);
         }
         if (async_vu1 && !graphics_dma.m_rejection_logged &&
             vif1.diagnostic().m_rejected_batches != 0u)
@@ -5100,7 +5120,7 @@ int main(int argc, char** argv)
         }
         if (hardware.dmac().deferred_vif1_pending())
         {
-            (void)hardware.service_deferred_vif1(vu1_deterministic_join);
+            (void)hardware.service_background_vif1(vu1_deterministic_join);
         }
         if (pad0_cross_poll_count != 0u && iop_kernel != nullptr)
         {
