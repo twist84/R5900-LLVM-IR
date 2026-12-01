@@ -39,6 +39,16 @@ public:
         }
         const uint64_t before = m_clock_cycles;
         m_clock_cycles += cycles;
+        // Every 768-cycle sample edge lies on a 256-cycle boundary.
+        // Staying within the same 256-cycle block proves that no
+        // sample or uint64_t wrap occurred. No IRQ deadline changes.
+        static_assert(k_cycles_per_sample % 256u == 0u);
+        if (m_clock_fast_path_enabled &&
+            ((before ^ m_clock_cycles) >> 8u) == 0u)
+        {
+            ++m_clock_fast_advances;
+            return 0u;
+        }
         const uint64_t samples_before = before / k_cycles_per_sample;
         const uint64_t samples_after = elapsed_samples();
         if (m_clock_cycles < before || samples_after != samples_before)
@@ -99,6 +109,13 @@ public:
     {
         return core < 2u ? m_cores[core].m_key_mask : 0u;
     }
+    // Host-only experiment and coverage count; no guest clock state.
+    void enable_clock_fast_path(bool enabled)
+    {
+        m_clock_fast_path_enabled = enabled;
+    }
+    uint64_t clock_fast_advances() const { return m_clock_fast_advances; }
+    bool clock_fast_path_enabled() const { return m_clock_fast_path_enabled; }
     bool clock_active() const { return m_clock_active; }
     uint64_t clock_cycles() const { return m_clock_cycles; }
     uint64_t elapsed_samples() const { return m_clock_cycles / k_cycles_per_sample; }
@@ -340,6 +357,8 @@ private:
     mutable bool m_irq_deadline_valid = false;
     mutable uint32_t m_irq_deadline_phase = 0u;
     mutable uint32_t m_irq_deadline_remaining = 0u;
+    bool m_clock_fast_path_enabled = false;
+    uint64_t m_clock_fast_advances = 0u;
     bool m_clock_active = false;
     uint64_t m_clock_cycles = 0u;
     uint64_t m_decoded_blocks = 0u;

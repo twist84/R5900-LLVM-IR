@@ -218,6 +218,68 @@ bool test_timer5_free_running_clock()
     return true;
 }
 
+bool test_spu2_clock_fast_path()
+{
+    constexpr uint32_t base = iop::c_spu2::k_base;
+    constexpr uint32_t period = iop::c_spu2::k_cycles_per_sample;
+    iop::c_spu2 reference;
+    iop::c_spu2 fast;
+    fast.enable_clock_fast_path(true);
+    const auto advance = [&](uint32_t cycles)
+    {
+        const uint64_t before = reference.clock_cycles();
+        const uint64_t old_fast = fast.clock_fast_advances();
+        const uint32_t expected_irq = reference.advance_cycles(cycles);
+        const uint32_t actual_irq = fast.advance_cycles(cycles);
+        const uint64_t after = reference.clock_cycles();
+        const bool eligible = reference.clock_active() &&
+            ((before ^ after) >> 8u) == 0u;
+        return actual_irq == expected_irq &&
+            fast.clock_fast_advances() == old_fast + (eligible ? 1u : 0u) &&
+            fast.clock_cycles() == after &&
+            fast.sample_phase() == reference.sample_phase() &&
+            fast.elapsed_samples() == reference.elapsed_samples() &&
+            fast.mixed_frames() == reference.mixed_frames() &&
+            fast.mixer_ring_batches() == reference.mixer_ring_batches() &&
+            fast.playback_irq_events() == reference.playback_irq_events() &&
+            fast.irq_latches() == reference.irq_latches() &&
+            fast.voice_irq_cycles_remaining() == reference.voice_irq_cycles_remaining();
+    };
+    if (!advance(42u) || fast.clock_fast_advances() != 0u ||
+        !reference.write(base + 0x760u, 2u, 1u) ||
+        !fast.write(base + 0x760u, 2u, 1u))
+    {
+        return false;
+    }
+    // Exercise every sample phase, including all three sub-blocks,
+    // exact sample crossings and multi-sample advances. The original
+    // implementation remains the oracle for mixer and IRQ state.
+    constexpr uint32_t steps[] = {0u, 1u, 31u, 255u, 256u, 257u,
+        period - 1u, period, period + 1u, 2u * period + 7u};
+    for (uint32_t phase = 0u; phase < period; ++phase)
+    {
+        for (const uint32_t step : steps)
+        {
+            const uint32_t adjustment =
+                (phase + period - reference.sample_phase()) % period;
+            if (!advance(adjustment) || !advance(step))
+            {
+                return false;
+            }
+        }
+    }
+    if (fast.clock_fast_advances() == 0u)
+    {
+        return false;
+    }
+    reference.reset();
+    fast.reset();
+    return advance(17u) &&
+        reference.write(base + 0x760u, 2u, 1u) &&
+        fast.write(base + 0x760u, 2u, 1u) &&
+        advance(1u) && advance(period - 1u);
+}
+
 bool test_spu2_sample_clock()
 {
     constexpr uint32_t spu = iop::c_spu2::k_base;
@@ -3285,6 +3347,10 @@ int main()
     if (!test_spu2_sample_clock())
     {
         return fail("SPU2 guest sample clock or IOP cycle ownership");
+    }
+    if (!test_spu2_clock_fast_path())
+    {
+        return fail("SPU2 clock fast path changed sample or IRQ state");
     }
     if (!test_authentic_spu2_dma())
     {
