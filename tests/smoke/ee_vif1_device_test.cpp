@@ -1626,6 +1626,41 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // The configurable bound splits a long legal launch sequence without
+    // modifying memory, VIF counters or TOPS relative to sequential execution.
+    for (uint32_t limit : {8u, 16u, 32u})
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        batched.set_batch_vu1_launches(true);
+        batched.set_batch_vu1_limit(limit);
+        std::vector<uint32_t> words{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0x03000020u, 0x02000010u, 0x01000101u};
+        constexpr uint32_t launches = 65u;
+        for (uint32_t i = 0u; i < launches; ++i)
+        {
+            words.insert(words.end(), {0x6c018000u, i, 2u, 3u, 4u, 0x14000000u});
+        }
+        words.push_back(0x13000000u);
+        while ((words.size() & 3u) != 0u)
+        {
+            words.push_back(0u);
+        }
+        if (!check(batched.enable_deferred() && send(reference, words) &&
+                send(batched, words) &&
+                batched.batched_vu1_jobs() == launches / limit &&
+                batched.batched_vu1_launches() == launches / limit * (limit - 1u) &&
+                std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes &&
+                reference.read_register(0xc0u) == batched.read_register(0xc0u),
+                "configurable VU1 batch launch limit"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.

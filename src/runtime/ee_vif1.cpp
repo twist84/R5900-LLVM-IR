@@ -805,11 +805,13 @@ void c_ee_vif1::plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint3
         bool dbf = !next.m_dbf;
         uint32_t tops = next.m_base + (dbf ? next.m_ofst : 0u);
         uint32_t itops = next.m_itops;
+        const uint32_t launch_limit = m_batch_vu1_limit;
+        const uint32_t step_limit = std::min(launch_limit * 8u, job.k_max_batch_steps);
         uint32_t launches = 1u;
         uint32_t count = 0u;
         size_t index = tx.m_index + 1u + words;
-        while (index < next.m_pending.size() && count < job.k_max_batch_steps &&
-               launches < job.k_max_batch_launches)
+        while (index < next.m_pending.size() && count < step_limit &&
+               launches < launch_limit)
         {
             const uint32_t code = next.m_pending[index];
             const uint32_t op = (code >> 24u) & 0x7fu;
@@ -870,8 +872,8 @@ void c_ee_vif1::plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint3
                 job.m_batch_count = count;
             }
         }
-        return launches == job.k_max_batch_launches ? 130u :
-            count == job.k_max_batch_steps ? 129u : 128u;
+        return launches == launch_limit ? 130u :
+            count == step_limit ? 129u : 128u;
     };
     const uint32_t stop = plan();
     if (m_batch_vu1_probe)

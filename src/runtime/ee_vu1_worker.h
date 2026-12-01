@@ -98,8 +98,8 @@ struct s_ee_vu1_job
     uint32_t m_itop = 0u;
     std::vector<uint8_t> m_path1;
     s_ee_vu1_issue m_issue{};
-    static constexpr uint32_t k_max_batch_steps = 64u;
-    static constexpr uint32_t k_max_batch_launches = 8u;
+    static constexpr uint32_t k_max_batch_steps = 256u;
+    static constexpr uint32_t k_max_batch_launches = 32u;
     std::array<s_ee_vu1_batch_step, k_max_batch_steps> m_batch_steps{};
     uint32_t m_batch_count = 0u;
     uint32_t m_batch_completed = 0u;

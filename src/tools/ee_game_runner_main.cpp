@@ -4430,12 +4430,25 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "VU1 batch probe requires ordinary async single-job execution\n");
         return 2;
     }
+    uint32_t vif1_batch_limit = 8u;
+    std::string vif1_batch_limit_environment;
+    const char* vif1_batch_limit_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_LIMIT", &vif1_batch_limit_environment);
+    if (vif1_batch_limit_value != nullptr && *vif1_batch_limit_value != '\0' &&
+        (!parse_u32(vif1_batch_limit_value, &vif1_batch_limit) ||
+         (vif1_batch_limit != 8u && vif1_batch_limit != 16u && vif1_batch_limit != 32u)))
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_LIMIT (expected 8, 16 or 32)\n");
+        return 2;
+    }
+    vif1.set_batch_vu1_limit(vif1_batch_limit);
     vif1.set_batch_vu1_probe(vif1_batch_probe);
     vif1.set_batch_vu1_launches(vif1_batch_vu1);
     if (async_vu1)
     {
         std::printf("VIF1 batch VU1 launches: %u\n", vif1_batch_vu1 ? 1u : 0u);
         std::printf("VIF1 batch VU1 probe: %u\n", vif1_batch_probe ? 1u : 0u);
+        std::printf("VIF1 batch VU1 limit: %u\n", vif1_batch_limit);
     }
     std::string vif1_suffix_environment;
     const char* vif1_suffix_value = read_host_environment(

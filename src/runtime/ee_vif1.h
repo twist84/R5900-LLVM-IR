@@ -102,6 +102,10 @@ public:
     }
     void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
     void set_batch_vu1_launches(bool enabled) { m_batch_vu1_launches = enabled; }
+    void set_batch_vu1_limit(uint32_t limit)
+    {
+        m_batch_vu1_limit = std::clamp(limit, 1u, s_ee_vu1_job::k_max_batch_launches);
+    }
     void set_batch_vu1_probe(bool enabled) { m_batch_vu1_probe = enabled; }
     uint64_t batch_probe_launches() const { return m_batch_probe_launches; }
     uint64_t batch_probe_original_eligible() const { return m_batch_probe_original_eligible; }
@@ -324,6 +328,7 @@ private:
     bool m_reuse_staged_code = false;
     bool m_launch_suffix_profile = false;
     bool m_batch_vu1_launches = false;
+    uint32_t m_batch_vu1_limit = 8u;
     bool m_batch_vu1_probe = false;
     uint64_t m_batch_probe_launches = 0u;
     uint64_t m_batch_probe_path2_prefix = 0u;
