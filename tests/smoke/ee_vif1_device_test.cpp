@@ -1504,6 +1504,80 @@ static int run_device_tests(bool skip_code_commit)
         }
     }
 
+    // A staged PATH2 prefix does not prevent batching contiguous PATH1.
+    // The next DIRECT remains a planner boundary. Test exact mixed order
+    // and rollback in sequential, batched and shadow-only modes.
+    for (unsigned mode : {0u, 1u, 2u})
+    {
+        ee::c_ee_vif1 mixed{};
+        ee::c_ee_gif_path3 first{}, second{};
+        ee::c_ee_gs_state gs{};
+        s_capture observer{};
+        first.bind_event_sink(&gs, &ee::c_ee_gs_state::gif_events);
+        second.bind_event_sink(&gs, &ee::c_ee_gs_state::gif_events);
+        gs.bind_committed_event_observer(&observer,
+            [](void* user, const ee::s_ee_gif_event* events, size_t count,
+               const uint8_t* data, uint32_t qwc)
+            {
+                capture_gif(user, events, count, data, qwc);
+            });
+        mixed.bind_path1(&first);
+        mixed.bind_path2(&second);
+        mixed.set_batch_vu1_launches(mode == 1u);
+        mixed.set_batch_vu1_probe(mode == 2u);
+        if (!check((mode == 0u || mixed.enable_deferred()) &&
+                send(mixed, {0x4a030000u, vi1_two, nop_upper,
+                    0x80000efcu, 0x400002ffu, nop_lower, nop_upper, 0u}),
+                "mixed batched setup"))
+        {
+            return 1;
+        }
+        const auto batch = [](uint32_t last_register)
+        {
+            std::vector<uint32_t> words{
+                0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u,
+                10u, 0u, 0u, 0u,
+                0x01000101u,
+                0x6c020002u, 0x8001u, 0x10000000u, 0xeu, 0u, 1u, 0u, 0u, 0u,
+                0x14000000u,
+                0x6c010003u, 2u, 0u, 0u, 0u, 0x14000000u,
+                0x6c010003u, 3u, 0u, 0u, 0u, 0x14000000u,
+                0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u,
+                20u, 0u, last_register, 0u};
+            while ((words.size() & 3u) != 0u)
+            {
+                words.push_back(0u);
+            }
+            return words;
+        };
+        if (!check(send(mixed, batch(0u)) &&
+                observer.m_calls == 1u && observer.m_events.size() == 10u &&
+                observer.m_events[1].m_word0 == 10u &&
+                observer.m_events[3].m_word0 == 1u &&
+                observer.m_events[5].m_word0 == 2u &&
+                observer.m_events[7].m_word0 == 3u &&
+                observer.m_events[9].m_word0 == 20u &&
+                observer.m_events[9].m_byte_offset == 144u &&
+                gs.register_value(0u) == 20u &&
+                first.counters().m_input_qwc == 6u &&
+                second.counters().m_input_qwc == 4u &&
+                mixed.diagnostic().m_committed_opcodes[0x14u] == 3u &&
+                mixed.batched_vu1_launches() == (mode == 1u ? 2u : 0u) &&
+                (mode != 2u || (mixed.batch_probe_launches() == 3u &&
+                    mixed.batch_probe_original_eligible() == 0u &&
+                    mixed.batch_probe_relaxed_eligible() == 2u)),
+                "PATH2 prefix / batched PATH1 / PATH2 suffix order") ||
+            !check(!send(mixed, batch(0x7fu)) && observer.m_calls == 1u &&
+                observer.m_events.size() == 10u && gs.register_value(0u) == 20u &&
+                first.counters().m_input_qwc == 6u &&
+                second.counters().m_input_qwc == 4u &&
+                mixed.diagnostic().m_committed_opcodes[0x14u] == 3u,
+                "mixed batched late rejection leaked effects"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.

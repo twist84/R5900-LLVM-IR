@@ -789,10 +789,10 @@ void c_ee_vif1::plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint3
         {
             return 131u;
         }
-        if (path2_prefix && !m_batch_vu1_probe)
-        {
-            return 134u;
-        }
+        // A previously staged PATH2 prefix is safe: it remains on the
+        // controller, and the whitelist emits only contiguous PATH1.
+        // DIRECT/FLUSH and other ordering boundaries still stop planning.
+        // record_command appends the PATH1 range after the existing prefix.
         if ((initial_code & 0x80000000u) != 0u)
         {
             return 132u;
