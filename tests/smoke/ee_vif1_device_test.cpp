@@ -1081,6 +1081,7 @@ static int run_device_tests(bool skip_code_commit)
 
     // The DMA controller commits its staged register state and raises
     // channel 1 only after the worker and VIF/GIF publication succeed.
+    for (bool observation_join : {false, true})
     {
         using result = ee::c_ee_dmac::e_deferred_vif1;
         ee::c_ee_vif1 deferred{};
@@ -1115,6 +1116,7 @@ static int run_device_tests(bool skip_code_commit)
             return 1;
         }
         dma.bind_deferred_vif1(&deferred);
+        dma.set_deferred_vif1_observation_join(observation_join);
         if (!check(write_dmac(dma, 0x10u, 0x100u) &&
                 write_dmac(dma, 0x20u, 1u) &&
                 write_dmac(dma, 0x00u, 0x101u) &&
@@ -1125,6 +1127,11 @@ static int run_device_tests(bool skip_code_commit)
                 dma.status() == 0u && deferred_capture.m_calls == 0u &&
                 (deferred.read_register(0u) & 4u) != 0u,
                 "normal DMA fabricated early completion") ||
+            !check(!observation_join ||
+                (bus.service_deferred_vif1(false) == result::pending &&
+                 dma.service_deferred_vif1(false) == result::pending &&
+                 dma.status() == 0u && deferred_capture.m_calls == 0u),
+                "observation policy polled host readiness") ||
             !check(dma.service_deferred_vif1(true) == result::completed &&
                 !dma.deferred_vif1_pending() &&
                 dma.vif1_channel_state().m_chcr == 1u &&
@@ -1143,8 +1150,16 @@ static int run_device_tests(bool skip_code_commit)
                 dma.deferred_vif1_pending() && dma.status() == 0u &&
                 dma.vif1_channel_state().m_tadr == 0x200u &&
                 deferred_capture.m_calls == 1u,
-                "chain DMA published early") ||
-            !check(dma.service_deferred_vif1(true) == result::completed &&
+                "chain DMA published early"))
+        {
+            return 1;
+        }
+        ee::s_ee_u128 observed{};
+        const bool collected = observation_join ?
+            ee::c_ee_hw_bus::mmio_read(&bus, ee::c_ee_dmac::k_stat_address,
+                4u, &observed) && observed.m_lo == 2u :
+            dma.service_deferred_vif1(true) == result::completed;
+        if (!check(collected &&
                 dma.vif1_channel_state().m_tadr == 0x220u &&
                 (dma.vif1_channel_state().m_chcr & 0x100u) == 0u &&
                 dma.status() == 2u && deferred_capture.m_calls == 2u,
@@ -1190,6 +1205,24 @@ static int run_device_tests(bool skip_code_commit)
                 "FBRST did not discard pending DMA"))
         {
             return 1;
+        }
+        if (observation_join)
+        {
+            // FBRST retained the DMA registers but discarded the work.
+            // Re-arm channel 1 with an enabled completion interrupt.
+            const ee::s_ee_u128 mask{1u << 17u, 0u};
+            if (!check(write_dmac(dma, 0x00u, 1u) &&
+                ee::c_ee_hw_bus::mmio_write(&bus, ee::c_ee_dmac::k_stat_address, 4u, &mask) &&
+                write_dmac(dma, 0x10u, 0x100u) &&
+                write_dmac(dma, 0x20u, 1u) &&
+                write_dmac(dma, 0x00u, 0x101u) &&
+                dma.deferred_vif1_pending() &&
+                bus.service_deferred_vif1(false) == result::completed &&
+                (dma.status() & 2u) != 0u && (dma.pending() & 2u) != 0u,
+                "observation join delayed an enabled completion interrupt"))
+            {
+                return 1;
+            }
         }
         bus.reset();
         if (!check(dma.status() == 0u && dma.vif1_channel_state().m_chcr == 0u &&

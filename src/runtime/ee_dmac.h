@@ -167,11 +167,25 @@ public:
     };
     void bind_deferred_vif1(c_ee_vif1* vif1);
     bool deferred_vif1_pending() const { return m_vif1_pending; }
+    // Diagnostic only. Host readiness must not decide publication in
+    // this policy, even when an ordinary caller requests a nonblocking poll.
+    void set_deferred_vif1_observation_join(bool enabled)
+    {
+        m_vif1_observation_join = enabled;
+    }
+    bool deferred_vif1_observation_join() const
+    {
+        return m_vif1_observation_join;
+    }
     e_deferred_vif1 service_deferred_vif1(bool wait = false)
     {
         if (!m_vif1_pending)
         {
             return e_deferred_vif1::idle;
+        }
+        if (!wait && m_vif1_observation_join)
+        {
+            return e_deferred_vif1::pending;
         }
         const auto accepted = wait ? m_deferred_vif1->wait_deferred() :
             m_deferred_vif1->poll_deferred();
@@ -304,6 +318,7 @@ private:
     t_device_transfer_callback m_device_transfer = nullptr;
     c_ee_vif1* m_deferred_vif1 = nullptr;
     bool m_vif1_pending = false;
+    bool m_vif1_observation_join = false;
     bool m_vif1_pending_chain = false;
     s_spr_channel m_vif1_pending_next{};
     void* m_download_user = nullptr;

@@ -131,6 +131,24 @@ public:
         return m_dmac;
     }
 
+    // Conservative observation policy: if the staged transaction can
+    // deliver a VIF/GS/DMA interrupt, retain first-service publication.
+    // Otherwise let independent EE work run until an existing observation
+    // fence or field boundary. This is not an inferred VU cycle deadline.
+    c_ee_dmac::e_deferred_vif1 service_deferred_vif1(bool wait)
+    {
+        if (m_dmac.deferred_vif1_pending() &&
+            m_dmac.deferred_vif1_observation_join())
+        {
+            constexpr uint32_t dma_irq_masks = (1u << 17u) | (1u << 18u);
+            constexpr uint32_t intc_irq_masks = (1u << 0u) | (1u << 5u);
+            wait = wait || (m_dmac.status() & dma_irq_masks) != 0u ||
+                (m_intc.mask() & intc_irq_masks) != 0u ||
+                (m_dmac.started_channels() & (1u << 2u)) != 0u;
+        }
+        return m_dmac.service_deferred_vif1(wait);
+    }
+
     c_ee_sif& sif()
     {
         return m_sif;
@@ -344,9 +362,12 @@ public:
             {
                 // Polls may observe real outstanding work; they do
                 // not force a join or invent a completed DMA.
-                (void)bus->m_dmac.service_deferred_vif1();
+                (void)bus->m_dmac.service_deferred_vif1(
+                    bus->m_dmac.deferred_vif1_observation_join());
             }
-            else if (is_vif1_ordered_address(address))
+            else if (is_vif1_ordered_address(address) ||
+                (bus->m_dmac.deferred_vif1_observation_join() &&
+                 is_vif1_extra_observation_address(address)))
             {
                 (void)bus->m_dmac.service_deferred_vif1(true);
             }
@@ -421,7 +442,9 @@ public:
 
         c_ee_hw_bus* bus = static_cast<c_ee_hw_bus*>(user);
         if (bus->m_dmac.deferred_vif1_pending() &&
-            is_vif1_ordered_address(address))
+            (is_vif1_ordered_address(address) ||
+             (bus->m_dmac.deferred_vif1_observation_join() &&
+              is_vif1_extra_observation_address(address))))
         {
             if (address == c_ee_vif1::k_register_base + 0x10u &&
                 width == 4u && value != nullptr && (value->m_lo & 1u) != 0u)
@@ -509,6 +532,19 @@ public:
     }
 
 private:
+    static bool is_vif1_extra_observation_address(uint32_t address)
+    {
+        // Interrupt status/mask and GIF arbitration can observe or change
+        // the effects of an uncommitted transaction. Channel-1 CHCR
+        // writes remain in DMAC so explicit stop still discards work.
+        return address == c_ee_intc::k_stat_address ||
+               address == c_ee_intc::k_mask_address ||
+               address == c_ee_dmac::k_stat_address ||
+               (address >= 0x10003000u && address < 0x10004000u) ||
+               (address >= c_ee_dmac::k_gif_base &&
+                address < c_ee_dmac::k_gif_base + 0x100u);
+    }
+
     static bool is_vif1_ordered_address(uint32_t address)
     {
         return (address >= c_ee_vif1::k_register_base &&

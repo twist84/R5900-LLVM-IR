@@ -4338,6 +4338,27 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 deterministic first-service join: %u\n", vu1_deterministic_join ? 1u : 0u);
     }
+    std::string vu1_observation_environment;
+    const char* vu1_observation_value = read_host_environment(
+        "PS2_VU1_DETERMINISTIC_OBSERVATION_JOIN", &vu1_observation_environment);
+    if (vu1_observation_value != nullptr && *vu1_observation_value != '\0' &&
+        std::strcmp(vu1_observation_value, "0") != 0 &&
+        std::strcmp(vu1_observation_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_DETERMINISTIC_OBSERVATION_JOIN (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_observation_join = vu1_observation_value != nullptr &&
+        std::strcmp(vu1_observation_value, "1") == 0;
+    if (vu1_observation_join && (!async_vu1 || vu1_deterministic_join))
+    {
+        std::fprintf(stderr, "VU1 observation join requires async VU1 without first-service join\n");
+        return 2;
+    }
+    if (async_vu1)
+    {
+        std::printf("VU1 deterministic observation join: %u\n", vu1_observation_join ? 1u : 0u);
+    }
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
         "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
@@ -4393,6 +4414,7 @@ int main(int argc, char** argv)
             return 1;
         }
         hardware.dmac().bind_deferred_vif1(&vif1);
+        hardware.dmac().set_deferred_vif1_observation_join(vu1_observation_join);
         std::puts("VU1 async: enabled (bounded worker; ordered EE-thread publication)");
     }
     ee::c_vu1_aot_binding vu1_binding(vu1_aot.get());
@@ -4673,7 +4695,7 @@ int main(int argc, char** argv)
             const bool field_due = hardware.scanout().enabled() &&
                 hardware.scanout().next_field_cycle() <=
                     runtime.m_ee_cycle_scheduler.current_cycle();
-            (void)hardware.dmac().service_deferred_vif1(field_due || vu1_deterministic_join);
+            (void)hardware.service_deferred_vif1(field_due || vu1_deterministic_join);
         }
         if (async_vu1 && !graphics_dma.m_rejection_logged &&
             vif1.diagnostic().m_rejected_batches != 0u)
@@ -5056,7 +5078,7 @@ int main(int argc, char** argv)
         }
         if (hardware.dmac().deferred_vif1_pending())
         {
-            (void)hardware.dmac().service_deferred_vif1(vu1_deterministic_join);
+            (void)hardware.service_deferred_vif1(vu1_deterministic_join);
         }
         if (pad0_cross_poll_count != 0u && iop_kernel != nullptr)
         {
