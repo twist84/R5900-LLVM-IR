@@ -5390,9 +5390,21 @@ int main(int argc, char** argv)
         // Its syscall exception keeps EXL set, but the kernel must still
         // enter the registered DMA callback that supplies iSignalSema.
         const bool external_iop_wait = iop_semaphore_wait_turns != 0u;
-        if (hle_startup && !irq_callback_active && !callback_active &&
-            (ee::ee_interrupts_enabled_inline(&cpu) || external_iop_wait) &&
-            hardware.dmac().pending() != 0u)
+        const auto hle_irq_eligible = [&]()
+        {
+            return hle_startup && !irq_callback_active && !callback_active &&
+                (ee::ee_interrupts_enabled_inline(&cpu) || external_iop_wait) &&
+                hardware.dmac().pending() != 0u;
+        };
+        const bool eligible_irq = sample_outer ? [&]()
+        {
+            uint32_t eligible = 0u;
+            ee::c_runtime_profile_scope scope(
+                ee::e_runtime_profile_id::ee_sampled_hle_irq_eligible, 0u, &eligible);
+            eligible = hle_irq_eligible() ? 1u : 0u;
+            return eligible != 0u;
+        }() : hle_irq_eligible();
+        if (eligible_irq)
         {
             const uint32_t pending = hardware.dmac().pending();
             uint32_t channel = 0u;
@@ -6296,12 +6308,22 @@ int main(int argc, char** argv)
                 // Retain the checked failure path if that invariant breaks.
                 const auto result = cpu.m_pc == from_pc ?
                     (sample_ee_phases ?
-                        ee::ee_dispatch_run_owned_with_invoke_inline(cpu, &runtime,
+                        ee::ee_dispatch_run_owned_with_admission_inline(cpu, &runtime,
                             [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
                             {
                                 ee::c_runtime_profile_scope entry_scope(
                                     ee::e_runtime_profile_id::ee_sampled_direct_entry);
                                 return resolved(state, context);
+                            },
+                            [](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context, uint32_t pc)
+                            {
+                                uint32_t taken = 0u;
+                                ee::c_runtime_profile_scope admission_scope(
+                                    ee::e_runtime_profile_id::ee_sampled_arch_irq_admission, 0u, &taken);
+                                const uint32_t result = ee::ee_check_interrupts_inline(
+                                    state, context, pc, 0u);
+                                taken = result != 0u ? 1u : 0u;
+                                return result;
                             }) :
                         ee::ee_dispatch_run_owned_inline(cpu, &runtime, resolved)) :
                     ee::ee_dispatch_run_resolved_inline(

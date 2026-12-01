@@ -64,6 +64,8 @@ enum class e_runtime_profile_id : std::size_t
     ee_sampled_entry_prepare,
     ee_sampled_dispatch_account,
     ee_sampled_exit_route,
+    ee_sampled_arch_irq_admission,
+    ee_sampled_hle_irq_eligible,
     count
 };
 
@@ -128,7 +130,9 @@ inline constexpr std::array<s_runtime_profile_descriptor,
     {"ee_sampled_irq_admission", "none"},
     {"ee_sampled_entry_prepare", "none"},
     {"ee_sampled_dispatch_account", "none"},
-    {"ee_sampled_exit_route", "none"}
+    {"ee_sampled_exit_route", "none"},
+    {"ee_sampled_arch_irq_admission", "interrupt_takes"},
+    {"ee_sampled_hle_irq_eligible", "eligible_dma_admissions"}
 }};
 
 // One attempt per 256-attempt group, rotating the selected position to

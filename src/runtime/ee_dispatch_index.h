@@ -69,15 +69,15 @@ s_ee_dispatch_result ee_dispatch_run_resolved(
 // Construct the final result directly, without reading the old exit
 // reason or initializing fields that a successful dispatch overwrites.
 // PC zero remains the synthetic initial-entry sentinel.
-template<typename t_invoke>
-inline s_ee_dispatch_result ee_dispatch_run_owned_with_invoke_inline(
+template<typename t_invoke, typename t_admit>
+inline s_ee_dispatch_result ee_dispatch_run_owned_with_admission_inline(
     s_ee_cpu_state& cpu,
     s_ee_runtime* runtime,
-    t_invoke&& entry)
+    t_invoke&& entry,
+    t_admit&& admit)
 {
     const uint32_t guest_pc = cpu.m_pc;
-    if (guest_pc != 0u &&
-        ee_check_interrupts_inline(&cpu, runtime, guest_pc, 0u) != 0u)
+    if (guest_pc != 0u && admit(&cpu, runtime, guest_pc) != 0u)
     {
         return {e_ee_dispatch_status::EXITED,
             static_cast<uint32_t>(e_ee_exit_reason::EE_EXIT_EXCEPTION),
@@ -92,6 +92,18 @@ inline s_ee_dispatch_result ee_dispatch_run_owned_with_invoke_inline(
          reason == static_cast<uint32_t>(e_ee_exit_reason::EE_EXIT_DISPATCH));
     return {limit ? e_ee_dispatch_status::DISPATCH_LIMIT :
         e_ee_dispatch_status::EXITED, reason, 1u, next_pc};
+}
+
+template<typename t_invoke>
+inline s_ee_dispatch_result ee_dispatch_run_owned_with_invoke_inline(
+    s_ee_cpu_state& cpu, s_ee_runtime* runtime, t_invoke&& entry)
+{
+    return ee_dispatch_run_owned_with_admission_inline(cpu, runtime,
+        std::forward<t_invoke>(entry),
+        [](s_ee_cpu_state* state, s_ee_runtime* context, uint32_t pc)
+        {
+            return ee_check_interrupts_inline(state, context, pc, 0u);
+        });
 }
 
 // Ordinary dispatch retains the direct function-pointer call. A sampled

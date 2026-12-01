@@ -44,13 +44,13 @@ inline s_vu1_ready_interval vu1_ready_successor(
     next.m_reached = true;
     for (uint32_t i = 0u; i < next.m_low.size(); ++i)
     {
-        next.m_low[i] = scalar_wait_possible ? 0u :
+        next.m_low[i] = scalar_wait_possible ? uint8_t{0} :
             static_cast<uint8_t>(std::max(0, int(state.m_low[i]) - int(high)));
         next.m_high[i] = static_cast<uint8_t>(std::max(0, int(state.m_high[i]) - int(low)));
     }
     const auto write = [&](uint32_t index)
     {
-        next.m_low[index] = scalar_wait_possible ? 0u : 4u;
+        next.m_low[index] = scalar_wait_possible ? uint8_t{0} : uint8_t{4};
         next.m_high[index] = 4u;
     };
     for (uint32_t i = 0u; i < use.m_write_lane_count; ++i)
