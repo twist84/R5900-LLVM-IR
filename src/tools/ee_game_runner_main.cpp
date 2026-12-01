@@ -4021,6 +4021,19 @@ int main(int argc, char** argv)
         "PS2_IOP_FAST_QUIET_TURNS", &iop_fast_quiet_environment);
     const bool iop_fast_quiet = iop_fast_quiet_value != nullptr &&
         std::strcmp(iop_fast_quiet_value, "1") == 0;
+    std::string iop_ready_reuse_environment;
+    const char* iop_ready_reuse_value = read_host_environment(
+        "PS2_IOP_REUSE_READY_CACHE", &iop_ready_reuse_environment);
+    const bool iop_ready_reuse = iop_ready_reuse_value != nullptr &&
+        std::strcmp(iop_ready_reuse_value, "1") == 0;
+    if (iop_kernel != nullptr)
+    {
+        iop_kernel->set_reuse_ready_cache(iop_ready_reuse);
+        if (iop_ready_reuse_value != nullptr)
+        {
+            std::printf("IOP reuse ready cache: %u\n", iop_ready_reuse ? 1u : 0u);
+        }
+    }
     // Exact checkpoint trace for bounded differential fixtures, not a
     // performance profile. Disabled by default; no host time is sampled.
     std::string iop_checkpoint_environment;
@@ -10144,6 +10157,12 @@ int main(int argc, char** argv)
     // These are observations, not an assertion of successful playback.
     if (iop_kernel != nullptr)
     {
+        if (iop_ready_reuse_value != nullptr)
+        {
+            std::printf("IOP ready cache totals: rebuilds=%llu syscall_reuses=%llu\n",
+                static_cast<unsigned long long>(iop_kernel->ready_cache_rebuilds()),
+                static_cast<unsigned long long>(iop_kernel->ready_cache_syscall_reuses()));
+        }
         const uint64_t batches = iop_coalesce ? iop_clock_runs : iop_clock_turns;
         std::printf("IOP scheduler totals: dispatches=%llu logical_turns=%llu "
             "service_batches=%llu kernel_runs=%llu quiet_advances=%llu debt=%llu\n",

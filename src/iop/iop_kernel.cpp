@@ -1581,6 +1581,7 @@ uint32_t c_kernel::next_ready(uint64_t& next_wake) const
 
 void c_kernel::rebuild_ready_cache() const
 {
+    ++m_ready_cache_rebuilds;
     m_ready_cache.clear();
     m_ready_cache_wake = std::numeric_limits<uint64_t>::max();
     uint32_t priority = std::numeric_limits<uint32_t>::max();
@@ -1709,6 +1710,13 @@ s_kernel_run_result c_kernel::run(
     if (quantum == 0u)
     {
         quantum = 1u;
+    }
+    // A nested scheduler invocation must not use a cache containing the
+    // caller's temporarily RUNNING thread. The syscall boundary also checks
+    // whether a nested invocation rebuilt the cache before returning.
+    if (m_reuse_ready_cache && m_current_thread_id != 0u)
+    {
+        m_ready_cache_dirty = true;
     }
     m_current_thread_id = 0u;
     m_restart_current_thread = false;
@@ -2096,12 +2104,28 @@ s_kernel_run_result c_kernel::run(
             thread.m_last_syscall_pc = step_result.m_pc;
             thread.m_last_syscall_ra = m_cpu.state().m_gpr[31];
             thread.m_last_syscall_a0 = m_cpu.state().m_gpr[4];
-            // HLE may alter other thread states or invoke a scheduler
-            // observation while this thread is temporarily RUNNING.
-            m_ready_cache_dirty = true;
+            // All durable ready/priority/wake changes through kernel APIs
+            // already invalidate the cache. idle_event_cycles_remaining()
+            // refuses observations while a thread is active. A nested run
+            // invalidates at entry and any rebuild invalidates on return,
+            // since that cache may exclude this temporarily RUNNING thread.
+            const bool reuse_ready = m_reuse_ready_cache && !m_ready_cache_dirty;
+            const uint64_t rebuilds_before = m_ready_cache_rebuilds;
+            if (!reuse_ready)
+            {
+                m_ready_cache_dirty = true;
+            }
             const bool handled =
                 m_syscall && m_syscall(*this, number);
-            m_ready_cache_dirty = true;
+            if (!reuse_ready || rebuilds_before != m_ready_cache_rebuilds)
+            {
+                m_ready_cache_dirty = true;
+            }
+            else if (handled && !m_ready_cache_dirty &&
+                     thread.m_status == e_thread_status::running)
+            {
+                ++m_ready_cache_syscall_reuses;
+            }
             if (handled)
             {
                 ++thread.m_handled_syscalls;
