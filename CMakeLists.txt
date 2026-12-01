@@ -452,6 +452,16 @@ if(NOT EE_HOST_RUNTIME_PGO STREQUAL "OFF")
             target_compile_options(${target} PRIVATE
                 "$<$<CONFIG:Release>:-fprofile-instr-use=${EE_HOST_RUNTIME_PGO_DATA};-Werror=profile-instr-out-of-date>")
         endforeach()
+        # Some archive members are never pulled into the instrumented retail
+        # runner. They can have no profile records at all. Keep the warning
+        # visible, but do not fail these library builds merely for missing
+        # coverage. Keep stale-profile diagnostics and other warnings fatal.
+        foreach(target ee_core iop_cpu)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-Wno-error=profile-instr-unprofiled>")
+        endforeach()
+        target_compile_options(ee_game_runner PRIVATE
+            "$<$<CONFIG:Release>:-Werror=profile-instr-unprofiled>")
     else()
         message(FATAL_ERROR "Invalid EE_HOST_RUNTIME_PGO mode")
     endif()
