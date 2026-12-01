@@ -4359,6 +4359,26 @@ int main(int argc, char** argv)
     {
         std::printf("VU1 deterministic observation join: %u\n", vu1_observation_join ? 1u : 0u);
     }
+    // Gameplay can present the last committed GS state while the VU1
+    // worker continues. Keep the historical field fence for diagnostic
+    // runners unless explicitly selecting the throughput policy.
+    std::string vu1_field_join_environment;
+    const char* vu1_field_join_value = read_host_environment(
+        "PS2_VU1_JOIN_AT_FIELD", &vu1_field_join_environment);
+    if (vu1_field_join_value != nullptr && *vu1_field_join_value != '\0' &&
+        std::strcmp(vu1_field_join_value, "0") != 0 &&
+        std::strcmp(vu1_field_join_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_JOIN_AT_FIELD (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_join_at_field = vu1_deterministic_join || vu1_observation_join ||
+        vu1_field_join_value == nullptr ||
+        std::strcmp(vu1_field_join_value, "0") != 0;
+    if (async_vu1)
+    {
+        std::printf("VU1 join at field: %u\n", vu1_join_at_field ? 1u : 0u);
+    }
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
         "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
@@ -4690,12 +4710,14 @@ int main(int argc, char** argv)
         }
         if (hardware.dmac().deferred_vif1_pending())
         {
-            // Present only committed GS state at the next field boundary.
-            // Otherwise poll without blocking the independent EE/IOP path.
-            const bool field_due = hardware.scanout().enabled() &&
+            // The throughput policy presents committed GS state without
+            // forcing unfinished VU1 work to finish at every field. MMIO,
+            // GIF ordering, readback and reset fences remain unchanged.
+            const bool field_fence = vu1_join_at_field &&
+                hardware.scanout().enabled() &&
                 hardware.scanout().next_field_cycle() <=
                     runtime.m_ee_cycle_scheduler.current_cycle();
-            (void)hardware.service_deferred_vif1(field_due || vu1_deterministic_join);
+            (void)hardware.service_deferred_vif1(field_fence || vu1_deterministic_join);
         }
         if (async_vu1 && !graphics_dma.m_rejection_logged &&
             vif1.diagnostic().m_rejected_batches != 0u)
