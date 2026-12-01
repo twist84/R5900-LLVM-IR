@@ -7,6 +7,13 @@
 #include <cstring>
 #include <utility>
 
+#if defined(_WIN32) && defined(_MSC_VER)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace ee
 {
 c_ee_vu1_worker::c_ee_vu1_worker(std::unique_ptr<c_ee_vu1_aot> backend,
@@ -111,6 +118,44 @@ void c_ee_vu1_worker::write_aot_json(FILE* output) const
     {
         std::fputs("{\"enabled\":false}", output);
     }
+}
+
+bool c_ee_vu1_worker::set_host_affinity(uint64_t mask)
+{
+#if defined(_WIN32) && defined(_MSC_VER)
+    if (mask == 0u || static_cast<uint64_t>(static_cast<DWORD_PTR>(mask)) != mask)
+    {
+        return false;
+    }
+    const HANDLE handle = m_thread.native_handle();
+    GROUP_AFFINITY actual{};
+    return SetThreadAffinityMask(handle, static_cast<DWORD_PTR>(mask)) != 0u &&
+        GetThreadGroupAffinity(handle, &actual) && actual.Group == 0u &&
+        actual.Mask == static_cast<DWORD_PTR>(mask);
+#else
+    (void)mask;
+    return false;
+#endif
+}
+
+bool c_ee_vu1_worker::host_cpu_ticks(uint64_t& ticks)
+{
+#if defined(_WIN32) && defined(_MSC_VER)
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetThreadTimes(m_thread.native_handle(), &creation, &exit, &kernel, &user))
+    {
+        return false;
+    }
+    const auto value = [](const FILETIME& time)
+    {
+        return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
+    };
+    ticks = value(kernel) + value(user);
+    return true;
+#else
+    (void)ticks;
+    return false;
+#endif
 }
 
 void c_ee_vu1_worker::run()

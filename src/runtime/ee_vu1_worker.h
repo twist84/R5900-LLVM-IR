@@ -156,6 +156,8 @@ public:
         return {started_ns(), finished_ns()};
     }
     void write_aot_json(FILE* output) const;
+    bool set_host_affinity(uint64_t mask);
+    bool host_cpu_ticks(uint64_t& ticks);
 
     // Full reset can discard a result, but cannot allow old work to
     // race a new generation. No timeout or fabricated completion.

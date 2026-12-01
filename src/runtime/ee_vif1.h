@@ -140,6 +140,14 @@ public:
     };
     bool enable_deferred(std::unique_ptr<c_ee_vu1_aot> backend = {},
         bool detailed_profile = false, bool native_overlap_profile = true);
+    bool set_worker_host_affinity(uint64_t mask)
+    {
+        return m_worker != nullptr && m_worker->set_host_affinity(mask);
+    }
+    bool worker_host_cpu_ticks(uint64_t& ticks)
+    {
+        return m_worker != nullptr && m_worker->host_cpu_ticks(ticks);
+    }
     void native_execution_begin();
     void native_execution_end();
     void write_aot_json(FILE* output) const;

@@ -16,6 +16,7 @@
 #include "ee_iop_clock.h"
 #include "ee_iop_service_attribution.h"
 #include "ee_execution_horizon.h"
+#include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
 #include "ee_kernel_thread_status.h"
 #include "ee_irq_syscall_services.h"
@@ -4562,6 +4563,117 @@ int main(int argc, char** argv)
         hardware.dmac().set_deferred_vif1_observation_join(vu1_observation_join);
         std::puts("VU1 async: enabled (bounded worker; ordered EE-thread publication)");
     }
+    // Host-only experimental placement. Never change the process affinity,
+    // worker publication order, guest clock or scheduler checkpoints.
+    std::string host_placement_environment;
+    const char* host_placement = read_host_environment(
+        "PS2_HOST_CORE_PLACEMENT", &host_placement_environment);
+    const bool host_cpu_accounting = host_placement != nullptr && *host_placement != '\0';
+    uint64_t host_ee_start = 0u, host_vu1_start = 0u, host_process_start = 0u;
+#if defined(_WIN32) && defined(_MSC_VER)
+    const auto host_cpu_ticks = [](bool process, uint64_t& ticks)
+    {
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        const BOOL ok = process ?
+            GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) :
+            GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user);
+        if (!ok)
+        {
+            return false;
+        }
+        const auto value = [](const FILETIME& time)
+        {
+            return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
+        };
+        ticks = value(kernel) + value(user);
+        return true;
+    };
+    if (host_cpu_accounting)
+    {
+        const bool pinned = std::strcmp(host_placement, "shared-l3") == 0;
+        if (!async_vu1 || (!pinned && std::strcmp(host_placement, "unrestricted") != 0))
+        {
+            std::fprintf(stderr, "invalid PS2_HOST_CORE_PLACEMENT (requires async VU1; unrestricted/shared-l3)\n");
+            return 2;
+        }
+        uint64_t ee_mask = 0u, vu1_mask = 0u, shared_cache = 0u;
+        if (pinned)
+        {
+            DWORD_PTR allowed = 0u, system = 0u;
+            DWORD bytes = 0u;
+            if (GetActiveProcessorGroupCount() != 1u ||
+                !GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) ||
+                GetLogicalProcessorInformation(nullptr, &bytes) ||
+                GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+                bytes == 0u || bytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) != 0u)
+            {
+                std::fprintf(stderr, "shared-L3 placement requires a supported single-group Windows topology\n");
+                return 2;
+            }
+            std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> topology(
+                bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+            if (!GetLogicalProcessorInformation(topology.data(), &bytes) ||
+                bytes == 0u || bytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) != 0u ||
+                bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) > topology.size())
+            {
+                std::fprintf(stderr, "host processor topology query failed\n");
+                return 2;
+            }
+            topology.resize(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+            std::vector<uint64_t> cores, caches;
+            for (const auto& item : topology)
+            {
+                if (item.Relationship == RelationProcessorCore)
+                {
+                    cores.push_back(item.ProcessorMask);
+                }
+                else if (item.Relationship == RelationCache && item.Cache.Level == 3u)
+                {
+                    caches.push_back(item.ProcessorMask);
+                }
+            }
+            const auto pair = ee::ee_select_shared_l3_cores(allowed, cores, caches);
+            ee_mask = pair[0];
+            vu1_mask = pair[1];
+            for (const uint64_t cache : caches)
+            {
+                if (ee_mask != 0u && vu1_mask != 0u &&
+                    (cache & (ee_mask | vu1_mask)) == (ee_mask | vu1_mask))
+                {
+                    shared_cache = cache;
+                    break;
+                }
+            }
+            GROUP_AFFINITY actual{};
+            if (shared_cache == 0u ||
+                SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(ee_mask)) == 0u ||
+                !GetThreadGroupAffinity(GetCurrentThread(), &actual) ||
+                actual.Group != 0u || actual.Mask != static_cast<DWORD_PTR>(ee_mask) ||
+                !vif1.set_worker_host_affinity(vu1_mask))
+            {
+                std::fprintf(stderr, "failed to place EE and VU1 on separate shared-L3 physical cores\n");
+                return 2;
+            }
+        }
+        if (!host_cpu_ticks(false, host_ee_start) ||
+            !host_cpu_ticks(true, host_process_start) ||
+            !vif1.worker_host_cpu_ticks(host_vu1_start))
+        {
+            std::fprintf(stderr, "host CPU accounting start failed\n");
+            return 2;
+        }
+        std::printf("Host core placement: mode=%s ee=0x%llx vu1=0x%llx l3=0x%llx\n",
+            host_placement, static_cast<unsigned long long>(ee_mask),
+            static_cast<unsigned long long>(vu1_mask),
+            static_cast<unsigned long long>(shared_cache));
+    }
+#else
+    if (host_cpu_accounting)
+    {
+        std::fprintf(stderr, "host core placement experiment requires Windows MSVC-compatible threads\n");
+        return 2;
+    }
+#endif
     ee::c_vu1_aot_binding vu1_binding(vu1_aot.get());
     double report_time_ms = 0.0;
     uint64_t native_time_ns = 0u;
@@ -10508,6 +10620,26 @@ int main(int argc, char** argv)
             static_cast<unsigned long long>(iop_coalesced_batches),
             static_cast<unsigned long long>(iop_clock.due()));
     }
+
+#if defined(_WIN32) && defined(_MSC_VER)
+    if (host_cpu_accounting)
+    {
+        uint64_t ee_end = 0u, vu1_end = 0u, process_end = 0u;
+        if (!host_cpu_ticks(false, ee_end) ||
+            !vif1.worker_host_cpu_ticks(vu1_end) ||
+            !host_cpu_ticks(true, process_end) ||
+            ee_end < host_ee_start || vu1_end < host_vu1_start ||
+            process_end < host_process_start)
+        {
+            std::fprintf(stderr, "host CPU accounting stop failed\n");
+            return 1;
+        }
+        std::printf("Host CPU time: ee_100ns=%llu vu1_100ns=%llu process_100ns=%llu\n",
+            static_cast<unsigned long long>(ee_end - host_ee_start),
+            static_cast<unsigned long long>(vu1_end - host_vu1_start),
+            static_cast<unsigned long long>(process_end - host_process_start));
+    }
+#endif
 
     if (pad_poll.enabled())
     {
