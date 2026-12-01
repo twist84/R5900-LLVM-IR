@@ -223,6 +223,17 @@ bool is_branch(uint32_t lo, uint32_t hi)
     }
 }
 
+// Only known supported FMAC opcodes replace all MAC bits, even
+// when their destination mask is zero. Match emit_upper's classification.
+bool upper_writes_mac(uint32_t hi)
+{
+    const uint32_t funct = hi & 63u;
+    const uint32_t op = funct >= 0x3cu ?
+        (((hi >> 6u) & 31u) << 2u) | (funct & 3u) : funct;
+    return op <= 0x0fu || (op >= 0x18u && op <= 0x1cu) || op == 0x1eu ||
+        (op >= 0x20u && op <= 0x2au) || (op >= 0x2cu && op <= 0x2eu);
+}
+
 bool is_flag_pair(uint32_t lo, uint32_t hi)
 {
     const uint32_t funct = hi & 63u;
@@ -449,8 +460,9 @@ public:
         uint32_t direct_pc, uint32_t alternate_pc, bool direct_proven,
         uint32_t incoming_npc, bool ending_known, bool incoming_ending,
         bool q_may_be_pending, bool p_may_be_pending,
-        const s_vu1_ready_plan& ready_plan)
+        const s_vu1_ready_plan& ready_plan, bool dead_mac)
     {
+        m_dead_mac = dead_mac;
         const auto suffix = std::to_string(pc);
         m_ir += "pair_" + suffix + ":\n";
         const auto old_steps = operation("load i32, ptr %step_count, align 4");
@@ -1677,13 +1689,14 @@ private:
     {
         std::string mac = "0";
         std::string deferred_current;
+        const bool dead_mac = m_dead_mac && !m_upper_vector.empty() && !m_defer_mac;
         if (!m_upper_vector.empty())
         {
             const auto exp = operation("and <4 x i32> " + m_upper_vector +
                 ", <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>");
             const auto zero = operation("icmp eq <4 x i32> " + exp + ", zeroinitializer");
             const auto sign = operation("icmp slt <4 x i32> " + m_upper_vector + ", zeroinitializer");
-            if (m_defer_mac)
+            if (m_defer_mac || dead_mac)
             {
                 std::string lanes = "zeroinitializer";
                 for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
@@ -1708,8 +1721,17 @@ private:
                     }
                     lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
                 }
-                line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
-                line("store i1 true, ptr %mac_pending, align 1");
+                if (m_defer_mac)
+                {
+                    line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
+                    line("store i1 true, ptr %mac_pending, align 1");
+                }
+                else
+                {
+                    // The live MAC is overwritten before any observation;
+                    // retain ring head/time with an unobservable placeholder.
+                    line("; p5q dead MAC packing");
+                }
                 deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
             }
             else
@@ -2159,6 +2181,7 @@ private:
     bool m_ready_plan_enabled = false;
     std::bitset<144> m_runtime_ready{};
     bool m_defer_mac = false;
+    bool m_dead_mac = false;
     std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
     // straight-line path. Lower writes update cache before upper retirement.
@@ -2241,11 +2264,20 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
 }
 s_ee_vu1_ir_program vu1_lift_program_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool scalar_readiness, uint32_t register_pilots)
+    uint32_t address, bool scalar_readiness, uint32_t register_pilots,
+    s_ee_vu1_cfg_admission* admission)
 {
+    if (admission != nullptr)
+    {
+        *admission = {};
+    }
     auto straight = vu1_lift_straight_line_ir(code, address, register_pilots);
     if (!straight.m_ir.empty() || (address & 7u) != 0u)
     {
+        if (admission != nullptr)
+        {
+            admission->m_straight = !straight.m_ir.empty();
+        }
         return straight;
     }
     // Discover direct control-flow with independent PC/NPC and E-delay
@@ -2265,6 +2297,7 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
     incoming_npcs.fill(k_unknown_pc);
     std::bitset<2048> incoming_seen, incoming_npc_ambiguous;
     std::bitset<2048> ending_seen, nonending_seen;
+    std::bitset<2048> indirect_pairs, link_continuations, mac_producers, mac_observers;
     bool has_indirect = false;
     const uint32_t start = address & 0x3ff8u;
     const auto enqueue = [&](uint32_t pc, uint32_t npc, bool ending)
@@ -2288,6 +2321,10 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         // Avoid pathological branch-in-delay graphs at lift time.
         if (queue.size() > 16384u)
         {
+            if (admission != nullptr)
+            {
+                admission->m_graph_bounded = false;
+            }
             return {};
         }
         const auto [pc, npc, ending] = queue[index];
@@ -2320,6 +2357,10 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         {
             const uint32_t major = lo >> 25u;
             has_indirect |= major == 0x24u || major == 0x25u;
+            if (major == 0x24u || major == 0x25u)
+            {
+                indirect_pairs.set(pair_index);
+            }
             if (major == 0x28u || major == 0x29u ||
                 (major >= 0x2cu && major <= 0x2fu))
             {
@@ -2332,6 +2373,12 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         }
         has_flags |= is_flag_pair(lo, hi);
         flag_history_mask |= flag_history_reads(lo, hi);
+        if ((register_pilots & 256u) != 0u)
+        {
+            mac_producers.set(pair_index, upper_writes_mac(hi));
+            mac_observers.set(pair_index, (flag_history_reads(lo, hi) & k_mac_history) != 0u ||
+                ((hi & 0x80000000u) == 0u && (lo >> 25u) == 0x15u) || is_kick_pair(lo, hi));
+        }
         has_q |= is_q_pair(lo, hi);
         has_kick |= is_kick_pair(lo, hi);
         has_p |= is_p_pair(lo, hi);
@@ -2388,6 +2435,7 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         if (major == 0x21u || major == 0x25u)
         {
             // Link continuation is a possible indirect return target.
+            link_continuations.set(((pc + 16u) & 0x3fffu) >> 3u);
             enqueue((pc + 16u) & 0x3fffu, (pc + 24u) & 0x3fffu, false);
         }
         if (major == 0x24u || major == 0x25u)
@@ -2400,6 +2448,17 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         {
             enqueue(npc, sequential, next_end);
         }
+    }
+    if (admission != nullptr)
+    {
+        admission->m_reached = reached;
+        admission->m_indirect = indirect_pairs;
+        admission->m_incomplete = incomplete_successors;
+        admission->m_ambiguous_npc = incoming_npc_ambiguous;
+        admission->m_ambiguous_end = ending_seen & nonending_seen;
+        admission->m_link_continuations = link_continuations;
+        admission->m_has_q = has_q;
+        admission->m_has_p = has_p;
     }
     if ((!has_branch && !has_flags && !has_q && !has_kick && !has_p) || !has_end)
     {
@@ -2454,12 +2513,78 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
     // A complete direct-flow graph is required. Joining PC/NPC/E
     // states at the PC only over-approximates readiness, never removes
     // a possible predecessor. Unknown indirect edges keep the scoreboard.
-    const bool plan_ready = (register_pilots & 12u) != 0u &&
-        !has_indirect && incomplete_successors.none();
+    const bool complete_graph = !has_indirect && incomplete_successors.none();
+    const bool plan_ready = (register_pilots & 140u) != 0u && complete_graph;
     std::vector<s_vu1_ready_plan> ready_plans(reached.size());
     std::bitset<144> runtime_ready;
     bool ready_complete = plan_ready;
-    if (plan_ready)
+    if (plan_ready && (register_pilots & 128u) != 0u)
+    {
+        constexpr size_t k_per_pair_cap = 32u, k_total_cap = 8192u;
+        std::vector<std::vector<t_vu1_ready_state>> states(reached.size());
+        std::vector<std::pair<uint32_t, size_t>> work;
+        size_t total = 0u;
+        const auto add = [&](uint32_t index, const t_vu1_ready_state& state)
+        {
+            auto& row = states[index];
+            if (std::find(row.begin(), row.end(), state) != row.end())
+            {
+                return true;
+            }
+            if (row.size() >= k_per_pair_cap || total >= k_total_cap)
+            {
+                return false;
+            }
+            work.emplace_back(index, row.size());
+            row.push_back(state);
+            ++total;
+            return true;
+        };
+        add(start >> 3u, {});
+        while (!work.empty() && ready_complete)
+        {
+            const auto [index, state_index] = work.back();
+            work.pop_back();
+            // Copy before any successor insertion can reallocate a vector.
+            const auto state = states[index][state_index];
+            const auto use = s_ee_vu1_dependency::decode(
+                read_word(code.data() + index * 8u), read_word(code.data() + index * 8u + 4u));
+            for (uint32_t wait = 0u; wait <= (has_q || has_p ? 4u : 0u); ++wait)
+            {
+                const auto next = vu1_concrete_ready_successor(state, use, wait);
+                for (const auto pc : {direct_successors[index], alternate_successors[index]})
+                {
+                    if (pc != k_unknown_pc && reached.test(pc >> 3u) && !add(pc >> 3u, next))
+                    {
+                        ready_complete = false;
+                    }
+                }
+            }
+        }
+        if (admission != nullptr)
+        {
+            admission->m_states = static_cast<uint32_t>(total);
+            admission->m_state_cap = !ready_complete;
+        }
+        for (uint32_t index = 0u; ready_complete && index < reached.size(); ++index)
+        {
+            if (!reached.test(index))
+            {
+                continue;
+            }
+            if (states[index].empty())
+            {
+                ready_complete = false;
+                break;
+            }
+            const auto use = s_ee_vu1_dependency::decode(
+                read_word(code.data() + index * 8u), read_word(code.data() + index * 8u + 4u));
+            ready_plans[index] = vu1_make_state_ready_plan(states[index], use,
+                (register_pilots & 4u) != 0u);
+            runtime_ready |= ready_plans[index].m_checks;
+        }
+    }
+    else if (plan_ready)
     {
         std::vector<s_vu1_ready_interval> states(reached.size());
         states[start >> 3u].m_reached = true;
@@ -2506,6 +2631,23 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
             runtime_ready |= ready_plans[index].m_checks;
         }
     }
+    std::bitset<2048> dead_mac;
+    if ((register_pilots & 256u) != 0u && (register_pilots & 16u) == 0u && complete_graph)
+    {
+        dead_mac = vu1_dead_mac_plan(reached, ending_seen, mac_producers, mac_observers,
+            direct_successors, alternate_successors, (flag_history_mask & k_mac_history) != 0u);
+    }
+    if (admission != nullptr)
+    {
+        admission->m_ready_admitted = ready_complete;
+        admission->m_dead_mac = dead_mac;
+        if (ready_complete)
+        {
+            admission->m_fixed_stalls = static_cast<uint32_t>(std::count_if(
+                ready_plans.begin(), ready_plans.end(),
+                [](const s_vu1_ready_plan& plan) { return plan.m_fixed_issue != 0u; }));
+        }
+    }
     c_straight_line_emitter emitter(register_pilots);
     if (ready_complete)
     {
@@ -2546,7 +2688,7 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
                 alternate_emitted ? alternate : k_unknown_pc, proven,
                 incoming_npc, ending_known, ending_seen.test(index),
                 !analyze_scalar || pending[index].m_q != 0u,
-                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index]))
+                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index], dead_mac.test(index)))
         {
             return {};
         }
@@ -2558,9 +2700,10 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
 
 std::string vu1_aot_module_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool windows_exports, bool scalar_readiness, uint32_t register_pilots)
+    uint32_t address, bool windows_exports, bool scalar_readiness, uint32_t register_pilots,
+    s_ee_vu1_cfg_admission* admission)
 {
-    auto program = vu1_lift_program_ir(code, address, scalar_readiness, register_pilots);
+    auto program = vu1_lift_program_ir(code, address, scalar_readiness, register_pilots, admission);
     if (program.m_ir.empty())
     {
         return {};

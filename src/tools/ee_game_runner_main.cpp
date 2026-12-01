@@ -4110,6 +4110,11 @@ int main(int argc, char** argv)
     ee::c_host_loop_yield_budget loop_yield_budget{};
     uint64_t last_snapshot_dispatch = 0;
     uint64_t last_progress_dispatch = 0;
+    std::string present_progress_environment;
+    const char* present_progress = read_host_environment(
+        "PS2_P5Q_PRESENT_PROGRESS", &present_progress_environment);
+    const bool report_present_progress = present_progress != nullptr &&
+        std::strcmp(present_progress, "1") == 0;
     bool last_snapshot_callback_active = false;
     // Optional host-only probe pacing. Preserve the normal per-128-dispatch
     // checkpoints unless explicitly overridden. This only changes disk I/O:
@@ -6836,6 +6841,12 @@ int main(int argc, char** argv)
                 static_cast<double>(iop_time_ns) / 1e6, compile_wait_ms,
                 static_cast<unsigned long long>(hardware.scanout().fields_started())
             );
+            if (report_present_progress)
+            {
+                std::fprintf(stderr, "EE progress presents: dispatched=%llu presents=%llu\n",
+                    static_cast<unsigned long long>(dispatched),
+                    static_cast<unsigned long long>(graphics_probe.present_succeeded()));
+            }
             // Only the two requested checkpoints serialize the worker
             // AOT counters. No extra polling or guest completion.
             if (vu1_profile_begin != 0u && vu1_profile_snapshots < 2u &&
