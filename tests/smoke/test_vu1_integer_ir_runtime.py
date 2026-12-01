@@ -227,10 +227,14 @@ def main():
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
-        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "random"):
+        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "random"):
             path = pathlib.Path(directory) / f"{case}.ll"
+            readiness = case == "q-readiness"
+            if readiness:
+                case = "q"
             expected = list(map(int, subprocess.check_output(
-                [sys.argv[1], str(path), case], text=True).split()))
+                [sys.argv[1], str(path), case] + (["--scalar-readiness"] if readiness else []),
+                text=True).split()))
             ir = path.read_text(encoding="utf-8")
             if case in ("branches", "direct-branches", "branch-wrap"):
                 import re

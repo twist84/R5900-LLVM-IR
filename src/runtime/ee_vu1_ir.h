@@ -34,11 +34,11 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     uint32_t address);
 s_ee_vu1_ir_program vu1_lift_program_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address);
+    uint32_t address, bool scalar_readiness = false);
 // Produce a self-describing module. Dynamic programs embed the full image;
 // straight-line programs embed only reached instruction bytes.
 // Empty means unsupported; no partial executable program is emitted.
 std::string vu1_aot_module_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool windows_exports);
+    uint32_t address, bool windows_exports, bool scalar_readiness = false);
 } // namespace ee

@@ -3,13 +3,15 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 
 int main(int argc, char** argv)
 {
-    if (argc != 4)
+    const bool scalar_readiness = argc == 5 && std::strcmp(argv[4], "--scalar-readiness") == 0;
+    if (argc != 4 && !scalar_readiness)
     {
-        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll\n");
+        std::fprintf(stderr, "usage: vu1_recomp CODE.bin BYTE_PC OUTPUT.ll [--scalar-readiness]\n");
         return 2;
     }
     char* end = nullptr;
@@ -34,7 +36,7 @@ int main(int argc, char** argv)
     constexpr bool windows_exports = false;
 #endif
     const auto ir = ee::vu1_aot_module_ir(code, static_cast<uint32_t>(start),
-        windows_exports);
+        windows_exports, scalar_readiness);
     if (ir.empty())
     {
         std::puts("VU1 program outside current supported control-flow/instruction subset");

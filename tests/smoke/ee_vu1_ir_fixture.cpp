@@ -66,7 +66,8 @@ int main(int argc, char** argv)
     {
         return 0;
     }
-    if (argc != 3)
+    const bool scalar_readiness = argc == 4 && std::strcmp(argv[3], "--scalar-readiness") == 0;
+    if (argc != 3 && !scalar_readiness)
     {
         return 2;
     }
@@ -466,7 +467,24 @@ int main(int argc, char** argv)
         append(k_nop, k_end);
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
-    const auto program = ee::vu1_lift_program_ir(code, start);
+    const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness);
+    if (scalar_readiness && q_case)
+    {
+        const auto baseline = ee::vu1_lift_program_ir(code, start);
+        const auto count_sync = [](const std::string& ir)
+        {
+            size_t count = 0u;
+            for (size_t pos = 0u; (pos = ir.find("call void @vu_q_sync(", pos)) != std::string::npos; ++pos)
+            {
+                ++count;
+            }
+            return count;
+        };
+        if (count_sync(program.m_ir) >= count_sync(baseline.m_ir))
+        {
+            return 1;
+        }
+    }
     if (program.m_ir.empty() || (program.m_steps == 0u) != (branches || flag_case || q_case) ||
         program.m_writes_data != (conversion_case || acc_case || flag_case || q_case ||
             std::strcmp(argv[2], "stores") == 0))

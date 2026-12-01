@@ -7,6 +7,7 @@
 #include "../llvm/ee_vu_fmac_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
+#include <algorithm>
 #include <utility>
 #include <bitset>
 #include <set>
@@ -266,6 +267,44 @@ bool is_p_pair(uint32_t lo, uint32_t hi)
     return is_efu_index(index) || index == 0x7bu || index == 0x64u;
 }
 
+// The candidate guards EFU latency before scheduling. Together with
+// the bounded pair budget, 4-cycle scoreboard and 13-cycle Q latency,
+// this keeps all cycle additions far below uint32_t wrap.
+constexpr uint32_t k_scalar_efu_max_latency = 54u;
+static_assert(uint64_t(c_ee_vu1::k_max_steps) * (54u + 13u + 4u + 1u) + 128u < 0xffffffffu);
+
+struct s_scalar_readiness
+{
+    uint32_t m_q = 0u;
+    uint32_t m_p = 0u;
+};
+
+s_scalar_readiness scalar_successor(s_scalar_readiness state, uint32_t lo, uint32_t hi)
+{
+    // One issue cycle always elapses before the prelude sync. Other
+    // stalls can only retire earlier, so these are upper bounds.
+    if (state.m_q != 0u) { --state.m_q; }
+    if (state.m_p != 0u) { --state.m_p; }
+    if ((hi & 0x80000000u) == 0u && lo >> 25u == 0x40u &&
+        (lo & 0x3cu) == 0x3cu)
+    {
+        const uint32_t index = (((lo >> 6u) & 31u) << 2u) | (lo & 3u);
+        if (index >= 0x38u && index <= 0x3bu)
+        {
+            state.m_q = index == 0x3bu ? 0u : index == 0x3au ? 13u : 7u;
+        }
+        if (index == 0x7bu)
+        {
+            state.m_p = 0u;
+        }
+        else if (is_efu_index(index))
+        {
+            state.m_p = k_scalar_efu_max_latency;
+        }
+    }
+    return state;
+}
+
 bool is_kick_pair(uint32_t lo, uint32_t hi)
 {
     return (hi & 0x80000000u) == 0u && lo >> 25u == 0x40u &&
@@ -317,7 +356,8 @@ public:
     // straight-line path. PC and delayed NPC are independent values, so
     // branches in delay slots and E termination obey interpreter order.
     void begin_dynamic(uint32_t start, const std::bitset<2048>& reached,
-        bool flags, bool q, bool p, uint32_t branch_vi_mask, uint32_t flag_history_mask)
+        bool flags, bool q, bool p, uint32_t branch_vi_mask, uint32_t flag_history_mask,
+        bool scalar_readiness)
     {
         m_dynamic = true;
         m_dynamic_local_offset = m_ir.size();
@@ -326,6 +366,7 @@ public:
         m_flag_pipeline = flags;
         m_q_pipeline = q;
         m_p_pipeline = p;
+        m_scalar_readiness = scalar_readiness;
         if (p)
         {
             init_scalar("p");
@@ -388,7 +429,8 @@ public:
 
     bool emit_dynamic_pair(uint32_t pc, uint32_t lo, uint32_t hi,
         uint32_t direct_pc, uint32_t alternate_pc, bool direct_proven,
-        uint32_t incoming_npc, bool ending_known, bool incoming_ending)
+        uint32_t incoming_npc, bool ending_known, bool incoming_ending,
+        bool q_may_be_pending, bool p_may_be_pending)
     {
         const auto suffix = std::to_string(pc);
         m_ir += "pair_" + suffix + ":\n";
@@ -443,11 +485,11 @@ public:
             cycle = max_ready(cycle, 128u + use.m_vi_indices[index]);
         }
         line("store i32 " + cycle + ", ptr %cycle, align 4");
-        if (m_q_pipeline)
+        if (m_q_pipeline && q_may_be_pending)
         {
             sync_scalar("q", cycle);
         }
-        if (m_p_pipeline)
+        if (m_p_pipeline && p_may_be_pending)
         {
             sync_scalar("p", cycle);
         }
@@ -902,7 +944,13 @@ private:
         const auto value = operation("trunc i64 " + result + " to i32");
         const auto latency64 = operation("lshr i64 " + result + ", 32");
         const auto latency = operation("trunc i64 " + latency64 + " to i32");
-        const auto valid = operation("icmp ne i32 " + latency + ", 0");
+        auto valid = operation("icmp ne i32 " + latency + ", 0");
+        if (m_scalar_readiness)
+        {
+            const auto bounded = operation("icmp ule i32 " + latency + ", " +
+                std::to_string(k_scalar_efu_max_latency));
+            valid = operation("and i1 " + valid + ", " + bounded);
+        }
         const auto label = "efu_ok_" + std::to_string(m_counter++);
         line("br i1 " + valid + ", label %" + label + ", label %fail");
         m_ir += label + ":\n";
@@ -1944,6 +1992,7 @@ private:
     uint32_t m_flag_history_mask = 0u;
     bool m_q_pipeline = false;
     bool m_p_pipeline = false;
+    bool m_scalar_readiness = false;
     std::string m_flag_time;
     std::string m_issue_cycle;
     std::string m_pending_clip;
@@ -1996,7 +2045,7 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
 }
 s_ee_vu1_ir_program vu1_lift_program_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address)
+    uint32_t address, bool scalar_readiness)
 {
     auto straight = vu1_lift_straight_line_ir(code, address);
     if (!straight.m_ir.empty() || (address & 7u) != 0u)
@@ -2160,10 +2209,56 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
     {
         return {};
     }
+    // Join predecessor bounds by max over all discovered PC/NPC/E
+    // states. Unknown edges disable the entire specialization. Seed
+    // every reached node, including conservative link continuations.
+    const bool analyze_scalar = scalar_readiness && !has_indirect &&
+        incomplete_successors.none() && (has_q || has_p);
+    std::array<s_scalar_readiness, 2048> pending{};
+    if (analyze_scalar)
+    {
+        std::vector<uint32_t> work;
+        std::bitset<2048> queued = reached;
+        for (uint32_t index = 0u; index < reached.size(); ++index)
+        {
+            if (reached.test(index))
+            {
+                work.push_back(index);
+            }
+        }
+        while (!work.empty())
+        {
+            const uint32_t index = work.back();
+            work.pop_back();
+            queued.reset(index);
+            const auto next = scalar_successor(pending[index],
+                read_word(code.data() + index * 8u),
+                read_word(code.data() + index * 8u + 4u));
+            for (uint32_t pc : {direct_successors[index], alternate_successors[index]})
+            {
+                if (pc == k_unknown_pc || !reached.test(pc >> 3u))
+                {
+                    continue;
+                }
+                const uint32_t successor = pc >> 3u;
+                auto& joined = pending[successor];
+                if (next.m_q > joined.m_q || next.m_p > joined.m_p)
+                {
+                    joined.m_q = std::max(joined.m_q, next.m_q);
+                    joined.m_p = std::max(joined.m_p, next.m_p);
+                    if (!queued.test(successor))
+                    {
+                        queued.set(successor);
+                        work.push_back(successor);
+                    }
+                }
+            }
+        }
+    }
     c_straight_line_emitter emitter;
     // VI0 is constant, and JR/JALR consume live VI values.
     emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
-        branch_vi_mask & ~1u, flag_history_mask);
+        branch_vi_mask & ~1u, flag_history_mask, analyze_scalar);
     for (uint32_t index = 0u; index < reached.size(); ++index)
     {
         if (!reached.test(index))
@@ -2189,7 +2284,9 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         if (!emitter.emit_dynamic_pair(pc, read_word(code.data() + pc),
                 read_word(code.data() + pc + 4u), emitted ? direct : k_unknown_pc,
                 alternate_emitted ? alternate : k_unknown_pc, proven,
-                incoming_npc, ending_known, ending_seen.test(index)))
+                incoming_npc, ending_known, ending_seen.test(index),
+                !analyze_scalar || pending[index].m_q != 0u,
+                !analyze_scalar || pending[index].m_p != 0u))
         {
             return {};
         }
@@ -2201,9 +2298,9 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
 
 std::string vu1_aot_module_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool windows_exports)
+    uint32_t address, bool windows_exports, bool scalar_readiness)
 {
-    auto program = vu1_lift_program_ir(code, address);
+    auto program = vu1_lift_program_ir(code, address, scalar_readiness);
     if (program.m_ir.empty())
     {
         return {};
