@@ -4412,10 +4412,30 @@ int main(int argc, char** argv)
     const bool vif1_batch_vu1 = async_vu1 && !vu1_deterministic_join &&
         !vu1_observation_join && vif1_batch_value != nullptr &&
         std::strcmp(vif1_batch_value, "1") == 0;
+    std::string vif1_batch_probe_environment;
+    const char* vif1_batch_probe_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_PROBE", &vif1_batch_probe_environment);
+    if (vif1_batch_probe_value != nullptr && *vif1_batch_probe_value != '\0' &&
+        std::strcmp(vif1_batch_probe_value, "0") != 0 &&
+        std::strcmp(vif1_batch_probe_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_PROBE (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_batch_probe = vif1_batch_probe_value != nullptr &&
+        std::strcmp(vif1_batch_probe_value, "1") == 0;
+    if (vif1_batch_probe && (!async_vu1 || vif1_batch_vu1 ||
+        vu1_deterministic_join || vu1_observation_join))
+    {
+        std::fprintf(stderr, "VU1 batch probe requires ordinary async single-job execution\n");
+        return 2;
+    }
+    vif1.set_batch_vu1_probe(vif1_batch_probe);
     vif1.set_batch_vu1_launches(vif1_batch_vu1);
     if (async_vu1)
     {
         std::printf("VIF1 batch VU1 launches: %u\n", vif1_batch_vu1 ? 1u : 0u);
+        std::printf("VIF1 batch VU1 probe: %u\n", vif1_batch_probe ? 1u : 0u);
     }
     std::string vif1_suffix_environment;
     const char* vif1_suffix_value = read_host_environment(
@@ -10622,6 +10642,7 @@ int main(int argc, char** argv)
     if (async_vu1)
     {
         vif1.write_launch_suffix_profile(stderr);
+        vif1.write_batch_probe(stderr);
         std::fprintf(stderr, "VIF1 batched VU1: jobs=%llu extra_launches=%llu\n",
             static_cast<unsigned long long>(vif1.batched_vu1_jobs()),
             static_cast<unsigned long long>(vif1.batched_vu1_launches()));

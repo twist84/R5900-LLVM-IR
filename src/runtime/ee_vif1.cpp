@@ -771,83 +771,149 @@ bool c_ee_vif1::record_command(s_transaction& tx, uint32_t code, uint32_t words)
 void c_ee_vif1::plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint32_t words)
 {
     job.m_batch_count = 0u;
-    const auto& next = tx.m_next;
-    if (!m_batch_vu1_launches || m_prepare_narrow_unpack || m_launch_suffix_profile ||
-        next.m_vif0 || next.m_mode != 0u || !tx.m_path2.empty() ||
-        !host_little_endian() || (next.m_pending[tx.m_index] & 0x80000000u) != 0u ||
-        ((next.m_pending[tx.m_index] >> 24u) & 0x7fu) == 0x15u)
+    if (!m_batch_vu1_launches && !m_batch_vu1_probe)
     {
         return;
     }
-    uint32_t cycle = next.m_cycle;
-    bool dbf = !next.m_dbf;
-    uint32_t tops = next.m_base + (dbf ? next.m_ofst : 0u);
-    uint32_t itops = next.m_itops;
-    uint32_t launches = 1u;
-    uint32_t count = 0u;
-    size_t index = tx.m_index + 1u + words;
-    while (index < next.m_pending.size() && count < job.k_max_batch_steps &&
-           launches < job.k_max_batch_launches)
+    const auto& next = tx.m_next;
+    const bool path2_prefix = !tx.m_path2.empty();
+    const uint32_t initial_code = next.m_pending[tx.m_index];
+    const auto plan = [&]() -> uint32_t
     {
-        const uint32_t code = next.m_pending[index];
-        const uint32_t op = (code >> 24u) & 0x7fu;
-        if ((code & 0x80000000u) != 0u)
+        if (m_prepare_narrow_unpack || m_launch_suffix_profile ||
+            next.m_vif0 || !host_little_endian())
         {
-            break;
+            return 134u;
         }
-        s_ee_vu1_batch_step step{};
-        step.m_code = code;
-        switch (op)
+        if (next.m_mode != 0u)
         {
-        case 0u:
-            break;
-        case 1u:
-            cycle = code & 0xffffu;
-            break;
-        case 4u:
-            itops = code & 0x3ffu;
-            break;
-        case 0x6cu:
-        {
-            const uint32_t raw_wl = (cycle >> 8u) & 0xffu;
-            const uint32_t wl = raw_wl != 0u ? raw_wl : 256u;
-            if ((cycle & 0xffu) != wl)
-            {
-                return;
-            }
-            step.m_count = (code >> 16u) & 0xffu;
-            if (step.m_count == 0u)
-            {
-                step.m_count = 256u;
-            }
-            step.m_words = step.m_count * 4u;
-            if (step.m_words > next.m_pending.size() - index - 1u)
-            {
-                return;
-            }
-            step.m_source = next.m_pending.data() + index + 1u;
-            step.m_destination = ((code & 0x3ffu) +
-                ((code & 0x8000u) != 0u ? tops : 0u)) & 0x3ffu;
-            break;
+            return 131u;
         }
-        case 0x14u:
-        case 0x17u:
-            step.m_top = tops;
-            step.m_itop = itops;
-            dbf = !dbf;
-            tops = next.m_base + (dbf ? next.m_ofst : 0u);
-            ++launches;
-            break;
-        default:
-            return;
-        }
-        job.m_batch_steps[count++] = step;
-        index += 1u + step.m_words;
-        // Only include the prefix ending at a subsequent launch. Leave
-        // trailing commands to the original parser.
-        if (op == 0x14u || op == 0x17u)
+        if (path2_prefix && !m_batch_vu1_probe)
         {
-            job.m_batch_count = count;
+            return 134u;
+        }
+        if ((initial_code & 0x80000000u) != 0u)
+        {
+            return 132u;
+        }
+        if (((initial_code >> 24u) & 0x7fu) == 0x15u)
+        {
+            return 133u;
+        }
+        uint32_t cycle = next.m_cycle;
+        bool dbf = !next.m_dbf;
+        uint32_t tops = next.m_base + (dbf ? next.m_ofst : 0u);
+        uint32_t itops = next.m_itops;
+        uint32_t launches = 1u;
+        uint32_t count = 0u;
+        size_t index = tx.m_index + 1u + words;
+        while (index < next.m_pending.size() && count < job.k_max_batch_steps &&
+               launches < job.k_max_batch_launches)
+        {
+            const uint32_t code = next.m_pending[index];
+            const uint32_t op = (code >> 24u) & 0x7fu;
+            if ((code & 0x80000000u) != 0u)
+            {
+                return 137u;
+            }
+            s_ee_vu1_batch_step step{};
+            step.m_code = code;
+            switch (op)
+            {
+            case 0u:
+                break;
+            case 1u:
+                cycle = code & 0xffffu;
+                break;
+            case 4u:
+                itops = code & 0x3ffu;
+                break;
+            case 0x6cu:
+            {
+                const uint32_t raw_wl = (cycle >> 8u) & 0xffu;
+                const uint32_t wl = raw_wl != 0u ? raw_wl : 256u;
+                if ((cycle & 0xffu) != wl)
+                {
+                    return 135u;
+                }
+                step.m_count = (code >> 16u) & 0xffu;
+                if (step.m_count == 0u)
+                {
+                    step.m_count = 256u;
+                }
+                step.m_words = step.m_count * 4u;
+                if (step.m_words > next.m_pending.size() - index - 1u)
+                {
+                    return 136u;
+                }
+                step.m_source = next.m_pending.data() + index + 1u;
+                step.m_destination = ((code & 0x3ffu) +
+                    ((code & 0x8000u) != 0u ? tops : 0u)) & 0x3ffu;
+                break;
+            }
+            case 0x14u:
+            case 0x17u:
+                step.m_top = tops;
+                step.m_itop = itops;
+                dbf = !dbf;
+                tops = next.m_base + (dbf ? next.m_ofst : 0u);
+                ++launches;
+                break;
+            default:
+                return op;
+            }
+            job.m_batch_steps[count++] = step;
+            index += 1u + step.m_words;
+            if (op == 0x14u || op == 0x17u)
+            {
+                job.m_batch_count = count;
+            }
+        }
+        return launches == job.k_max_batch_launches ? 130u :
+            count == job.k_max_batch_steps ? 129u : 128u;
+    };
+    const uint32_t stop = plan();
+    if (m_batch_vu1_probe)
+    {
+        ++m_batch_probe_launches;
+        m_batch_probe_path2_prefix += path2_prefix ? 1u : 0u;
+        ++m_batch_probe_stops[stop];
+        if (job.m_batch_count != 0u)
+        {
+            ++m_batch_probe_relaxed_eligible;
+            m_batch_probe_original_eligible += path2_prefix ? 0u : 1u;
+            for (uint32_t i = 0u; i < job.m_batch_count; ++i)
+            {
+                const uint32_t op = (job.m_batch_steps[i].m_code >> 24u) & 0x7fu;
+                m_batch_probe_relaxed_extra += op == 0x14u || op == 0x17u ? 1u : 0u;
+            }
+        }
+        // Shadow only. Every actual launch takes the unchanged single-job
+        // route. Candidate prefixes overlap across successive launches.
+        job.m_batch_count = 0u;
+    }
+}
+
+void c_ee_vif1::write_batch_probe(FILE* output) const
+{
+    if (!m_batch_vu1_probe)
+    {
+        return;
+    }
+    std::fprintf(output,
+        "VIF1 batch probe: launches=%llu path2_prefix=%llu original_eligible=%llu relaxed_eligible=%llu relaxed_extra=%llu\n",
+        static_cast<unsigned long long>(m_batch_probe_launches),
+        static_cast<unsigned long long>(m_batch_probe_path2_prefix),
+        static_cast<unsigned long long>(m_batch_probe_original_eligible),
+        static_cast<unsigned long long>(m_batch_probe_relaxed_eligible),
+        static_cast<unsigned long long>(m_batch_probe_relaxed_extra));
+    for (unsigned i = 0u; i < m_batch_probe_stops.size(); ++i)
+    {
+        if (m_batch_probe_stops[i] != 0u)
+        {
+            std::fprintf(output, "VIF1 batch probe stop: reason=%u count=%llu\n",
+                i, static_cast<unsigned long long>(m_batch_probe_stops[i]));
         }
     }
 }

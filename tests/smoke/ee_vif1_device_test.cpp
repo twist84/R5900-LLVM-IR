@@ -1421,6 +1421,21 @@ static int run_device_tests(bool skip_code_commit)
         {
             return 1;
         }
+        ee::c_ee_vif1 probe{};
+        probe.set_batch_vu1_probe(true);
+        if (!check(probe.enable_deferred() && send(probe, words) &&
+                probe.batch_probe_launches() == 3u &&
+                probe.batch_probe_original_eligible() == 2u &&
+                probe.batch_probe_relaxed_eligible() == 2u &&
+                probe.batched_vu1_jobs() == 0u &&
+                std::memcmp(reference.vu1_data(), probe.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    probe.diagnostic().m_committed_opcodes,
+                "batch shadow probe changed execution or eligibility counts"))
+        {
+            return 1;
+        }
         auto rejected = words;
         rejected.back() = 0x09000000u;
         // A trailing invalid command rejects the whole staged batch.
