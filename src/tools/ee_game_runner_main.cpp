@@ -19,6 +19,7 @@
 #include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
 #include "ee_patch_vsync.h"
+#include "ee_data_patch_vsync.h"
 #include "ee_kernel_thread_status.h"
 #include "ee_irq_syscall_services.h"
 #include "ee_hot_loop_diagnostics.h"
@@ -1135,6 +1136,7 @@ void usage(const char* program)
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
         "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
         "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
+        "  --patch-data-vsync-plan=FILE  Experimental timing-1 RAM-only PNACH plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
         "  --memcard-discard-writes Keep card writes in memory for this replay\n"
         "  --watch-word=0xADDR  Report guest word changes between native dispatches\n"
@@ -1952,6 +1954,7 @@ int main(int argc, char** argv)
     const char* hot_expand_dir = nullptr;
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
+    const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
     const char* gs_webgpu_snapshot_path = nullptr;
@@ -2140,6 +2143,17 @@ int main(int argc, char** argv)
         if (argument == "--memcard-discard-writes")
         {
             discard_memory_card_writes = true;
+            continue;
+        }
+        if (argument.starts_with("--patch-data-vsync-plan="))
+        {
+            constexpr size_t prefix = sizeof("--patch-data-vsync-plan=") - 1u;
+            if (argument.size() == prefix || patch_data_vsync_plan_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate data patch VSync plan\n");
+                return 2;
+            }
+            patch_data_vsync_plan_path = argv[i] + prefix;
             continue;
         }
         if (argument.starts_with("--patch-vsync-plan="))
@@ -2409,6 +2423,15 @@ int main(int argc, char** argv)
         (has_trace_store && (trace_store & 3u) != 0u))
     {
         usage(argv[0]);
+        return 2;
+    }
+
+    if (patch_data_vsync_plan_path != nullptr &&
+        (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr ||
+         override_entry || patch_vsync_plan_path != nullptr || patch_vsync_library_path != nullptr))
+    {
+        std::fprintf(stderr, "EE data patch VSync requires HLE compatibility clock, original entry, "
+            "no hot expansion and no executable patch pilot\n");
         return 2;
     }
 
@@ -2752,6 +2775,29 @@ int main(int argc, char** argv)
     if (!load_segments(image, memory.get()))
     {
         return 1;
+    }
+
+    ee::c_ee_data_patch_vsync data_patch_vsync;
+    if (patch_data_vsync_plan_path != nullptr)
+    {
+        FILE* plan_file = open_host_file(patch_data_vsync_plan_path, "rb");
+        if (plan_file == nullptr)
+        {
+            std::fprintf(stderr, "EE data patch VSync plan open failed\n");
+            return 2;
+        }
+        std::vector<char> plan(ee::c_ee_data_patch_vsync::k_max_plan_bytes + 1u);
+        const size_t size = std::fread(plan.data(), 1u, plan.size(), plan_file);
+        const bool read_ok = std::ferror(plan_file) == 0;
+        std::fclose(plan_file);
+        if (!read_ok || !data_patch_vsync.parse(std::string_view(plan.data(), size)) ||
+            !data_patch_vsync.validate_initial(image, *memory))
+        {
+            std::fprintf(stderr, "EE data patch VSync plan rejected\n");
+            return 2;
+        }
+        std::printf("EE data patch VSync: %zu writes prepared (inactive)\n",
+            data_patch_vsync.write_count());
     }
 
     ee::c_ee_patch_vsync patch_vsync;
@@ -4930,7 +4976,7 @@ int main(int argc, char** argv)
         "PS2_IDLE_SKIP", &idle_skip_environment);
     const bool idle_skip = idle_skip_value != nullptr &&
         std::strcmp(idle_skip_value, "0") != 0;
-    if (patch_vsync.enabled() && (idle_skip || profile_horizon))
+    if ((patch_vsync.enabled() || data_patch_vsync.enabled()) && (idle_skip || profile_horizon))
     {
         std::fprintf(stderr,
             "EE patch VSync pilot requires idle skip and immutable-ELF ALU horizon disabled\n");
@@ -5148,6 +5194,28 @@ int main(int argc, char** argv)
                     native_owner_resolve = module.owner_resolver();
                     native_alu_certificate = module.alu_certificate();
                     std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                        static_cast<unsigned long long>(dispatched),
+                        static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+            }
+        }
+        if (data_patch_vsync.enabled() && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
+        {
+            for (uint8_t start_edge : hardware.scanout().delivered_vblank_edges())
+            {
+                if (start_edge == 0u)
+                {
+                    continue;
+                }
+                const bool activating = data_patch_vsync.fields_applied() == 0u;
+                if (!data_patch_vsync.apply_field(*memory))
+                {
+                    std::fprintf(stderr, "EE data patch VSync transaction rejected\n");
+                    return e_device_service::failed;
+                }
+                if (activating)
+                {
+                    std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
                 }
@@ -10985,6 +11053,11 @@ int main(int argc, char** argv)
             iop_kernel->hardware().sio2_pad0_poll_count(),
             iop_kernel->hardware().sio2_pad0_script_pressed_polls(),
             pad0_script.size());
+    }
+    if (data_patch_vsync.enabled())
+    {
+        std::printf("EE data patch VSync summary: fields=%llu writes=%zu\n",
+            static_cast<unsigned long long>(data_patch_vsync.fields_applied()), data_patch_vsync.write_count());
     }
     if (patch_vsync.enabled())
     {
