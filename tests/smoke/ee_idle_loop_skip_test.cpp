@@ -183,6 +183,35 @@ consteval bool test_idle_prediction()
 
 static_assert(test_idle_prediction(), "idle-loop prediction semantics");
 
+consteval bool test_idle_shape_identity()
+{
+    s_code code{0x00200000u, {0x80820000u, 0x0441fffeu, 0u}};
+    auto shape = ee::analyze_idle_loop(code.base, code);
+    if (!ee::idle_loop_shape_matches(shape, code))
+    {
+        return false;
+    }
+    code.words[2] = 1u; // delay-slot mutation must prevent arming
+    if (ee::idle_loop_shape_matches(shape, code))
+    {
+        return false;
+    }
+    code.words[2] = 0u;
+    if (!ee::idle_loop_shape_matches(shape, code))
+    {
+        return false;
+    }
+    code.words.pop_back(); // even an expected zero requires backing
+    if (ee::idle_loop_shape_matches(shape, code))
+    {
+        return false;
+    }
+    shape.eligible = false;
+    return !ee::idle_loop_shape_matches(shape, code);
+}
+
+static_assert(test_idle_shape_identity(), "idle probe must reject stale or missing instruction bytes");
+
 // Compare the actual polling ALU against independently expressed guest
 // operations, including ignored upper bits and negative shift operands.
 consteval bool test_idle_scalar_operations()

@@ -252,6 +252,29 @@ concept t_ee_instruction_reader = requires(t_read& read, uint32_t pc, uint32_t* 
     { read(pc, word) } -> std::same_as<bool>;
 };
 
+// Validate the entire cached instruction path, including the delay slot,
+// against current backing before installing a native idle probe.
+template <t_ee_instruction_reader t_read_word>
+constexpr bool idle_loop_shape_matches(const s_idle_loop_shape& shape, t_read_word read_word)
+{
+    if (!shape.eligible || shape.words.empty() ||
+        shape.words.size() > idle_loop_detail::k_max_words + 1u ||
+        shape.header_pc > 0xffffffffu - 4u * (shape.words.size() - 1u))
+    {
+        return false;
+    }
+    for (size_t i = 0u; i < shape.words.size(); ++i)
+    {
+        uint32_t word = 0u;
+        if (!read_word(shape.header_pc + 4u * static_cast<uint32_t>(i), &word) ||
+            word != shape.words[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 template <typename t_load>
 concept t_ee_idle_load_reader = requires(t_load& load, uint32_t address,
                                         uint32_t width, uint64_t* raw)

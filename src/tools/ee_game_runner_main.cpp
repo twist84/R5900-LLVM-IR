@@ -5058,6 +5058,18 @@ int main(int argc, char** argv)
             refresh_idle_probe_slots();
         }
     };
+    const auto idle_shape_matches = [&](const ee::s_idle_loop_shape& shape)
+    {
+        return ee::idle_loop_shape_matches(shape, [&](uint32_t pc, uint32_t* word)
+        {
+            if (!memory->contains(pc, 4u))
+            {
+                return false;
+            }
+            *word = memory->read32(pc);
+            return true;
+        });
+    };
     uint64_t idle_skip_slices = 0u;
     uint64_t idle_skip_instructions = 0u;
     uint64_t idle_skip_mispredictions = 0u;
@@ -5539,19 +5551,9 @@ int main(int argc, char** argv)
     const auto idle_iteration_loops = [&](const ee::s_idle_loop_shape& shape,
                                          uint32_t& instruction_count)
     {
-        if (patch_session)
+        if (patch_session && !idle_shape_matches(shape))
         {
-            // Do not charge skipped guest iterations for stale loop bytes.
-            // Recheck the whole bounded shape at each prediction (before
-            // and after a native probe), including its delay slot.
-            for (size_t i = 0u; i < shape.words.size(); ++i)
-            {
-                const uint32_t pc = shape.header_pc + 4u * static_cast<uint32_t>(i);
-                if (!memory->contains(pc, 4u) || memory->read32(pc) != shape.words[i])
-                {
-                    return false;
-                }
-            }
+            return false;
         }
         uint64_t gpr[32];
         for (uint32_t i = 0u; i < 32u; ++i)
@@ -6683,12 +6685,30 @@ int main(int argc, char** argv)
             const bool idle_candidate_entry = ee::idle_probe_entry_candidate(
                 idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
                 skip_ineligible_idle_lookup);
-            if (idle_probe_eligible && (!event_timed_entry || idle_candidate_entry))
+            bool arm_idle_probe = idle_probe_eligible && (!event_timed_entry || idle_candidate_entry);
+            if (arm_idle_probe && patch_session)
+            {
+                const auto shape = idle_loop_shapes.find(from_pc);
+                arm_idle_probe = event_timed_entry && shape != idle_loop_shapes.end() &&
+                    idle_shape_matches(shape->second);
+            }
+            if (arm_idle_probe)
             {
                 static_assert(sizeof(runtime.m_idle_probe_pcs) ==
                     sizeof(idle_probe_slots), "idle probe slot count changed");
-                std::memcpy(runtime.m_idle_probe_pcs, idle_probe_slots,
-                            sizeof(idle_probe_slots));
+                if (patch_session)
+                {
+                    // Only the current, revalidated header may arm a probe
+                    // in a patch session. Other cached headers are not proved
+                    // to match their backing during this dispatch.
+                    std::memset(runtime.m_idle_probe_pcs, 0, sizeof(runtime.m_idle_probe_pcs));
+                    runtime.m_idle_probe_pcs[0] = from_pc;
+                }
+                else
+                {
+                    std::memcpy(runtime.m_idle_probe_pcs, idle_probe_slots,
+                                sizeof(idle_probe_slots));
+                }
                 runtime.m_idle_probe_state = 0u;
                 runtime.m_idle_probe_hit_pc = 0u;
                 runtime.m_idle_probe_remaining = 0u;
