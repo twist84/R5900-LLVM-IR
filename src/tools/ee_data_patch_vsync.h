@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ee_patch_vsync.h"
 #include "ee_memory.h"
 #include "elf_loader.h"
 
@@ -13,7 +14,7 @@ namespace ee
 {
 // Explicit RAM-only pilot. Plans are generated from an audited original
 // ownership inventory; this class independently refuses file-backed spans.
-// Dynamic code and mixed executable/data selections are not supported.
+// Dynamic code is not supported; mixed plans require disjoint validated spans.
 class c_ee_data_patch_vsync
 {
 public:
@@ -112,7 +113,7 @@ public:
 
     // Reapply only the selected bytes; guest writes between fields are legal.
     // Check every destination before modifying any RAM.
-    bool apply_field(ee_memory& memory)
+    bool can_apply_field(ee_memory& memory) const
     {
         if (!enabled() || m_fields_applied == UINT64_MAX)
         {
@@ -124,6 +125,15 @@ public:
             {
                 return false;
             }
+        }
+        return true;
+    }
+
+    bool apply_field(ee_memory& memory)
+    {
+        if (!can_apply_field(memory))
+        {
+            return false;
         }
         for (const s_write& write : m_writes)
         {
@@ -163,4 +173,20 @@ private:
     std::vector<s_write> m_writes;
     uint64_t m_fields_applied = 0u;
 };
+// Both plans have been validated against the same ELF at startup: executable
+// words are entirely file-backed, data spans entirely BSS/unmapped. They
+// cannot overlap. Called at the existing quiescent host dispatch boundary.
+inline bool apply_patch_vsync_field(c_ee_patch_vsync& executable,
+    c_ee_data_patch_vsync& data, ee_memory& memory)
+{
+    if ((!executable.enabled() && !data.enabled()) ||
+        (executable.enabled() && !executable.can_apply_field(memory)) ||
+        (data.enabled() && !data.can_apply_field(memory)))
+    {
+        return false;
+    }
+    // No guest execution or device callback between validation and writes.
+    return (!executable.enabled() || executable.apply_field(memory)) &&
+        (!data.enabled() || data.apply_field(memory));
+}
 } // namespace ee

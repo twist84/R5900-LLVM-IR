@@ -2428,10 +2428,10 @@ int main(int argc, char** argv)
 
     if (patch_data_vsync_plan_path != nullptr &&
         (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr ||
-         override_entry || patch_vsync_plan_path != nullptr || patch_vsync_library_path != nullptr))
+         override_entry))
     {
         std::fprintf(stderr, "EE data patch VSync requires HLE compatibility clock, original entry, "
-            "no hot expansion and no executable patch pilot\n");
+            "no hot expansion\n");
         return 2;
     }
 
@@ -5166,7 +5166,7 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
             return e_device_service::failed;
         }
-        if (patch_vsync.enabled() && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
+        if ((patch_vsync.enabled() || data_patch_vsync.enabled()) && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
         {
             for (uint8_t start_edge : hardware.scanout().delivered_vblank_edges())
             {
@@ -5174,10 +5174,11 @@ int main(int argc, char** argv)
                 {
                     continue;
                 }
-                const bool activating = !patch_vsync.active();
-                if (!patch_vsync.apply_field(*memory))
+                const bool activating = patch_vsync.enabled() && !patch_vsync.active();
+                const bool data_activating = data_patch_vsync.enabled() && data_patch_vsync.fields_applied() == 0u;
+                if (!ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory))
                 {
-                    std::fprintf(stderr, "EE patch VSync executable byte transaction rejected\n");
+                    std::fprintf(stderr, "EE patch VSync field transaction rejected\n");
                     return e_device_service::failed;
                 }
                 if (activating)
@@ -5197,23 +5198,7 @@ int main(int argc, char** argv)
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
                 }
-            }
-        }
-        if (data_patch_vsync.enabled() && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
-        {
-            for (uint8_t start_edge : hardware.scanout().delivered_vblank_edges())
-            {
-                if (start_edge == 0u)
-                {
-                    continue;
-                }
-                const bool activating = data_patch_vsync.fields_applied() == 0u;
-                if (!data_patch_vsync.apply_field(*memory))
-                {
-                    std::fprintf(stderr, "EE data patch VSync transaction rejected\n");
-                    return e_device_service::failed;
-                }
-                if (activating)
+                if (data_activating)
                 {
                     std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),

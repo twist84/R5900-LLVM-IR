@@ -127,7 +127,7 @@ public:
     // Called only at a delivered guest VBlank-start edge outside native code.
     // Validate the entire transaction before changing any byte; a partial
     // word may not restore unrelated bytes to the compiled ELF's contents.
-    bool apply_field(ee_memory& memory)
+    bool can_apply_field(ee_memory& memory) const
     {
         if (!enabled() || m_fields_applied == UINT64_MAX || (!m_active && !matches(memory)))
         {
@@ -144,6 +144,15 @@ public:
             {
                 return false;
             }
+        }
+        return true;
+    }
+
+    bool apply_field(ee_memory& memory)
+    {
+        if (!can_apply_field(memory))
+        {
+            return false;
         }
         for (const s_word& word : m_words)
         {
