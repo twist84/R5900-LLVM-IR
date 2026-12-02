@@ -1112,6 +1112,7 @@ static bool ee_recomp_impl(const char* elf_path,
         if (!parallel_ir)
         {
             llvm::module_builder builder(ctx, opts.opt_level);
+            builder.set_execution_pilots(opts.execution_pilots);
             builder.emit_function_cfg(fn, global_insns, host_symbol.c_str());
             if (!ctx.write_ir_to_file(ir_path.c_str()))
             {
@@ -1266,6 +1267,7 @@ static bool ee_recomp_impl(const char* elf_path,
                     }
                     const auto& job = jobs[index];
                     llvm::module_builder builder(worker_ctx, opts.opt_level);
+                    builder.set_execution_pilots(opts.execution_pilots);
                     builder.emit_function_cfg(job.m_function, instructions,
                                               job.m_host_symbol.c_str());
                     if (!worker_ctx.write_ir_to_file(job.m_path.c_str()))

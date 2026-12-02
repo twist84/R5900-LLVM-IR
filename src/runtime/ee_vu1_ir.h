@@ -29,16 +29,27 @@ struct s_ee_vu1_ir_program
     std::bitset<2048> m_reached{};
 };
 
+struct s_ee_vu1_cfg_admission
+{
+    std::bitset<2048> m_reached{}, m_indirect{}, m_incomplete{}, m_ambiguous_npc{},
+        m_ambiguous_end{}, m_link_continuations{}, m_dead_mac{};
+    uint32_t m_states = 0u, m_fixed_stalls = 0u;
+    bool m_straight = false, m_graph_bounded = true, m_has_q = false, m_has_p = false,
+        m_ready_admitted = false, m_state_cap = false;
+};
+
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address);
+    uint32_t address, uint32_t register_pilots = 0u);
 s_ee_vu1_ir_program vu1_lift_program_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address);
+    uint32_t address, bool scalar_readiness = false,
+    uint32_t register_pilots = 0u, s_ee_vu1_cfg_admission* admission = nullptr);
 // Produce a self-describing module. Dynamic programs embed the full image;
 // straight-line programs embed only reached instruction bytes.
 // Empty means unsupported; no partial executable program is emitted.
 std::string vu1_aot_module_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
-    uint32_t address, bool windows_exports);
+    uint32_t address, bool windows_exports, bool scalar_readiness = false,
+    uint32_t register_pilots = 0u, s_ee_vu1_cfg_admission* admission = nullptr);
 } // namespace ee

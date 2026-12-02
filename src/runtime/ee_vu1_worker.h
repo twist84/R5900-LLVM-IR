@@ -27,8 +27,32 @@ public:
     c_ee_vu1_resident_slot& operator=(const c_ee_vu1_resident_slot& other)
     {
         *m_value = *other.m_value;
+        m_code_stamp_valid = false;
         return *this;
     }
+
+    // A stamp is meaningful only within one owning VIF controller.
+    // Worker handoff swaps the stamp together with its private allocation.
+    bool snapshot_code(const c_ee_vu1_resident_slot& source, uint64_t revision)
+    {
+        const bool reuse = m_code_stamp_valid && m_code_stamp == revision;
+        if (!reuse)
+        {
+            m_value->m_code = source.m_value->m_code;
+        }
+        m_value->m_data = source.m_value->m_data;
+        m_value->m_state = source.m_value->m_state;
+        stamp_code(revision);
+        return reuse;
+    }
+
+    void stamp_code(uint64_t revision)
+    {
+        m_code_stamp = revision;
+        m_code_stamp_valid = true;
+    }
+
+    void invalidate_code_stamp() { m_code_stamp_valid = false; }
 
     s_ee_vu1_resident& operator*() { return *m_value; }
     const s_ee_vu1_resident& operator*() const { return *m_value; }
@@ -38,11 +62,29 @@ public:
     void swap(c_ee_vu1_resident_slot& other) noexcept
     {
         m_value.swap(other.m_value);
+        std::swap(m_code_stamp, other.m_code_stamp);
+        std::swap(m_code_stamp_valid, other.m_code_stamp_valid);
     }
 
 private:
+    uint64_t m_code_stamp = 0u;
+    bool m_code_stamp_valid = false;
     std::unique_ptr<s_ee_vu1_resident> m_value =
         std::make_unique<s_ee_vu1_resident>();
+};
+
+// A bounded plan references only immutable, controller-owned packet words.
+// The transaction retains the vector until collection or blocking cancellation.
+// No guest memory or committed VIF/GIF state is borrowed.
+struct s_ee_vu1_batch_step
+{
+    uint32_t m_code = 0u;
+    uint32_t m_words = 0u;
+    const uint32_t* m_source = nullptr;
+    uint32_t m_destination = 0u;
+    uint32_t m_count = 0u;
+    uint32_t m_top = 0u;
+    uint32_t m_itop = 0u;
 };
 
 // Host-owned job, not a committed VIF transaction. Only the worker
@@ -56,6 +98,15 @@ struct s_ee_vu1_job
     uint32_t m_itop = 0u;
     std::vector<uint8_t> m_path1;
     s_ee_vu1_issue m_issue{};
+    static constexpr uint32_t k_max_batch_steps = 256u;
+    static constexpr uint32_t k_max_batch_launches = 32u;
+    std::array<s_ee_vu1_batch_step, k_max_batch_steps> m_batch_steps{};
+    uint32_t m_batch_count = 0u;
+    uint32_t m_batch_completed = 0u;
+    uint32_t m_extra_launches = 0u;
+    uint32_t m_failed_launch_code = 0u;
+    uint64_t m_attempted_pairs = 0u;
+    bool m_first_accepted = false;
     bool m_accepted = false;
     bool m_host_failed = false;
     uint64_t m_execution_ns = 0u;
@@ -105,6 +156,8 @@ public:
         return {started_ns(), finished_ns()};
     }
     void write_aot_json(FILE* output) const;
+    bool set_host_affinity(uint64_t mask);
+    bool host_cpu_ticks(uint64_t& ticks);
 
     // Full reset can discard a result, but cannot allow old work to
     // race a new generation. No timeout or fabricated completion.

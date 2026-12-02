@@ -21,8 +21,66 @@ static std::string serialize(const ee::c_ee_dispatch_hotspots& hotspots)
     return json;
 }
 
+constexpr bool trace_cadence_equivalent()
+{
+    constexpr uint32_t strides[] = {
+        1u, 2u, 3u, 63u, 64u, 65u, 1024u, 1025u, 0x80000000u, 0xffffffffu
+    };
+    for (uint32_t stride : strides)
+    {
+        const ee::c_dispatch_trace_cadence control(stride, false);
+        const ee::c_dispatch_trace_cadence candidate(stride, true);
+        if (control.uses_mask() ||
+            candidate.uses_mask() != ((stride & (stride - 1u)) == 0u))
+        {
+            return false;
+        }
+        const uint64_t counts[] = {
+            0u, 1u, 63u, 64u, 65u, stride - 1u, stride,
+            uint64_t{stride} + 1u, uint64_t{stride} * 2u,
+            0xffffffffu, 0x100000000ull, 0xfffffffffffffffeull,
+            0xffffffffffffffffull
+        };
+        for (uint64_t count : counts)
+        {
+            const bool expected = stride == 1u || count <= 64u ||
+                count % stride == 0u;
+            if (control.hit(count) != expected || candidate.hit(count) != expected)
+            {
+                return false;
+            }
+        }
+    }
+    const ee::c_dispatch_trace_cadence invalid(0u, true);
+    return !invalid.uses_mask() && !invalid.hit(0u) && !invalid.hit(1024u);
+}
+static_assert(trace_cadence_equivalent());
+
+constexpr bool report_clock_cadence_equivalent(uint32_t visits)
+{
+    constexpr uint32_t strides[] = {0u, 1u, 2u, 3u, 256u, 4096u};
+    for (uint32_t stride : strides)
+    {
+        ee::c_report_clock_cadence cadence(stride);
+        const uint32_t effective = stride == 0u ? 1u : stride;
+        for (uint32_t visit = 0u; visit < visits; ++visit)
+        {
+            if (cadence.poll() != (visit % effective == 0u))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+static_assert(report_clock_cadence_equivalent(513u));
+
 int main()
 {
+    if (!report_clock_cadence_equivalent(8193u))
+    {
+        return 1;
+    }
     ee::c_bounded_diagnostic_history<uint64_t, 64u> history;
     assert(history.empty());
     for (uint64_t i = 0u; i < 257u; ++i)

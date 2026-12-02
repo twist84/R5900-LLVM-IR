@@ -78,9 +78,10 @@ bool write_dmac(ee::c_ee_dmac& dmac, uint32_t offset, uint32_t value)
 }
 } // namespace
 
-int main()
+static int run_device_tests(bool skip_code_commit)
 {
     ee::c_ee_vif1 vif1{};
+    vif1.set_skip_unchanged_code_commit(skip_code_commit);
     ee::c_ee_gif_path3 path2{};
     s_capture capture{};
     path2.bind_event_sink(&capture, capture_gif);
@@ -981,6 +982,7 @@ int main()
     {
         using result = ee::c_ee_vif1::e_deferred_result;
         ee::c_ee_vif1 deferred{};
+        deferred.set_skip_unchanged_code_commit(skip_code_commit);
         ee::c_ee_gif_path3 deferred_path{};
         s_capture deferred_capture{};
         deferred_path.bind_event_sink(&deferred_capture, capture_gif);
@@ -1079,9 +1081,11 @@ int main()
 
     // The DMA controller commits its staged register state and raises
     // channel 1 only after the worker and VIF/GIF publication succeed.
+    for (bool observation_join : {false, true})
     {
         using result = ee::c_ee_dmac::e_deferred_vif1;
         ee::c_ee_vif1 deferred{};
+        deferred.set_skip_unchanged_code_commit(skip_code_commit);
         ee::c_ee_gif_path3 deferred_path{};
         s_capture deferred_capture{};
         deferred_path.bind_event_sink(&deferred_capture, capture_gif);
@@ -1112,6 +1116,8 @@ int main()
             return 1;
         }
         dma.bind_deferred_vif1(&deferred);
+        dma.set_deferred_vif1_observation_join(observation_join);
+        bus.set_vif1_background_poll_stride(8u);
         if (!check(write_dmac(dma, 0x10u, 0x100u) &&
                 write_dmac(dma, 0x20u, 1u) &&
                 write_dmac(dma, 0x00u, 0x101u) &&
@@ -1122,7 +1128,25 @@ int main()
                 dma.status() == 0u && deferred_capture.m_calls == 0u &&
                 (deferred.read_register(0u) & 4u) != 0u,
                 "normal DMA fabricated early completion") ||
-            !check(dma.service_deferred_vif1(true) == result::completed &&
+            !check(!observation_join ||
+                (bus.service_deferred_vif1(false) == result::pending &&
+                 dma.service_deferred_vif1(false) == result::pending &&
+                 dma.status() == 0u && deferred_capture.m_calls == 0u),
+                "observation policy polled host readiness") ||
+            !check(observation_join ||
+                ([&]()
+                {
+                    for (unsigned index = 0u; index < 7u; ++index)
+                    {
+                        if (bus.service_background_vif1(false) != result::pending ||
+                            dma.status() != 0u || deferred_capture.m_calls != 0u)
+                        {
+                            return false;
+                        }
+                    }
+                    return true;
+                })(), "background cadence published before poll boundary") ||
+            !check(bus.service_background_vif1(true) == result::completed &&
                 !dma.deferred_vif1_pending() &&
                 dma.vif1_channel_state().m_chcr == 1u &&
                 dma.vif1_channel_state().m_madr == 0x110u &&
@@ -1140,8 +1164,16 @@ int main()
                 dma.deferred_vif1_pending() && dma.status() == 0u &&
                 dma.vif1_channel_state().m_tadr == 0x200u &&
                 deferred_capture.m_calls == 1u,
-                "chain DMA published early") ||
-            !check(dma.service_deferred_vif1(true) == result::completed &&
+                "chain DMA published early"))
+        {
+            return 1;
+        }
+        ee::s_ee_u128 observed{};
+        const bool collected = observation_join ?
+            ee::c_ee_hw_bus::mmio_read(&bus, ee::c_ee_dmac::k_stat_address,
+                4u, &observed) && observed.m_lo == 2u :
+            dma.service_deferred_vif1(true) == result::completed;
+        if (!check(collected &&
                 dma.vif1_channel_state().m_tadr == 0x220u &&
                 (dma.vif1_channel_state().m_chcr & 0x100u) == 0u &&
                 dma.status() == 2u && deferred_capture.m_calls == 2u,
@@ -1188,6 +1220,24 @@ int main()
         {
             return 1;
         }
+        if (observation_join)
+        {
+            // FBRST retained the DMA registers but discarded the work.
+            // Re-arm channel 1 with an enabled completion interrupt.
+            const ee::s_ee_u128 mask{1u << 17u, 0u};
+            if (!check(write_dmac(dma, 0x00u, 1u) &&
+                ee::c_ee_hw_bus::mmio_write(&bus, ee::c_ee_dmac::k_stat_address, 4u, &mask) &&
+                write_dmac(dma, 0x10u, 0x100u) &&
+                write_dmac(dma, 0x20u, 1u) &&
+                write_dmac(dma, 0x00u, 0x101u) &&
+                dma.deferred_vif1_pending() &&
+                bus.service_deferred_vif1(false) == result::completed &&
+                (dma.status() & 2u) != 0u && (dma.pending() & 2u) != 0u,
+                "observation join delayed an enabled completion interrupt"))
+            {
+                return 1;
+            }
+        }
         bus.reset();
         if (!check(dma.status() == 0u && dma.vif1_channel_state().m_chcr == 0u &&
                 deferred.vu1_data()[32u] == 0u,
@@ -1228,12 +1278,396 @@ int main()
         }
     }
 
+    // Input-only lookahead must preserve signedness, TOPS after DBF toggle,
+    // wraparound, command counters and transactional publication.
+    for (const uint32_t op : {0x6du, 0x6eu})
+    {
+        for (const bool unsigned_value : {false, true})
+        {
+            ee::c_ee_vif1 reference{}, prepared{};
+            prepared.set_prepare_narrow_unpack(true);
+            std::vector<uint32_t> words{
+                0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+                0x030003feu, 0x02000001u, 0x14000000u, 0u, 0x01000101u,
+                (op << 24u) | 0x00028000u | (unsigned_value ? 0x4000u : 0u),
+                0x80ff017fu, 0x03020100u};
+            if (op == 0x6du)
+            {
+                words.push_back(0x8000ffffu);
+                words.push_back(0x7fff0001u);
+            }
+            while ((words.size() & 3u) != 0u)
+            {
+                words.push_back(0u);
+            }
+            const auto bytes = pack_words(words);
+            using result = ee::c_ee_vif1::e_deferred_result;
+            if (!check(send(reference, words) && prepared.enable_deferred() &&
+                    prepared.begin_deferred(bytes.data(),
+                        static_cast<uint32_t>(bytes.size() / 16u)) == result::pending &&
+                    prepared.prepared_unpack_commands() == 0u &&
+                    lane32(prepared.vu1_data(), 1023u, 0u) == 0u &&
+                    prepared.wait_deferred() == result::completed &&
+                    prepared.prepared_unpack_commands() == 1u &&
+                    prepared.prepared_unpack_vectors() == 2u &&
+                    std::memcmp(reference.vu1_data(), prepared.vu1_data(),
+                        ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                    reference.diagnostic().m_committed_opcodes ==
+                        prepared.diagnostic().m_committed_opcodes,
+                    "prepared narrow UNPACK differed from sequential reference"))
+            {
+                return 1;
+            }
+            // A cancelled suffix must not publish decoded data.
+            if (!check(prepared.begin_deferred(bytes.data(),
+                        static_cast<uint32_t>(bytes.size() / 16u)) == result::pending,
+                    "prepared narrow UNPACK cancellation setup"))
+            {
+                return 1;
+            }
+            prepared.cancel_deferred();
+            if (!check(prepared.prepared_unpack_commands() == 1u &&
+                    std::memcmp(reference.vu1_data(), prepared.vu1_data(),
+                        ee::c_ee_vif1::k_vu1_memory_size) == 0,
+                    "cancelled prepared UNPACK leaked staged data"))
+            {
+                return 1;
+            }
+        }
+    }
+
+    // A private code stamp is invalidated by MPG, committed MMIO writes,
+    // and reset. Worker ownership transfers the stamp with the bank.
+    {
+        ee::c_ee_vif1 reference{}, cached{};
+        cached.set_reuse_staged_code(true);
+        if (!check(cached.enable_deferred(), "code snapshot worker setup"))
+        {
+            return 1;
+        }
+        const std::vector<uint32_t> upload{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper, 0u, 0u, 0u};
+        const std::vector<uint32_t> launch{0x14000000u, 0u, 0u, 0u};
+        const auto compare = [&](const std::vector<uint32_t>& words)
+        {
+            return send(reference, words) && send(cached, words) &&
+                std::memcmp(reference.vu1_code(), cached.vu1_code(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                std::memcmp(reference.vu1_data(), cached.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    cached.diagnostic().m_committed_opcodes;
+        };
+        if (!check(compare(upload) && compare(launch) && compare(launch) &&
+                cached.staged_code_reuses() != 0u,
+                "unchanged private code snapshot did not reuse") ||
+            !check(!send(reference, {0x4a010010u, 0xabcdef01u, 0x12345678u, 0x09000000u}) &&
+                !send(cached, {0x4a010010u, 0xabcdef01u, 0x12345678u, 0x09000000u}) &&
+                compare(launch), "rejected MPG leaked stale private code"))
+        {
+            return 1;
+        }
+        const ee::s_ee_u128 code{0x11223344u, 0u};
+        const uint32_t address = ee::c_ee_vif1::k_vu1_code_base + 0x80u;
+        if (!check(ee::c_ee_vif1::mmio_write(&reference, address, 4u, &code) &&
+                ee::c_ee_vif1::mmio_write(&cached, address, 4u, &code) &&
+                compare(launch), "MMIO code revision did not invalidate snapshot"))
+        {
+            return 1;
+        }
+        reference.reset();
+        cached.reset();
+        if (!check(compare(upload) && compare(launch),
+                "full reset did not invalidate private code snapshot"))
+        {
+            return 1;
+        }
+    }
+
+    // Multiple launches in one detached job must see the preceding
+    // V4-32 writes, alternate TOPS, retain counters and publish only once.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        batched.set_batch_vu1_launches(true);
+        std::vector<uint32_t> words{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0x030003feu, 0x02000001u, 0x01000101u, 0x14000000u,
+            0x6c028000u, 0x12345678u, 2u, 3u, 4u, 5u, 6u, 7u, 8u,
+            0x04000009u, 0x14000000u,
+            0x6c018000u, 0xabcdef01u, 10u, 11u, 12u, 0x14000000u};
+        while ((words.size() & 3u) != 0u)
+        {
+            words.push_back(0u);
+        }
+        const auto bytes = pack_words(words);
+        using result = ee::c_ee_vif1::e_deferred_result;
+        const auto matches = [&]()
+        {
+            return std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                       ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                std::memcmp(reference.vu1_code(), batched.vu1_code(),
+                       ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes;
+        };
+        if (!check(send(reference, words) && batched.enable_deferred() &&
+                batched.begin_deferred(bytes.data(),
+                    static_cast<uint32_t>(bytes.size() / 16u)) == result::pending &&
+                lane32(batched.vu1_data(), 1023u, 0u) == 0u &&
+                batched.wait_deferred() == result::completed &&
+                matches() && batched.batched_vu1_jobs() == 1u &&
+                batched.batched_vu1_launches() == 2u,
+                "same-packet V4-32 launch batch differed from sequential reference"))
+        {
+            return 1;
+        }
+        ee::c_ee_vif1 probe{};
+        probe.set_batch_vu1_probe(true);
+        if (!check(probe.enable_deferred() && send(probe, words) &&
+                probe.batch_probe_launches() == 3u &&
+                probe.batch_probe_original_eligible() == 2u &&
+                probe.batch_probe_relaxed_eligible() == 2u &&
+                probe.batched_vu1_jobs() == 0u &&
+                std::memcmp(reference.vu1_data(), probe.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    probe.diagnostic().m_committed_opcodes,
+                "batch shadow probe changed execution or eligibility counts"))
+        {
+            return 1;
+        }
+        auto rejected = words;
+        rejected.back() = 0x09000000u;
+        // A trailing invalid command rejects the whole staged batch.
+        if (!check(!send(reference, rejected) && !send(batched, rejected) &&
+                matches(), "rejected VU1 batch leaked staged data"))
+        {
+            return 1;
+        }
+        if (!check(batched.begin_deferred(bytes.data(),
+                    static_cast<uint32_t>(bytes.size() / 16u)) == result::pending,
+                "batch cancellation setup"))
+        {
+            return 1;
+        }
+        batched.cancel_deferred();
+        if (!check(matches(), "cancelled VU1 batch leaked staged data"))
+        {
+            return 1;
+        }
+    }
+
+    // XGKICK must observe each intervening UNPACK, not the last input
+    // for every launch. PATH1 byte order and rollback remain transactional.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        ee::c_ee_gif_path3 path_reference{}, path_batched{};
+        s_capture capture_reference{}, capture_batched{};
+        path_reference.bind_event_sink(&capture_reference, capture_gif);
+        path_batched.bind_event_sink(&capture_batched, capture_gif);
+        reference.bind_path1(&path_reference);
+        batched.bind_path1(&path_batched);
+        batched.set_batch_vu1_launches(true);
+        const std::vector<uint32_t> upload{
+            0x4a030000u, vi1_two, nop_upper,
+            0x80000efcu, 0x400002ffu, nop_lower, nop_upper, 0u};
+        const std::vector<uint32_t> sequence{
+            0x01000101u,
+            0x6c020002u, 0x8001u, 0x10000000u, 0xeu, 0u, 1u, 0u, 0u, 0u,
+            0x14000000u,
+            0x6c010003u, 2u, 0u, 0u, 0u,
+            0x14000000u,
+            0x6c010003u, 3u, 0u, 0u, 0u,
+            0x14000000u, 0u};
+        if (!check(batched.enable_deferred() && send(reference, upload) &&
+                send(batched, upload) && send(reference, sequence) &&
+                send(batched, sequence) &&
+                batched.batched_vu1_launches() == 2u &&
+                capture_reference.m_events.size() == 6u &&
+                capture_batched.m_events.size() == 6u &&
+                capture_batched.m_events[1].m_word0 == 1u &&
+                capture_batched.m_events[3].m_word0 == 2u &&
+                capture_batched.m_events[5].m_word0 == 3u &&
+                capture_reference.m_calls == capture_batched.m_calls &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes,
+                "batched XGKICK did not observe sequential UNPACK inputs"))
+        {
+            return 1;
+        }
+        auto invalid = sequence;
+        invalid.back() = 0x09000000u;
+        if (!check(!send(batched, invalid) && capture_batched.m_events.size() == 6u,
+                "failed batched transaction published PATH1"))
+        {
+            return 1;
+        }
+    }
+
+    // A staged PATH2 prefix does not prevent batching contiguous PATH1.
+    // The next DIRECT remains a planner boundary. Test exact mixed order
+    // and rollback in sequential, batched and shadow-only modes.
+    for (unsigned mode : {0u, 1u, 2u})
+    {
+        ee::c_ee_vif1 mixed{};
+        ee::c_ee_gif_path3 first{}, second{};
+        ee::c_ee_gs_state gs{};
+        s_capture observer{};
+        first.bind_event_sink(&gs, &ee::c_ee_gs_state::gif_events);
+        second.bind_event_sink(&gs, &ee::c_ee_gs_state::gif_events);
+        gs.bind_committed_event_observer(&observer,
+            [](void* user, const ee::s_ee_gif_event* events, size_t count,
+               const uint8_t* data, uint32_t qwc)
+            {
+                capture_gif(user, events, count, data, qwc);
+            });
+        mixed.bind_path1(&first);
+        mixed.bind_path2(&second);
+        mixed.set_batch_vu1_launches(mode == 1u);
+        mixed.set_batch_vu1_probe(mode == 2u);
+        if (!check((mode == 0u || mixed.enable_deferred()) &&
+                send(mixed, {0x4a030000u, vi1_two, nop_upper,
+                    0x80000efcu, 0x400002ffu, nop_lower, nop_upper, 0u}),
+                "mixed batched setup"))
+        {
+            return 1;
+        }
+        const auto batch = [](uint32_t last_register)
+        {
+            std::vector<uint32_t> words{
+                0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u,
+                10u, 0u, 0u, 0u,
+                0x01000101u,
+                0x6c020002u, 0x8001u, 0x10000000u, 0xeu, 0u, 1u, 0u, 0u, 0u,
+                0x14000000u,
+                0x6c010003u, 2u, 0u, 0u, 0u, 0x14000000u,
+                0x6c010003u, 3u, 0u, 0u, 0u, 0x14000000u,
+                0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u,
+                20u, 0u, last_register, 0u};
+            while ((words.size() & 3u) != 0u)
+            {
+                words.push_back(0u);
+            }
+            return words;
+        };
+        if (!check(send(mixed, batch(0u)) &&
+                observer.m_calls == 1u && observer.m_events.size() == 10u &&
+                observer.m_events[1].m_word0 == 10u &&
+                observer.m_events[3].m_word0 == 1u &&
+                observer.m_events[5].m_word0 == 2u &&
+                observer.m_events[7].m_word0 == 3u &&
+                observer.m_events[9].m_word0 == 20u &&
+                observer.m_events[9].m_byte_offset == 144u &&
+                gs.register_value(0u) == 20u &&
+                first.counters().m_input_qwc == 6u &&
+                second.counters().m_input_qwc == 4u &&
+                mixed.diagnostic().m_committed_opcodes[0x14u] == 3u &&
+                mixed.batched_vu1_launches() == (mode == 1u ? 2u : 0u) &&
+                (mode != 2u || (mixed.batch_probe_launches() == 3u &&
+                    mixed.batch_probe_original_eligible() == 0u &&
+                    mixed.batch_probe_relaxed_eligible() == 2u)),
+                "PATH2 prefix / batched PATH1 / PATH2 suffix order") ||
+            !check(!send(mixed, batch(0x7fu)) && observer.m_calls == 1u &&
+                observer.m_events.size() == 10u && gs.register_value(0u) == 20u &&
+                first.counters().m_input_qwc == 6u &&
+                second.counters().m_input_qwc == 4u &&
+                mixed.diagnostic().m_committed_opcodes[0x14u] == 3u,
+                "mixed batched late rejection leaked effects"))
+        {
+            return 1;
+        }
+    }
+
+    // Retail-shaped continuation: an initial MSCALF stays separate, then
+    // three MSCNTs reuse the worker, with TOPS-relative V4-32 writes.
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        ee::c_ee_gif_path3 path_reference{}, path_batched{};
+        s_capture capture_reference{}, capture_batched{};
+        path_reference.bind_event_sink(&capture_reference, capture_gif);
+        path_batched.bind_event_sink(&capture_batched, capture_gif);
+        reference.bind_path2(&path_reference);
+        batched.bind_path2(&path_batched);
+        batched.set_batch_vu1_launches(true);
+        const std::vector<uint32_t> upload{
+            0x4a080000u,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0u, 0u, 0u};
+        const std::vector<uint32_t> sequence{
+            0x50000002u, 0x8001u, 0x10000000u, 0xeu, 0u, 10u, 0u, 0u, 0u,
+            0x03000020u, 0x02000010u, 0x01000101u,
+            0x15000000u,
+            0x6c018000u, 1u, 2u, 3u, 4u, 0x17000000u,
+            0x6c018000u, 5u, 6u, 7u, 8u, 0x17000000u,
+            0x6c018000u, 9u, 10u, 11u, 12u, 0x17000000u,
+            0x13000000u};
+        if (!check(batched.enable_deferred() && send(reference, upload) &&
+                send(batched, upload) && send(reference, sequence) &&
+                send(batched, sequence) &&
+                batched.batched_vu1_jobs() == 1u &&
+                batched.batched_vu1_launches() == 2u &&
+                std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                lane32(batched.vu1_data(), 0x20u, 0u) == 5u &&
+                lane32(batched.vu1_data(), 0x30u, 0u) == 9u &&
+                batched.read_register(0xe0u) == 0x30u &&
+                batched.read_register(0xc0u) == 0x20u &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes &&
+                batched.diagnostic().m_committed_opcodes[0x17u] == 3u &&
+                capture_reference.m_events.size() == 2u &&
+                capture_batched.m_events.size() == 2u,
+                "batched MSCNT continuation after MSCALF with PATH2 prefix"))
+        {
+            return 1;
+        }
+    }
+
+    // The configurable bound splits a long legal launch sequence without
+    // modifying memory, VIF counters or TOPS relative to sequential execution.
+    for (uint32_t limit : {8u, 16u, 32u})
+    {
+        ee::c_ee_vif1 reference{}, batched{};
+        batched.set_batch_vu1_launches(true);
+        batched.set_batch_vu1_limit(limit);
+        std::vector<uint32_t> words{
+            0x4a020000u, nop_lower, 0x400002ffu, nop_lower, nop_upper,
+            0x03000020u, 0x02000010u, 0x01000101u};
+        constexpr uint32_t launches = 65u;
+        for (uint32_t i = 0u; i < launches; ++i)
+        {
+            words.insert(words.end(), {0x6c018000u, i, 2u, 3u, 4u, 0x14000000u});
+        }
+        words.push_back(0x13000000u);
+        while ((words.size() & 3u) != 0u)
+        {
+            words.push_back(0u);
+        }
+        if (!check(batched.enable_deferred() && send(reference, words) &&
+                send(batched, words) &&
+                batched.batched_vu1_jobs() == launches / limit &&
+                batched.batched_vu1_launches() == launches / limit * (limit - 1u) &&
+                std::memcmp(reference.vu1_data(), batched.vu1_data(),
+                    ee::c_ee_vif1::k_vu1_memory_size) == 0 &&
+                reference.diagnostic().m_committed_opcodes ==
+                    batched.diagnostic().m_committed_opcodes &&
+                reference.read_register(0xc0u) == batched.read_register(0xc0u),
+                "configurable VU1 batch launch limit"))
+        {
+            return 1;
+        }
+    }
+
     // Mixed PATH2 -> PATH1 -> PATH2 must reach the same GS sink in
     // command order. A late invalid GS write must roll the entire batch
     // back, including parser counters and VIF microprogram state.
     for (bool worker_mode : {false, true})
     {
         ee::c_ee_vif1 mixed{};
+        mixed.set_skip_unchanged_code_commit(skip_code_commit);
         if (worker_mode && !mixed.enable_deferred())
         {
             return 1;
@@ -1573,6 +2007,27 @@ int main()
         return 1;
     }
 
+    const auto* const committed_code_test = vif1.vu1_code();
+    const auto* const committed_data_test = vif1.vu1_data();
+    const ee::s_ee_u128 mmio_word_test{0x12345678u, 0u};
+    if (!check(ee::c_ee_vif1::mmio_write(&vif1,
+            ee::c_ee_vif1::k_vu1_code_base + 64u, 4u, &mmio_word_test) &&
+            send(vif1, {0u, 0u, 0u, 0u}) &&
+            !send(vif1, {0x4a010008u, 0u, 0u, 0x09000000u}) &&
+            vif1.vu1_code() == committed_code_test &&
+            vif1.vu1_data() == committed_data_test &&
+            committed_code_test[64u] == 0x78u && committed_code_test[67u] == 0x12u,
+            "unchanged code commit lost MMIO bytes or rollback"))
+    {
+        return 1;
+    }
+
     std::puts("EE native VIF1/MPG, VU1/XGKICK PATH1, PATH2 and TTE: PASS");
     return 0;
+}
+
+int main()
+{
+    const int baseline = run_device_tests(false);
+    return baseline != 0 ? baseline : run_device_tests(true);
 }

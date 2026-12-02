@@ -42,6 +42,22 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 void flush();
 void texflush();
 void wait_idle();
+// Owner-thread synchronous supersampled readback cache counters.
+struct s_resolve_reuse_stats
+{
+    std::uint64_t m_requested = 0u, m_hits = 0u, m_misses = 0u, m_invalidations = 0u;
+};
+s_resolve_reuse_stats resolve_reuse_stats();
+struct s_uniform_copy_stats
+{
+    std::uint64_t m_candidates = 0u, m_admitted = 0u, m_source_words_saved = 0u;
+};
+s_uniform_copy_stats uniform_copy_stats();
+struct s_uniform_snapshot_stats
+{
+    std::uint64_t m_candidates = 0u, m_admitted = 0u, m_words_saved = 0u;
+};
+s_uniform_snapshot_stats uniform_snapshot_stats();
 // Destination is a full GS VRAM buffer; offset and bytes are word-aligned.
 // A failed map never reports successful guest-visible data.
 bool download_checked(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
@@ -67,6 +83,49 @@ void collect_timestamp_profile();
 bool set_command_profile_enabled(bool enabled);
 double busy_ms();
 double vram_mb();
+// Owner-thread diagnostic; sample after draining committed GS work.
+// Counts legacy range candidates rejected by a physical disjointness proof.
+struct s_block_feedback_stats
+{
+    std::uint64_t m_draw_candidates_skipped = 0u;
+    std::uint64_t m_snapshot_candidates_skipped = 0u;
+};
+s_block_feedback_stats block_feedback_stats();
+// Owner-thread count of actual GPU tile binning dispatches.
+std::uint64_t gpu_binning_dispatches();
+std::uint64_t gpu_indirect_dispatches();
+std::uint64_t gpu_coarse_binning_dispatches();
+std::uint64_t gpu_parallel_compaction_dispatches();
+bool subgroup_compaction_active();
+bool subgroup_coarse_active();
+bool subgroup_fine_active();
+std::uint64_t gpu_subgroup_fine_dispatches();
+// Diagnostic only: exact primitive IDs in the last submitted fine bins.
+bool read_gpu_bin_lists(std::vector<std::vector<std::uint32_t>>& lists);
+std::uint64_t gpu_subgroup_coarse_dispatches();
+// Diagnostic only: read coarse group/chunk flags after submission.
+bool read_gpu_coarse_flags(std::vector<std::uint32_t>& flags);
+std::uint64_t gpu_subgroup_compactions();
+// Diagnostic only: compare the ordered active map and indirect args
+// against the last submitted fine-bin counts, never used by raster.
+bool read_gpu_active_tiles(std::vector<std::uint32_t>& active);
+std::uint64_t gpu_triangle_setup_dispatches();
+// Owner-thread count of batches admitted to register-resident raster.
+std::uint64_t register_resident_batches();
+std::uint64_t register_resident_textured_batches();
+struct s_persistent_decode_stats
+{
+    std::uint64_t m_hits, m_misses, m_invalidations, m_clut_invalidations;
+};
+s_persistent_decode_stats persistent_decode_stats();
+struct s_clut_load_stats
+{
+    std::uint64_t m_requested, m_executed, m_eliminated, m_invalidations;
+};
+s_clut_load_stats clut_load_stats();
+// Diagnostic only; read counts after submitting the last GPU-binned batch.
+// Available with triangle culling enabled, never called by production raster.
+bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts);
 void stats();
 
 }

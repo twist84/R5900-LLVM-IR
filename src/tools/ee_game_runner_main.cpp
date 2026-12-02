@@ -2,6 +2,8 @@
 #include "ee_runtime.h"
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
+#include "ee_native_successor_links.h"
+#include "ee_event_budget_offset_cache.h"
 #include "ee_runtime_profile.h"
 #include "ee_pc_profile.h"
 #include "ee_host_audio.h"
@@ -14,6 +16,7 @@
 #include "ee_iop_clock.h"
 #include "ee_iop_service_attribution.h"
 #include "ee_execution_horizon.h"
+#include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
 #include "ee_kernel_thread_status.h"
 #include "ee_irq_syscall_services.h"
@@ -726,7 +729,7 @@ uint32_t runner_vu0_vu1_catch_up(
     void* user, ee::s_ee_cpu_state*, ee::s_ee_vu0_state*, uint32_t)
 {
     auto* context = static_cast<s_runner_vu0_control*>(user);
-    const auto result = context->m_dmac->service_deferred_vif1(true);
+    const auto result = context->m_dmac->service_deferred_vif1(true, ee::e_vif1_join_source::vu0_sync);
     return static_cast<uint32_t>(
         result == ee::c_ee_dmac::e_deferred_vif1::rejected ||
         result == ee::c_ee_dmac::e_deferred_vif1::pending
@@ -860,7 +863,7 @@ uint32_t runner_vu0_control(
         {
             return static_cast<uint32_t>(ee::e_ee_vu0_sync_result::UNAVAILABLE);
         }
-        const auto pending = context->m_dmac->service_deferred_vif1(true);
+        const auto pending = context->m_dmac->service_deferred_vif1(true, ee::e_vif1_join_source::cmsar1);
         if (pending == ee::c_ee_dmac::e_deferred_vif1::rejected ||
             pending == ee::c_ee_dmac::e_deferred_vif1::pending ||
             !context->m_vif1->start_cmsar1(value))
@@ -1800,6 +1803,13 @@ bool write_report(
     vif1.write_aot_json(output);
     std::fputs(",\n  \"vu1_worker\": ", output);
     vif1.write_worker_json(output);
+    if (hardware.dmac().vif1_join_profile_enabled())
+    {
+        std::fputs(",\n  \"vif1_join_profile\": ", output);
+        hardware.dmac().vif1_join_profile().write_json(output);
+        std::fputs(",\n  \"vif1_dependency_profile\": ", output);
+        hardware.dmac().vif1_dependency_profile().write_json(output);
+    }
     std::fputs(",\n  \"runtime_profile\": ", output);
     ee::s_gpu_timestamp_profile gpu_timestamps{};
 #ifdef EE_ENABLE_WEBGPU
@@ -2454,6 +2464,17 @@ int main(int argc, char** argv)
             "(expected a positive integer)\n");
         return 2;
     }
+    std::string trace_mask_environment;
+    const char* trace_mask_setting = read_host_environment(
+        "PS2_TRACE_STRIDE_MASK", &trace_mask_environment);
+    const ee::c_dispatch_trace_cadence dispatch_trace_cadence(
+        dispatch_trace_every,
+        trace_mask_setting != nullptr && std::strcmp(trace_mask_setting, "1") == 0);
+    if (trace && trace_mask_setting != nullptr)
+    {
+        std::printf("EE dispatch trace stride mask: %u\n",
+                    dispatch_trace_cadence.uses_mask() ? 1u : 0u);
+    }
     uint32_t state_trace_first = 0u;
     uint32_t state_trace_last = 0u;
     uint32_t state_trace_every = 1u;
@@ -2726,6 +2747,37 @@ int main(int argc, char** argv)
     t_game_alu_words native_alu_certificate = module.alu_certificate();
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
+    std::string successor_links_environment;
+    const char* successor_links_setting = read_host_environment(
+        "PS2_EE_SUCCESSOR_LINKS", &successor_links_environment);
+    if (successor_links_setting != nullptr && *successor_links_setting != '\0' &&
+        std::strcmp(successor_links_setting, "0") != 0 &&
+        std::strcmp(successor_links_setting, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_EE_SUCCESSOR_LINKS (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool successor_links = successor_links_setting != nullptr &&
+        std::strcmp(successor_links_setting, "1") == 0;
+    ee::c_native_successor_links native_links(successor_links);
+    std::printf("EE successor links: %u\n", successor_links ? 1u : 0u);
+    std::string event_budget_reuse_environment;
+    const char* event_budget_reuse_setting = read_host_environment(
+        "PS2_EE_REUSE_EVENT_BUDGET", &event_budget_reuse_environment);
+    if (event_budget_reuse_setting != nullptr &&
+        *event_budget_reuse_setting != '\0' &&
+        std::strcmp(event_budget_reuse_setting, "0") != 0 &&
+        std::strcmp(event_budget_reuse_setting, "1") != 0)
+    {
+        std::fprintf(stderr, "PS2_EE_REUSE_EVENT_BUDGET must be 0 or 1\n");
+        return 1;
+    }
+    const bool event_budget_reuse = event_budget_reuse_setting != nullptr &&
+        std::strcmp(event_budget_reuse_setting, "1") == 0;
+    static_assert(ee::c_ee_event_budget_offset_cache::k_hle_cost ==
+        ee::k_reference_syscall_cost);
+    ee::c_ee_event_budget_offset_cache event_budget_offset;
+    std::printf("EE event budget offset reuse: %u\n", event_budget_reuse ? 1u : 0u);
     if (direct_dispatch)
     {
         std::printf("EE direct dispatch: %s (one architectural boundary per entry)\n",
@@ -2760,6 +2812,17 @@ int main(int argc, char** argv)
     vif0.bind_vu0(&vu0);
     hardware.bind_vif0(&vif0);
     ee::c_ee_vif1 vif1{};
+    std::string vif1_code_commit_environment;
+    const char* vif1_code_commit_setting = read_host_environment(
+        "PS2_VIF1_SKIP_UNCHANGED_CODE_COMMIT", &vif1_code_commit_environment);
+    const bool skip_vif1_code_commit = vif1_code_commit_setting != nullptr &&
+        std::strcmp(vif1_code_commit_setting, "1") == 0;
+    vif1.set_skip_unchanged_code_commit(skip_vif1_code_commit);
+    if (vif1_code_commit_setting != nullptr)
+    {
+        std::printf("VIF1 skip unchanged code commit: %u\n",
+            skip_vif1_code_commit ? 1u : 0u);
+    }
     ee::c_ee_gs_state gs_state{};
     hardware.bind_gs(&gs_state);
     gif_path3.bind_event_sink(&gs_state, &ee::c_ee_gs_state::gif_events);
@@ -3444,8 +3507,14 @@ int main(int argc, char** argv)
         "PS2_SPU2_EFFECT_FAST_PATH", &effect_fast_path_environment);
     const bool effect_fast_path_enabled = effect_fast_path_value == nullptr ||
         std::strcmp(effect_fast_path_value, "0") != 0;
+    std::string spu2_clock_fast_path_environment;
+    const char* spu2_clock_fast_path_value = read_host_environment(
+        "PS2_SPU2_CLOCK_FAST_PATH", &spu2_clock_fast_path_environment);
+    const bool spu2_clock_fast_path = spu2_clock_fast_path_value != nullptr &&
+        std::strcmp(spu2_clock_fast_path_value, "1") == 0;
     if (iop_kernel != nullptr)
     {
+        iop_kernel->hardware().enable_spu2_clock_fast_path(spu2_clock_fast_path);
         iop_kernel->hardware().enable_spu2_audio_profile(audio_profile_enabled);
         iop_kernel->hardware().enable_spu2_effect_fast_path(effect_fast_path_enabled);
         std::printf("IOP SPU2 effect fast path: %s\n",
@@ -3999,6 +4068,19 @@ int main(int argc, char** argv)
         "PS2_IOP_FAST_QUIET_TURNS", &iop_fast_quiet_environment);
     const bool iop_fast_quiet = iop_fast_quiet_value != nullptr &&
         std::strcmp(iop_fast_quiet_value, "1") == 0;
+    std::string iop_ready_reuse_environment;
+    const char* iop_ready_reuse_value = read_host_environment(
+        "PS2_IOP_REUSE_READY_CACHE", &iop_ready_reuse_environment);
+    const bool iop_ready_reuse = iop_ready_reuse_value != nullptr &&
+        std::strcmp(iop_ready_reuse_value, "1") == 0;
+    if (iop_kernel != nullptr)
+    {
+        iop_kernel->set_reuse_ready_cache(iop_ready_reuse);
+        if (iop_ready_reuse_value != nullptr)
+        {
+            std::printf("IOP reuse ready cache: %u\n", iop_ready_reuse ? 1u : 0u);
+        }
+    }
     // Exact checkpoint trace for bounded differential fixtures, not a
     // performance profile. Disabled by default; no host time is sampled.
     std::string iop_checkpoint_environment;
@@ -4042,6 +4124,11 @@ int main(int argc, char** argv)
     ee::c_host_loop_yield_budget loop_yield_budget{};
     uint64_t last_snapshot_dispatch = 0;
     uint64_t last_progress_dispatch = 0;
+    std::string present_progress_environment;
+    const char* present_progress = read_host_environment(
+        "PS2_P5Q_PRESENT_PROGRESS", &present_progress_environment);
+    const bool report_present_progress = present_progress != nullptr &&
+        std::strcmp(present_progress, "1") == 0;
     bool last_snapshot_callback_active = false;
     // Optional host-only probe pacing. Preserve the normal per-128-dispatch
     // checkpoints unless explicitly overridden. This only changes disk I/O:
@@ -4072,6 +4159,23 @@ int main(int argc, char** argv)
                      "EE report snapshots: every %u ms (native dispatch slice unchanged)\n",
                      report_snapshot_milliseconds);
     }
+    uint32_t report_clock_stride = 1u;
+    std::string report_clock_environment;
+    const char* report_clock_setting = read_host_environment(
+        "PS2_REPORT_CLOCK_STRIDE", &report_clock_environment);
+    if (report_clock_setting != nullptr && *report_clock_setting != '\0' &&
+        (!parse_u32(report_clock_setting, &report_clock_stride) ||
+         report_clock_stride == 0u || report_clock_stride > 4096u))
+    {
+        std::fprintf(stderr, "invalid PS2_REPORT_CLOCK_STRIDE (expected 1..4096)\n");
+        return 1;
+    }
+    ee::c_report_clock_cadence report_clock_cadence(report_clock_stride);
+    if (report_clock_setting != nullptr && report_path != nullptr &&
+        report_snapshot_milliseconds != 0u)
+    {
+        std::printf("EE report clock stride: %u\n", report_clock_stride);
+    }
     std::chrono::steady_clock::time_point last_snapshot_time{};
     const auto wall_start = std::chrono::steady_clock::now();
     std::string runtime_profile_environment;
@@ -4079,6 +4183,28 @@ int main(int argc, char** argv)
         "PS2_RUNTIME_PROFILE", &runtime_profile_environment);
     ee::runtime_profile_begin(runtime_profile_value != nullptr &&
         std::strcmp(runtime_profile_value, "1") == 0);
+    std::string skip_scope_environment;
+    const char* skip_scope_setting = read_host_environment(
+        "PS2_SKIP_DISABLED_PROFILE_SCOPES", &skip_scope_environment);
+    const bool skip_disabled_profile_scopes = skip_scope_setting != nullptr &&
+        std::strcmp(skip_scope_setting, "1") == 0;
+    if (skip_scope_setting != nullptr)
+    {
+        std::printf("EE skip disabled profile scopes: %u\n",
+            skip_disabled_profile_scopes ? 1u : 0u);
+    }
+    std::string ee_phase_profile_environment;
+    const char* ee_phase_profile_value = read_host_environment(
+        "PS2_PROFILE_EE_PHASES", &ee_phase_profile_environment);
+    const bool profile_ee_phases = ee_phase_profile_value != nullptr &&
+        std::strcmp(ee_phase_profile_value, "1") == 0;
+    uint64_t ee_phase_attempt = 0u;
+    uint64_t ee_outer_turn = 0u;
+    std::string ee_idle_lookup_environment;
+    const char* ee_idle_lookup_value = read_host_environment(
+        "PS2_EE_SKIP_INELIGIBLE_IDLE_LOOKUP", &ee_idle_lookup_environment);
+    const bool skip_ineligible_idle_lookup = ee_idle_lookup_value != nullptr &&
+        std::strcmp(ee_idle_lookup_value, "1") == 0;
     const bool attribute_iop = ee::g_runtime_profile.m_enabled &&
         iop_attribution_value != nullptr &&
         std::strcmp(iop_attribution_value, "1") == 0;
@@ -4202,6 +4328,213 @@ int main(int argc, char** argv)
     }
     const bool async_vu1 = vu1_async_value != nullptr &&
         std::strcmp(vu1_async_value, "1") == 0;
+    // Diagnostic scheduling control: publish at the first existing controller
+    // service boundary, never when a host worker happens to become ready.
+    // This deliberately sacrifices overlap; it is not a hardware timing model.
+    std::string vu1_join_environment;
+    const char* vu1_join_value = read_host_environment(
+        "PS2_VU1_DETERMINISTIC_JOIN", &vu1_join_environment);
+    if (vu1_join_value != nullptr && *vu1_join_value != '\0' &&
+        std::strcmp(vu1_join_value, "0") != 0 &&
+        std::strcmp(vu1_join_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_DETERMINISTIC_JOIN (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_deterministic_join = vu1_join_value != nullptr &&
+        std::strcmp(vu1_join_value, "1") == 0;
+    if (vu1_deterministic_join && !async_vu1)
+    {
+        std::fprintf(stderr, "VU1 deterministic join requires asynchronous VU1\n");
+        return 2;
+    }
+    if (async_vu1)
+    {
+        std::printf("VU1 deterministic first-service join: %u\n", vu1_deterministic_join ? 1u : 0u);
+    }
+    std::string vu1_observation_environment;
+    const char* vu1_observation_value = read_host_environment(
+        "PS2_VU1_DETERMINISTIC_OBSERVATION_JOIN", &vu1_observation_environment);
+    if (vu1_observation_value != nullptr && *vu1_observation_value != '\0' &&
+        std::strcmp(vu1_observation_value, "0") != 0 &&
+        std::strcmp(vu1_observation_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_DETERMINISTIC_OBSERVATION_JOIN (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_observation_join = vu1_observation_value != nullptr &&
+        std::strcmp(vu1_observation_value, "1") == 0;
+    if (vu1_observation_join && (!async_vu1 || vu1_deterministic_join))
+    {
+        std::fprintf(stderr, "VU1 observation join requires async VU1 without first-service join\n");
+        return 2;
+    }
+    if (async_vu1)
+    {
+        std::printf("VU1 deterministic observation join: %u\n", vu1_observation_join ? 1u : 0u);
+    }
+    // Gameplay can present the last committed GS state while the VU1
+    // worker continues. Keep the historical field fence for diagnostic
+    // runners unless explicitly selecting the throughput policy.
+    std::string vu1_field_join_environment;
+    const char* vu1_field_join_value = read_host_environment(
+        "PS2_VU1_JOIN_AT_FIELD", &vu1_field_join_environment);
+    if (vu1_field_join_value != nullptr && *vu1_field_join_value != '\0' &&
+        std::strcmp(vu1_field_join_value, "0") != 0 &&
+        std::strcmp(vu1_field_join_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_JOIN_AT_FIELD (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_join_at_field = vu1_deterministic_join || vu1_observation_join ||
+        vu1_field_join_value == nullptr ||
+        std::strcmp(vu1_field_join_value, "0") != 0;
+    if (async_vu1)
+    {
+        std::printf("VU1 join at field: %u\n", vu1_join_at_field ? 1u : 0u);
+    }
+    uint32_t vu1_background_poll_stride = 1u;
+    std::string vu1_background_poll_environment;
+    const char* vu1_background_poll_value = read_host_environment(
+        "PS2_VU1_BACKGROUND_POLL_STRIDE", &vu1_background_poll_environment);
+    if (vu1_background_poll_value != nullptr && *vu1_background_poll_value != '\0' &&
+        (!parse_u32(vu1_background_poll_value, &vu1_background_poll_stride) ||
+         vu1_background_poll_stride == 0u || vu1_background_poll_stride > 64u))
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_BACKGROUND_POLL_STRIDE (expected 1..64)\n");
+        return 2;
+    }
+    if (vu1_deterministic_join || vu1_observation_join)
+    {
+        vu1_background_poll_stride = 1u;
+    }
+    hardware.set_vif1_background_poll_stride(vu1_background_poll_stride);
+    if (async_vu1)
+    {
+        std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);
+    }
+    std::string vif1_batch_environment;
+    const char* vif1_batch_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_LAUNCHES", &vif1_batch_environment);
+    if (vif1_batch_value != nullptr && *vif1_batch_value != '\0' &&
+        std::strcmp(vif1_batch_value, "0") != 0 &&
+        std::strcmp(vif1_batch_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_LAUNCHES (expected 0 or 1)\n");
+        return 2;
+    }
+    std::string vif1_deterministic_batch_environment;
+    const char* vif1_deterministic_batch_value = read_host_environment(
+        "PS2_VIF1_DETERMINISTIC_BATCH", &vif1_deterministic_batch_environment);
+    if (vif1_deterministic_batch_value != nullptr && *vif1_deterministic_batch_value != '\0' &&
+        std::strcmp(vif1_deterministic_batch_value, "0") != 0 &&
+        std::strcmp(vif1_deterministic_batch_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_DETERMINISTIC_BATCH (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_deterministic_batch = vif1_deterministic_batch_value != nullptr &&
+        std::strcmp(vif1_deterministic_batch_value, "1") == 0;
+    const bool vif1_batch_requested = vif1_batch_value != nullptr &&
+        std::strcmp(vif1_batch_value, "1") == 0;
+    if (vif1_deterministic_batch && (!async_vu1 || !vu1_observation_join ||
+        vu1_deterministic_join || !vif1_batch_requested))
+    {
+        std::fprintf(stderr, "deterministic VIF1 batching requires async observation join and explicit batching\n");
+        return 2;
+    }
+    // Only consolidate private work inside the existing transaction. The
+    // observation publication decision, field joins and poll cadence stay intact.
+    const bool vif1_batch_vu1 = async_vu1 && !vu1_deterministic_join &&
+        (!vu1_observation_join || vif1_deterministic_batch) && vif1_batch_requested;
+    std::string vif1_batch_probe_environment;
+    const char* vif1_batch_probe_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_PROBE", &vif1_batch_probe_environment);
+    if (vif1_batch_probe_value != nullptr && *vif1_batch_probe_value != '\0' &&
+        std::strcmp(vif1_batch_probe_value, "0") != 0 &&
+        std::strcmp(vif1_batch_probe_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_PROBE (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_batch_probe = vif1_batch_probe_value != nullptr &&
+        std::strcmp(vif1_batch_probe_value, "1") == 0;
+    // The probe clears the proposed batch before submission; no scheduling
+    // or publication policy is changed, including deterministic joins.
+    if (vif1_batch_probe && (!async_vu1 || vif1_batch_vu1))
+    {
+        std::fprintf(stderr, "VU1 batch probe requires async single-job execution\n");
+        return 2;
+    }
+    uint32_t vif1_batch_limit = 8u;
+    std::string vif1_batch_limit_environment;
+    const char* vif1_batch_limit_value = read_host_environment(
+        "PS2_VIF1_BATCH_VU1_LIMIT", &vif1_batch_limit_environment);
+    if (vif1_batch_limit_value != nullptr && *vif1_batch_limit_value != '\0' &&
+        (!parse_u32(vif1_batch_limit_value, &vif1_batch_limit) ||
+         (vif1_batch_limit != 8u && vif1_batch_limit != 16u && vif1_batch_limit != 32u)))
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_LIMIT (expected 8, 16 or 32)\n");
+        return 2;
+    }
+    vif1.set_batch_vu1_limit(vif1_batch_limit);
+    vif1.set_batch_vu1_probe(vif1_batch_probe);
+    vif1.set_batch_vu1_launches(vif1_batch_vu1);
+    if (async_vu1)
+    {
+        std::printf("VIF1 batch VU1 launches: %u\n", vif1_batch_vu1 ? 1u : 0u);
+        std::printf("VIF1 deterministic batch: %u\n", vif1_deterministic_batch ? 1u : 0u);
+        std::printf("VIF1 batch VU1 probe: %u\n", vif1_batch_probe ? 1u : 0u);
+        std::printf("VIF1 batch VU1 limit: %u\n", vif1_batch_limit);
+    }
+    std::string vif1_suffix_environment;
+    const char* vif1_suffix_value = read_host_environment(
+        "PS2_VIF1_LAUNCH_SUFFIX_PROFILE", &vif1_suffix_environment);
+    if (vif1_suffix_value != nullptr && *vif1_suffix_value != '\0' &&
+        std::strcmp(vif1_suffix_value, "0") != 0 &&
+        std::strcmp(vif1_suffix_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_LAUNCH_SUFFIX_PROFILE (expected 0 or 1)\n");
+        return 2;
+    }
+    vif1.set_launch_suffix_profile(async_vu1 && vif1_suffix_value != nullptr &&
+        std::strcmp(vif1_suffix_value, "1") == 0);
+    std::string vif1_staged_code_environment;
+    const char* vif1_staged_code_value = read_host_environment(
+        "PS2_VIF1_REUSE_STAGED_CODE", &vif1_staged_code_environment);
+    if (vif1_staged_code_value != nullptr && *vif1_staged_code_value != '\0' &&
+        std::strcmp(vif1_staged_code_value, "0") != 0 &&
+        std::strcmp(vif1_staged_code_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_REUSE_STAGED_CODE (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_reuse_staged_code = async_vu1 && !vu1_deterministic_join &&
+        !vu1_observation_join && vif1_staged_code_value != nullptr &&
+        std::strcmp(vif1_staged_code_value, "1") == 0;
+    vif1.set_reuse_staged_code(vif1_reuse_staged_code);
+    if (async_vu1)
+    {
+        std::printf("VIF1 reuse staged code: %u\n", vif1_reuse_staged_code ? 1u : 0u);
+    }
+    std::string vu1_unpack_prepare_environment;
+    const char* vu1_unpack_prepare_value = read_host_environment(
+        "PS2_VIF1_PREPARE_NARROW_UNPACK", &vu1_unpack_prepare_environment);
+    if (vu1_unpack_prepare_value != nullptr && *vu1_unpack_prepare_value != '\0' &&
+        std::strcmp(vu1_unpack_prepare_value, "0") != 0 &&
+        std::strcmp(vu1_unpack_prepare_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_PREPARE_NARROW_UNPACK (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vu1_unpack_prepare = async_vu1 && !vu1_deterministic_join &&
+        !vu1_observation_join && vu1_unpack_prepare_value != nullptr &&
+        std::strcmp(vu1_unpack_prepare_value, "1") == 0;
+    vif1.set_prepare_narrow_unpack(vu1_unpack_prepare);
+    if (async_vu1)
+    {
+        std::printf("VIF1 prepare narrow UNPACK: %u\n", vu1_unpack_prepare ? 1u : 0u);
+    }
     std::string vu1_overlap_environment;
     const char* vu1_overlap_value = read_host_environment(
         "PS2_VU1_NATIVE_OVERLAP_PROFILE", &vu1_overlap_environment);
@@ -4247,6 +4580,25 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    std::string vif1_join_profile_environment;
+    const char* vif1_join_profile_value = read_host_environment(
+        "PS2_VIF1_JOIN_PROFILE", &vif1_join_profile_environment);
+    if (vif1_join_profile_value != nullptr && *vif1_join_profile_value != '\0' &&
+        std::strcmp(vif1_join_profile_value, "0") != 0 &&
+        std::strcmp(vif1_join_profile_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_JOIN_PROFILE (expected 0 or 1)\n");
+        return 2;
+    }
+    if (vif1_join_profile_value != nullptr && std::strcmp(vif1_join_profile_value, "1") == 0)
+    {
+        if (!async_vu1)
+        {
+            std::fprintf(stderr, "PS2_VIF1_JOIN_PROFILE requires async VU1\n");
+            return 2;
+        }
+        hardware.dmac().enable_vif1_join_profile();
+    }
     if (async_vu1)
     {
         std::fprintf(stderr, "[vu1] worker_profile=%u\n", vu1_worker_profile ? 1u : 0u);
@@ -4257,8 +4609,120 @@ int main(int argc, char** argv)
             return 1;
         }
         hardware.dmac().bind_deferred_vif1(&vif1);
+        hardware.dmac().set_deferred_vif1_observation_join(vu1_observation_join);
         std::puts("VU1 async: enabled (bounded worker; ordered EE-thread publication)");
     }
+    // Host-only experimental placement. Never change the process affinity,
+    // worker publication order, guest clock or scheduler checkpoints.
+    std::string host_placement_environment;
+    const char* host_placement = read_host_environment(
+        "PS2_HOST_CORE_PLACEMENT", &host_placement_environment);
+    const bool host_cpu_accounting = host_placement != nullptr && *host_placement != '\0';
+    uint64_t host_ee_start = 0u, host_vu1_start = 0u, host_process_start = 0u;
+#if defined(_WIN32) && defined(_MSC_VER)
+    const auto host_cpu_ticks = [](bool process, uint64_t& ticks)
+    {
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        const BOOL ok = process ?
+            GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) :
+            GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user);
+        if (!ok)
+        {
+            return false;
+        }
+        const auto value = [](const FILETIME& time)
+        {
+            return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
+        };
+        ticks = value(kernel) + value(user);
+        return true;
+    };
+    if (host_cpu_accounting)
+    {
+        const bool pinned = std::strcmp(host_placement, "shared-l3") == 0;
+        if (!async_vu1 || (!pinned && std::strcmp(host_placement, "unrestricted") != 0))
+        {
+            std::fprintf(stderr, "invalid PS2_HOST_CORE_PLACEMENT (requires async VU1; unrestricted/shared-l3)\n");
+            return 2;
+        }
+        uint64_t ee_mask = 0u, vu1_mask = 0u, shared_cache = 0u;
+        if (pinned)
+        {
+            DWORD_PTR allowed = 0u, system = 0u;
+            DWORD bytes = 0u;
+            if (GetActiveProcessorGroupCount() != 1u ||
+                !GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system) ||
+                GetLogicalProcessorInformation(nullptr, &bytes) ||
+                GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
+                bytes == 0u || bytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) != 0u)
+            {
+                std::fprintf(stderr, "shared-L3 placement requires a supported single-group Windows topology\n");
+                return 2;
+            }
+            std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> topology(
+                bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+            if (!GetLogicalProcessorInformation(topology.data(), &bytes) ||
+                bytes == 0u || bytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) != 0u ||
+                bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) > topology.size())
+            {
+                std::fprintf(stderr, "host processor topology query failed\n");
+                return 2;
+            }
+            topology.resize(bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+            std::vector<uint64_t> cores, caches;
+            for (const auto& item : topology)
+            {
+                if (item.Relationship == RelationProcessorCore)
+                {
+                    cores.push_back(item.ProcessorMask);
+                }
+                else if (item.Relationship == RelationCache && item.Cache.Level == 3u)
+                {
+                    caches.push_back(item.ProcessorMask);
+                }
+            }
+            const auto pair = ee::ee_select_shared_l3_cores(allowed, cores, caches);
+            ee_mask = pair[0];
+            vu1_mask = pair[1];
+            for (const uint64_t cache : caches)
+            {
+                if (ee_mask != 0u && vu1_mask != 0u &&
+                    (cache & (ee_mask | vu1_mask)) == (ee_mask | vu1_mask))
+                {
+                    shared_cache = cache;
+                    break;
+                }
+            }
+            GROUP_AFFINITY actual{};
+            if (shared_cache == 0u ||
+                SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(ee_mask)) == 0u ||
+                !GetThreadGroupAffinity(GetCurrentThread(), &actual) ||
+                actual.Group != 0u || actual.Mask != static_cast<DWORD_PTR>(ee_mask) ||
+                !vif1.set_worker_host_affinity(vu1_mask))
+            {
+                std::fprintf(stderr, "failed to place EE and VU1 on separate shared-L3 physical cores\n");
+                return 2;
+            }
+        }
+        if (!host_cpu_ticks(false, host_ee_start) ||
+            !host_cpu_ticks(true, host_process_start) ||
+            !vif1.worker_host_cpu_ticks(host_vu1_start))
+        {
+            std::fprintf(stderr, "host CPU accounting start failed\n");
+            return 2;
+        }
+        std::printf("Host core placement: mode=%s ee=0x%llx vu1=0x%llx l3=0x%llx\n",
+            host_placement, static_cast<unsigned long long>(ee_mask),
+            static_cast<unsigned long long>(vu1_mask),
+            static_cast<unsigned long long>(shared_cache));
+    }
+#else
+    if (host_cpu_accounting)
+    {
+        std::fprintf(stderr, "host core placement experiment requires Windows MSVC-compatible threads\n");
+        return 2;
+    }
+#endif
     ee::c_vu1_aot_binding vu1_binding(vu1_aot.get());
     double report_time_ms = 0.0;
     uint64_t native_time_ns = 0u;
@@ -4503,7 +4967,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE COP0 compatibility performance event/overflow unsupported\n");
             return e_device_service::failed;
         }
-        ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::device_service);
+        std::optional<ee::c_runtime_profile_scope> profile_scope;
+        if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                ee::g_runtime_profile.m_enabled, false))
+        {
+            profile_scope.emplace(ee::e_runtime_profile_id::device_service);
+        }
         if (vif1.cmsar1_running() &&
             reason != static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_UNSUPPORTED) &&
             !runner_service_cmsar1(vu0_control, vu0))
@@ -4527,12 +4996,15 @@ int main(int argc, char** argv)
         }
         if (hardware.dmac().deferred_vif1_pending())
         {
-            // Present only committed GS state at the next field boundary.
-            // Otherwise poll without blocking the independent EE/IOP path.
-            const bool field_due = hardware.scanout().enabled() &&
+            // The throughput policy presents committed GS state without
+            // forcing unfinished VU1 work to finish at every field. MMIO,
+            // GIF ordering, readback and reset fences remain unchanged.
+            const bool field_fence = vu1_join_at_field &&
+                hardware.scanout().enabled() &&
                 hardware.scanout().next_field_cycle() <=
                     runtime.m_ee_cycle_scheduler.current_cycle();
-            (void)hardware.dmac().service_deferred_vif1(field_due);
+            (void)hardware.service_background_vif1(field_fence || vu1_deterministic_join,
+                field_fence ? ee::e_vif1_join_source::field : ee::e_vif1_join_source::background);
         }
         if (async_vu1 && !graphics_dma.m_rejection_logged &&
             vif1.diagnostic().m_rejected_batches != 0u)
@@ -4895,6 +5367,18 @@ int main(int argc, char** argv)
 
     while (remaining != 0)
     {
+        // Outer turns include HLE continuations and are sampled separately
+        // from native attempts. Stop scopes before device service, periodic
+        // report serialization and native invocation; those have their own
+        // accounting. RAII closes a partial sample on early exit/continue.
+        const bool sample_outer = profile_ee_phases &&
+            ee::g_runtime_profile.m_enabled &&
+            ee::runtime_profile_sample_ee_attempt(ee_outer_turn++);
+        std::optional<ee::c_runtime_profile_scope> outer_scope;
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_loop_admission);
+        }
         if (pad_poll.failed())
         {
             pad_poll.summary(stderr);
@@ -4903,7 +5387,7 @@ int main(int argc, char** argv)
         }
         if (hardware.dmac().deferred_vif1_pending())
         {
-            (void)hardware.dmac().service_deferred_vif1();
+            (void)hardware.service_background_vif1(vu1_deterministic_join);
         }
         if (pad0_cross_poll_count != 0u && iop_kernel != nullptr)
         {
@@ -4931,6 +5415,7 @@ int main(int argc, char** argv)
             }
             if (cycle != runtime.m_ee_cycle_scheduler.current_cycle())
             {
+                outer_scope.reset();
                 const auto device_result = service_devices();
                 if (device_result == e_device_service::failed)
                 {
@@ -4947,9 +5432,15 @@ int main(int argc, char** argv)
         // elapsed EE cycle, including polling, timer, and idle periods.
         // Dividing by eight is reference compatibility timing, not an
         // assertion of verified R5900 cycle accuracy.
-        ee::c_runtime_profile_scope iop_profile_scope(
-            ee::e_runtime_profile_id::iop_service, 0u, nullptr,
-            report_path != nullptr && report_boundary_timing);
+        outer_scope.reset();
+        const bool measure_iop = report_path != nullptr && report_boundary_timing;
+        std::optional<ee::c_runtime_profile_scope> iop_profile_scope;
+        if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                ee::g_runtime_profile.m_enabled, measure_iop))
+        {
+            iop_profile_scope.emplace(
+                ee::e_runtime_profile_id::iop_service, 0u, nullptr, measure_iop);
+        }
         if (hle_startup && iop_rom0_path == nullptr &&
             iop_kernel != nullptr)
         {
@@ -5241,12 +5732,17 @@ int main(int argc, char** argv)
                 guest_rpc_idle_diagnostic_reported = false;
             }
         }
-        const uint64_t iop_duration_ns = iop_profile_scope.stop();
+        const uint64_t iop_duration_ns = iop_profile_scope ?
+            iop_profile_scope->stop() : 0u;
         if (report_path != nullptr)
         {
             iop_time_ns += iop_duration_ns;
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_irq_admission);
+        }
         // Kernel HLE services completed device interrupts before handing
         // control back to its main thread. There is no synthetic DMA
         // status: only actual masked D_STAT completion bits can enter here.
@@ -5254,9 +5750,21 @@ int main(int argc, char** argv)
         // Its syscall exception keeps EXL set, but the kernel must still
         // enter the registered DMA callback that supplies iSignalSema.
         const bool external_iop_wait = iop_semaphore_wait_turns != 0u;
-        if (hle_startup && !irq_callback_active && !callback_active &&
-            (ee::ee_interrupts_enabled_inline(&cpu) || external_iop_wait) &&
-            hardware.dmac().pending() != 0u)
+        const auto hle_irq_eligible = [&]()
+        {
+            return hle_startup && !irq_callback_active && !callback_active &&
+                (ee::ee_interrupts_enabled_inline(&cpu) || external_iop_wait) &&
+                hardware.dmac().pending() != 0u;
+        };
+        const bool eligible_irq = sample_outer ? [&]()
+        {
+            uint32_t eligible = 0u;
+            ee::c_runtime_profile_scope scope(
+                ee::e_runtime_profile_id::ee_sampled_hle_irq_eligible, 0u, &eligible);
+            eligible = hle_irq_eligible() ? 1u : 0u;
+            return eligible != 0u;
+        }() : hle_irq_eligible();
+        if (eligible_irq)
         {
             const uint32_t pending = hardware.dmac().pending();
             uint32_t channel = 0u;
@@ -5311,11 +5819,13 @@ int main(int argc, char** argv)
             enter_irq_callback(irq_callback_handlers[irq_callback_index++]);
             continue;
         }
+        outer_scope.reset();
         if (report_path != nullptr &&
             (report_snapshot_milliseconds != 0u
-                ? (last_snapshot_time == std::chrono::steady_clock::time_point{} ||
-                   std::chrono::steady_clock::now() - last_snapshot_time >=
-                       std::chrono::milliseconds(report_snapshot_milliseconds))
+                ? (report_clock_cadence.poll() &&
+                   (last_snapshot_time == std::chrono::steady_clock::time_point{} ||
+                    std::chrono::steady_clock::now() - last_snapshot_time >=
+                        std::chrono::milliseconds(report_snapshot_milliseconds)))
                 : (dispatched == 0 ||
                    dispatched - last_snapshot_dispatch >= k_report_snapshot_interval ||
                    callback_active != last_snapshot_callback_active)))
@@ -5489,6 +5999,10 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_entry_prepare);
+        }
         const uint32_t from_pc = cpu.m_pc;
         if (state_trace_first != 0u && dispatched + 1u >= state_trace_first &&
             dispatched + 1u <= state_trace_last)
@@ -5902,26 +6416,40 @@ int main(int argc, char** argv)
                 }
             }
         }
+        outer_scope.reset();
         bool hot_expand_budget_reached = false;
         for (;;)
         {
+            // Sample host-only phases on the same attempt, including retries.
+            // No new clock reads when the option or CPU profiler is off.
+            const bool sample_ee_phases = profile_ee_phases &&
+                ee::g_runtime_profile.m_enabled &&
+                ee::runtime_profile_sample_ee_attempt(ee_phase_attempt++);
+            std::optional<ee::c_runtime_profile_scope> ee_budget_scope;
+            if (sample_ee_phases)
+            {
+                ee_budget_scope.emplace(ee::e_runtime_profile_id::ee_sampled_event_budget);
+            }
             // Arm the translated loop-header idle probe with known pure,
             // idempotent poll loops (see ee_idle_loop_skip.h).
             bool idle_armed = false;
             const bool event_timed_entry =
                 runtime.m_ee_cycle_scheduler.source() ==
                     ee::e_ee_cycle_source::REFERENCE_COMPATIBILITY;
-            const bool idle_candidate_entry = std::find(
-                idle_probe_headers.begin(), idle_probe_headers.end(), from_pc) !=
-                idle_probe_headers.end();
-            if (idle_skip && !hardware.dmac().deferred_vif1_pending() &&
+            const bool idle_probe_eligible =
+                idle_skip && !hardware.dmac().deferred_vif1_pending() &&
                 !idle_probe_headers.empty() && slice == 1u &&
-                (!event_timed_entry || idle_candidate_entry) &&
                 runtime.m_loop_safepoint_limit > 1u &&
                 runtime.m_loop_safepoint_yield_enabled != 0u &&
                 runtime.m_instruction_trace == nullptr &&
                 runtime.m_guest_v0_trace_remaining == 0u &&
-                runtime.m_timing_observer == nullptr)
+                runtime.m_timing_observer == nullptr;
+            // Only compatibility-clock probes require entry-PC membership.
+            // Avoid scanning the header list when no probe can be armed.
+            const bool idle_candidate_entry = ee::idle_probe_entry_candidate(
+                idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
+                skip_ineligible_idle_lookup);
+            if (idle_probe_eligible && (!event_timed_entry || idle_candidate_entry))
             {
                 static_assert(sizeof(runtime.m_idle_probe_pcs) ==
                     sizeof(idle_probe_slots), "idle probe slot count changed");
@@ -5947,8 +6475,11 @@ int main(int argc, char** argv)
                 const uint64_t now =
                     runtime.m_ee_cycle_scheduler.current_cycle();
                 uint64_t live = 0u;
-                if (!ee::ee_reference_compatibility_cycle(runtime, live) ||
-                    live != now)
+                const bool clock_matches = event_budget_reuse ?
+                    event_budget_offset.matches(runtime.m_reference_instruction_slots,
+                        runtime.m_cop0_clock_idle, runtime.m_hle_timing_boundaries, now) :
+                    (ee::ee_reference_compatibility_cycle(runtime, live) && live == now);
+                if (!clock_matches)
                 {
                     std::fprintf(stderr,
                         "EE event budget refused stale compatibility clock\n");
@@ -5961,6 +6492,12 @@ int main(int argc, char** argv)
                 if (hle_startup && iop_kernel != nullptr &&
                     iop_rom0_path == nullptr && iop_clock.due() == 0u)
                 {
+                    std::optional<ee::c_runtime_profile_scope> iop_lookahead_scope;
+                    if (sample_ee_phases)
+                    {
+                        iop_lookahead_scope.emplace(
+                            ee::e_runtime_profile_id::ee_sampled_iop_lookahead);
+                    }
                     const uint64_t interval =
                         iop_kernel->idle_event_cycles_remaining();
                     const uint64_t iop_event =
@@ -6009,12 +6546,31 @@ int main(int argc, char** argv)
 
             // One translated function invocation per native guest boundary.
             runtime.m_loop_safepoint_remaining = safepoint_budget;
-            ee::c_runtime_profile_scope native_profile_scope(
-                ee::e_runtime_profile_id::ee_native_boundary, 0u, nullptr,
-                (report_path != nullptr && report_boundary_timing) || profile_this_pc);
+            if (sample_ee_phases)
+            {
+                ee_budget_scope.reset();
+            }
+            const bool measure_native =
+                (report_path != nullptr && report_boundary_timing) || profile_this_pc;
+            std::optional<ee::c_runtime_profile_scope> native_profile_scope;
+            if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                    ee::g_runtime_profile.m_enabled, measure_native))
+            {
+                native_profile_scope.emplace(
+                    ee::e_runtime_profile_id::ee_native_boundary, 0u, nullptr,
+                    measure_native);
+            }
+            // Declare child storage after its parent so early exits unwind
+            // the nested scope before the native boundary.
+            std::optional<ee::c_runtime_profile_scope> ee_phase_scope;
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_target_lookup);
+            }
             const uint32_t exit_reason_before = cpu.m_exit_reason;
-            const auto resolved = slice == 1u && native_resolve != nullptr ?
-                native_targets.resolve(from_pc, [&](uint32_t pc)
+            const auto lookup_native = [&](uint32_t target_pc)
+            {
+                return native_targets.resolve(target_pc, [&](uint32_t pc)
                 {
                     auto target = native_resolve(pc);
                     for (const auto resolve : overlay_resolvers)
@@ -6033,7 +6589,11 @@ int main(int argc, char** argv)
                         target = resolve(pc);
                     }
                     return target;
-                }) : nullptr;
+                });
+            };
+            const auto resolved = slice == 1u && native_resolve != nullptr ?
+                (successor_links ? native_links.resolve(from_pc, lookup_native) :
+                    lookup_native(from_pc)) : nullptr;
             if (horizon_alu_slots != 0u)
             {
                 // Exact cached identity is valid only while its native
@@ -6092,6 +6652,11 @@ int main(int argc, char** argv)
             {
                 cpu_before_dispatch.emplace(cpu);
             }
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_native_invoke);
+            }
             if (async_vu1 && vu1_native_overlap_profile)
             {
                 vif1.native_execution_begin();
@@ -6102,7 +6667,25 @@ int main(int argc, char** argv)
                 // lookup nor the host-only VU1 timing guard changes PC.
                 // Retain the checked failure path if that invariant breaks.
                 const auto result = cpu.m_pc == from_pc ?
-                    ee::ee_dispatch_run_owned_inline(cpu, &runtime, resolved) :
+                    (sample_ee_phases ?
+                        ee::ee_dispatch_run_owned_with_admission_inline(cpu, &runtime,
+                            [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
+                            {
+                                ee::c_runtime_profile_scope entry_scope(
+                                    ee::e_runtime_profile_id::ee_sampled_direct_entry);
+                                return resolved(state, context);
+                            },
+                            [](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context, uint32_t pc)
+                            {
+                                uint32_t taken = 0u;
+                                ee::c_runtime_profile_scope admission_scope(
+                                    ee::e_runtime_profile_id::ee_sampled_arch_irq_admission, 0u, &taken);
+                                const uint32_t result = ee::ee_check_interrupts_inline(
+                                    state, context, pc, 0u);
+                                taken = result != 0u ? 1u : 0u;
+                                return result;
+                            }) :
+                        ee::ee_dispatch_run_owned_inline(cpu, &runtime, resolved)) :
                     ee::ee_dispatch_run_resolved_inline(
                         &cpu, &runtime, from_pc, resolved);
                 reason = result.exit_reason;
@@ -6156,6 +6739,11 @@ int main(int argc, char** argv)
             if (async_vu1 && vu1_native_overlap_profile)
             {
                 vif1.native_execution_end();
+            }
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
+                ee_phase_scope.emplace(ee::e_runtime_profile_id::ee_sampled_native_return);
             }
             if (idle_armed)
             {
@@ -6214,11 +6802,16 @@ int main(int argc, char** argv)
                     "(no hardware event published)\n");
                 return 1;
             }
-            const uint64_t native_duration_ns = native_profile_scope.stop();
+            if (sample_ee_phases)
+            {
+                ee_phase_scope.reset();
+            }
+            const uint64_t native_duration_ns = native_profile_scope ?
+                native_profile_scope->stop() : 0u;
             if (profile_this_pc)
             {
                 pc_native_ns += native_duration_ns;
-                pc_nested_ns += native_profile_scope.child_ns();
+                pc_nested_ns += native_profile_scope ? native_profile_scope->child_ns() : 0u;
             }
             if (report_path != nullptr)
             {
@@ -6310,6 +6903,7 @@ int main(int argc, char** argv)
                 // Native pointers must be invalidated before unloading
                 // any owning library, not after a stale cache hit.
                 native_targets.clear();
+                native_links.clear();
                 alu_identities.clear();
                 overlay_owner_by_pc.clear();
                 overlay_runs.clear();
@@ -6337,6 +6931,10 @@ int main(int argc, char** argv)
                 from_pc, replacement_is_overlay ? "overlay" : "replacement",
                 replacement.string().c_str());
             std::fflush(stdout);
+        }
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_dispatch_account);
         }
         if (hot_expand_budget_reached)
         {
@@ -6489,6 +7087,7 @@ int main(int argc, char** argv)
         {
             break;
         }
+        outer_scope.reset();
         const auto device_result = service_devices();
         if (device_result == e_device_service::failed)
         {
@@ -6537,7 +7136,12 @@ int main(int argc, char** argv)
         }
         if (report_path != nullptr && count != 0)
         {
-            ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::dispatch_diagnostics);
+            std::optional<ee::c_runtime_profile_scope> profile_scope;
+            if (ee::runtime_profile_scope_required(skip_disabled_profile_scopes,
+                    ee::g_runtime_profile.m_enabled, false))
+            {
+                profile_scope.emplace(ee::e_runtime_profile_id::dispatch_diagnostics);
+            }
             history.push_back({
                 dispatched, from_pc, out_pc, reason, status,
                 before_s0,
@@ -6592,6 +7196,12 @@ int main(int argc, char** argv)
                 static_cast<double>(iop_time_ns) / 1e6, compile_wait_ms,
                 static_cast<unsigned long long>(hardware.scanout().fields_started())
             );
+            if (report_present_progress)
+            {
+                std::fprintf(stderr, "EE progress presents: dispatched=%llu presents=%llu\n",
+                    static_cast<unsigned long long>(dispatched),
+                    static_cast<unsigned long long>(graphics_probe.present_succeeded()));
+            }
             // Only the two requested checkpoints serialize the worker
             // AOT counters. No extra polling or guest completion.
             if (vu1_profile_begin != 0u && vu1_profile_snapshots < 2u &&
@@ -6629,13 +7239,9 @@ int main(int argc, char** argv)
         {
             ++host_yield_count;
         }
-        const bool trace_stride_hit = routine_event_yield || routine_host_yield
-            ? dispatch_trace_every == 1u ||
-                (routine_event_yield ? event_yield_count : host_yield_count) <= 64u ||
-                (routine_event_yield ? event_yield_count : host_yield_count) %
-                    dispatch_trace_every == 0u
-            : dispatch_trace_every == 1u || dispatched <= 64u ||
-                dispatched % dispatch_trace_every == 0u;
+        const bool trace_stride_hit = dispatch_trace_cadence.hit(
+            routine_event_yield ? event_yield_count :
+            routine_host_yield ? host_yield_count : dispatched);
         if (trace && (trace_stride_hit ||
             (!ordinary_transition && !routine_event_yield &&
                 !routine_host_yield) ||
@@ -6648,6 +7254,10 @@ int main(int argc, char** argv)
                         out_pc, exit_name(reason), reason, status);
         }
 
+        if (sample_outer)
+        {
+            outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_exit_route);
+        }
         // Each HOST_YIELD has committed its original guest branch,
         // delay slot and register writes. Bound subsequent native
         // watchdog resumes until a *real* GS field, GIF write, or IOP
@@ -6856,6 +7466,7 @@ int main(int argc, char** argv)
             break;
         }
 
+        outer_scope.reset();
         const auto intc_result = service_intc(reason);
         if (intc_result == e_intc_service::failed)
         {
@@ -9976,6 +10587,12 @@ int main(int argc, char** argv)
     // These are observations, not an assertion of successful playback.
     if (iop_kernel != nullptr)
     {
+        if (iop_ready_reuse_value != nullptr)
+        {
+            std::printf("IOP ready cache totals: rebuilds=%llu syscall_reuses=%llu\n",
+                static_cast<unsigned long long>(iop_kernel->ready_cache_rebuilds()),
+                static_cast<unsigned long long>(iop_kernel->ready_cache_syscall_reuses()));
+        }
         const uint64_t batches = iop_coalesce ? iop_clock_runs : iop_clock_turns;
         std::printf("IOP scheduler totals: dispatches=%llu logical_turns=%llu "
             "service_batches=%llu kernel_runs=%llu quiet_advances=%llu debt=%llu\n",
@@ -10053,6 +10670,26 @@ int main(int argc, char** argv)
             static_cast<unsigned long long>(iop_coalesced_batches),
             static_cast<unsigned long long>(iop_clock.due()));
     }
+
+#if defined(_WIN32) && defined(_MSC_VER)
+    if (host_cpu_accounting)
+    {
+        uint64_t ee_end = 0u, vu1_end = 0u, process_end = 0u;
+        if (!host_cpu_ticks(false, ee_end) ||
+            !vif1.worker_host_cpu_ticks(vu1_end) ||
+            !host_cpu_ticks(true, process_end) ||
+            ee_end < host_ee_start || vu1_end < host_vu1_start ||
+            process_end < host_process_start)
+        {
+            std::fprintf(stderr, "host CPU accounting stop failed\n");
+            return 1;
+        }
+        std::printf("Host CPU time: ee_100ns=%llu vu1_100ns=%llu process_100ns=%llu\n",
+            static_cast<unsigned long long>(ee_end - host_ee_start),
+            static_cast<unsigned long long>(vu1_end - host_vu1_start),
+            static_cast<unsigned long long>(process_end - host_process_start));
+    }
+#endif
 
     if (pad_poll.enabled())
     {
@@ -10202,6 +10839,20 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(ipu.bad_codes()),
                 ipu.busy() ? 1 : 0);
         }
+    }
+    if (async_vu1)
+    {
+        vif1.write_launch_suffix_profile(stderr);
+        vif1.write_batch_probe(stderr);
+        std::fprintf(stderr, "VIF1 batched VU1: jobs=%llu extra_launches=%llu\n",
+            static_cast<unsigned long long>(vif1.batched_vu1_jobs()),
+            static_cast<unsigned long long>(vif1.batched_vu1_launches()));
+        std::fprintf(stderr, "VIF1 staged code: copies=%llu reuses=%llu\n",
+            static_cast<unsigned long long>(vif1.staged_code_copies()),
+            static_cast<unsigned long long>(vif1.staged_code_reuses()));
+        std::fprintf(stderr, "VIF1 prepared narrow UNPACK: commands=%llu vectors=%llu\n",
+            static_cast<unsigned long long>(vif1.prepared_unpack_commands()),
+            static_cast<unsigned long long>(vif1.prepared_unpack_vectors()));
     }
     if (!pad0_script.empty() && iop_kernel != nullptr)
     {
@@ -10464,6 +11115,11 @@ int main(int argc, char** argv)
         }
     }
 
+    if (successor_links)
+    {
+        std::printf("EE successor link hits: %llu\n",
+            static_cast<unsigned long long>(native_links.hits()));
+    }
     if (direct_dispatch)
     {
         std::fprintf(stderr,
@@ -10900,6 +11556,9 @@ int main(int argc, char** argv)
     {
         const auto& spu2 = iop_kernel->hardware().spu2();
         spu2.report_audio_profile();
+        std::printf("IOP SPU2 clock fast path: enabled=%u advances=%llu\n",
+            spu2.clock_fast_path_enabled() ? 1u : 0u,
+            static_cast<unsigned long long>(spu2.clock_fast_advances()));
         std::printf(
             "IOP SPU2 clock: active=%u iop_cycles=%llu spu_cycles=%llu "
             "elapsed_samples=%llu sample_phase=%u cycles_per_sample=%u\n",
@@ -11053,7 +11712,13 @@ int main(int argc, char** argv)
             cpu.m_cop0[ee::COP0_Status], cpu.m_pc);
         return 3;
     }
-    if (status == 1u && remaining == 0)
+    // An accepted HOST_YIELD can consume the final dispatch just like
+    // an ordinary native return. Do not report a watchdog failure unless
+    // the actual no-progress cap was reached.
+    if (remaining == 0 && (status == 1u ||
+        (status == 0u && reason == static_cast<uint32_t>(
+            ee::e_ee_exit_reason::EE_EXIT_HOST_YIELD) &&
+         loop_yield_budget.without_progress() < loop_yield_resumes)))
     {
         std::fprintf(stderr, "dispatch budget exhausted; resume or raise the limit\n");
         return 4;

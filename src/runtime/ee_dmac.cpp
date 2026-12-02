@@ -423,7 +423,15 @@ void c_ee_dmac::cancel_deferred_vif1()
 {
     if (m_vif1_pending)
     {
+        const uint64_t before = m_vif1_join_profile_enabled ?
+            m_deferred_vif1->deferred_controller_wait_ns() : 0u;
         m_deferred_vif1->cancel_deferred();
+        if (m_vif1_join_profile_enabled)
+        {
+            ++m_vif1_join_profile.m_cancelled;
+            m_vif1_join_profile.m_cancel_wait_ns +=
+                m_deferred_vif1->deferred_controller_wait_ns() - before;
+        }
         m_vif1_pending = false;
     }
     m_vif1_pending_chain = false;
@@ -1819,7 +1827,7 @@ bool c_ee_dmac::write_spr_channel(uint32_t address, uint32_t value)
             {
                 // Conservative register-write fence: never overwrite
                 // staged post-transfer registers behind the worker.
-                (void)service_deferred_vif1(true);
+                (void)service_deferred_vif1(true, e_vif1_join_source::dma_write);
             }
         }
         else if (channel_index == 2u && offset == 0u &&
@@ -1827,7 +1835,7 @@ bool c_ee_dmac::write_spr_channel(uint32_t address, uint32_t value)
         {
             // PATH3 cannot overtake the earlier staged PATH1/PATH2
             // transaction. GS parsers remain EE-thread-owned.
-            (void)service_deferred_vif1(true);
+            (void)service_deferred_vif1(true, e_vif1_join_source::path3_launch);
         }
     }
 

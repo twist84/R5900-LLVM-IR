@@ -640,7 +640,7 @@ inline void specialize_vu0_fmac_lanes(std::string& clone, unsigned kind,
     clone.replace(start, end - start, replacement);
 }
 
-inline void append_vu0_macro_ir(std::string& module)
+inline void append_vu0_macro_ir(std::string& module, bool reuse_operands = false)
 {
     const std::string helpers = make_vu0_macro_ir();
     const std::string definition = "define internal i32 @ee_vu0_ir_fmac(";
@@ -673,9 +673,15 @@ inline void append_vu0_macro_ir(std::string& module)
         {
             bc = 0u;
         }
+        // Equality facts follow the original synchronization callback.
+        // No VF is retained across another guest instruction or helper.
+        const unsigned same = reuse_operands ?
+            ((fs == ft ? 1u : 0u) | (fs == fd ? 2u : 0u) |
+             (ft == fd ? 4u : 0u)) : 0u;
         const std::string name = "ee_vu0_ir_fmac_s" + std::to_string(kind) + "_" +
             std::to_string(source) + "_" + std::to_string(bc) + "_" +
-            std::to_string(mask) + "_" + acc;
+            std::to_string(mask) + "_" + acc +
+            (same != 0u ? "_r" + std::to_string(same) : "");
         if (specialized.count(name) == 0u)
         {
             std::string clone = "define internal i32 @" + name +
@@ -686,6 +692,32 @@ inline void append_vu0_macro_ir(std::string& module)
             replace_vu0_ir_operand(clone, "%source", std::to_string(source));
             replace_vu0_ir_operand(clone, "%bc", std::to_string(bc));
             replace_vu0_ir_operand(clone, "%to_acc", acc);
+            const auto reuse = [&](const std::string& destination,
+                const std::string& index, const std::string& value)
+            {
+                const std::string read = "  " + destination +
+                    " = call <4 x i32> @ee_vu0_ir_read_vf(ptr %cpu, i32 " +
+                    index + ")\n";
+                const size_t at = clone.find(read);
+                if (at == std::string::npos)
+                {
+                    throw std::logic_error("missing VU0 operand read");
+                }
+                clone.erase(at, read.size());
+                replace_vu0_ir_operand(clone, destination, value);
+            };
+            if ((same & 1u) != 0u)
+            {
+                reuse("%b", "%ft", "%a");
+            }
+            if ((same & 2u) != 0u)
+            {
+                reuse("%fd_old", "%fd", "%a");
+            }
+            else if ((same & 4u) != 0u)
+            {
+                reuse("%fd_old", "%fd", "%b");
+            }
             specialize_vu0_fmac_lanes(clone, kind, mask & (source == 4u ? 14u : 15u));
             specialized.emplace(name, clone);
         }

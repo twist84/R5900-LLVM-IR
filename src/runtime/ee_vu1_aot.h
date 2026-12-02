@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_vu1.h"
+#include "ee_vu1_memo_shadow.h"
 
 #include <bitset>
 #include <cstdio>
@@ -51,7 +52,7 @@ enum class e_vu1_aot_fallback : uint32_t
 class c_ee_vu1_aot
 {
 public:
-    c_ee_vu1_aot() = default;
+    c_ee_vu1_aot();
     ~c_ee_vu1_aot();
     c_ee_vu1_aot(const c_ee_vu1_aot&) = delete;
     c_ee_vu1_aot& operator=(const c_ee_vu1_aot&) = delete;
@@ -113,10 +114,14 @@ private:
         uint64_t m_profiled_attempts = 0u;
         uint64_t m_profiled_pairs = 0u;
         uint64_t m_compiled_exclusive_ns = 0u;
+        std::unique_ptr<s_vu1_memo_profile> m_memo;
     };
     bool register_programs(std::span<const s_vu1_aot_exports> exports, std::string* error);
     bool validate_program(const s_vu1_aot_exports& exports, uint32_t& start,
         s_program& program, std::string* error) const;
+    bool m_memo_enabled = false;
+    size_t m_memo_programs = 0u;
+    std::array<std::pair<uint32_t, uint64_t>, 2> m_memo_targets{};
     uint64_t m_library_load_ns = 0u;
     uint64_t m_symbol_lookup_ns = 0u;
     uint64_t m_registration_ns = 0u;

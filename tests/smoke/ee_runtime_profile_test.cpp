@@ -3,10 +3,69 @@
 #include "../../src/tools/ee_pc_profile.h"
 
 #include <cstdio>
+#include <optional>
 #include <string>
+
+static_assert(ee::runtime_profile_scope_required(false, false, false));
+static_assert(!ee::runtime_profile_scope_required(true, false, false));
+static_assert(ee::runtime_profile_scope_required(true, true, false));
+static_assert(ee::runtime_profile_scope_required(true, false, true));
+static_assert(ee::runtime_profile_scope_required(true, true, true));
 
 int main()
 {
+    // Match the runner's optional storage. Disabled calls must not create
+    // scopes, and enabling live profiling must restore nesting/accounting.
+    ee::runtime_profile_begin(false);
+    for (bool enabled : {false, true, false})
+    {
+        ee::runtime_profile_set_enabled(enabled);
+        std::optional<ee::c_runtime_profile_scope> scope;
+        if (ee::runtime_profile_scope_required(true,
+                ee::g_runtime_profile.m_enabled, false))
+        {
+            scope.emplace(ee::e_runtime_profile_id::ee_native_boundary);
+        }
+        if (scope.has_value() != enabled)
+        {
+            return 25;
+        }
+        if (scope)
+        {
+            ee::c_runtime_profile_scope child(ee::e_runtime_profile_id::vu1_run);
+        }
+        if (scope)
+        {
+            (void)scope->stop();
+            if (scope->stop() != 0u)
+            {
+                return 26;
+            }
+        }
+    }
+    if (ee::g_runtime_profile.m_active != nullptr ||
+        ee::g_runtime_profile.m_counters[0].m_calls != 1u)
+    {
+        return 27;
+    }
+    {
+        std::optional<ee::c_runtime_profile_scope> measure;
+        if (ee::runtime_profile_scope_required(true,
+                ee::g_runtime_profile.m_enabled, true))
+        {
+            measure.emplace(ee::e_runtime_profile_id::iop_service, 0u, nullptr, true);
+        }
+        if (!measure || ee::g_runtime_profile.m_active != nullptr)
+        {
+            return 28;
+        }
+        (void)measure->stop();
+        if (measure->stop() != 0u ||
+            ee::g_runtime_profile.m_counters[1].m_calls != 0u)
+        {
+            return 29;
+        }
+    }
     using ee::e_runtime_profile_id;
     {
         ee::c_ee_pc_profile<> pc_profile(false);
@@ -145,6 +204,128 @@ int main()
         return 10;
     }
 
+    // Rotating sample offsets: exactly one selected attempt in every
+    // group, covering all 256 offsets over a complete rotation.
+    for (uint64_t group = 0u; group < 512u; ++group)
+    {
+        uint32_t samples = 0u;
+        for (uint64_t offset = 0u; offset < 256u; ++offset)
+        {
+            const bool selected = ee::runtime_profile_sample_ee_attempt(
+                group * 256u + offset);
+            if (selected != (offset == (group & 255u)))
+            {
+                return 22;
+            }
+            samples += selected ? 1u : 0u;
+        }
+        if (samples != 1u)
+        {
+            return 23;
+        }
+    }
+    ee::runtime_profile_begin(true);
+    {
+        ee::c_runtime_profile_scope budget(e_runtime_profile_id::ee_sampled_event_budget);
+        ee::c_runtime_profile_scope lookahead(e_runtime_profile_id::ee_sampled_iop_lookahead);
+    }
+    {
+        ee::c_runtime_profile_scope boundary(e_runtime_profile_id::ee_native_boundary);
+        {
+            ee::c_runtime_profile_scope lookup(e_runtime_profile_id::ee_sampled_target_lookup);
+        }
+        {
+            ee::c_runtime_profile_scope invoke(e_runtime_profile_id::ee_sampled_native_invoke);
+            ee::c_runtime_profile_scope entry(e_runtime_profile_id::ee_sampled_direct_entry);
+        }
+        {
+            ee::c_runtime_profile_scope returned(e_runtime_profile_id::ee_sampled_native_return);
+        }
+    }
+    {
+        const auto& profile = ee::g_runtime_profile;
+        const auto& counters = profile.m_counters;
+        const auto& budget = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_event_budget)];
+        const auto& boundary = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_native_boundary)];
+        const auto& lookup = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_target_lookup)];
+        const auto& invoke = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_native_invoke)];
+        const auto& returned = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_native_return)];
+        const auto& lookahead = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_iop_lookahead)];
+        const auto& entry = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_direct_entry)];
+        if (lookahead.m_calls != 1u || entry.m_calls != 1u ||
+            budget.m_inclusive_ns != budget.m_exclusive_ns + lookahead.m_inclusive_ns ||
+            invoke.m_inclusive_ns != invoke.m_exclusive_ns + entry.m_inclusive_ns ||
+            budget.m_calls != 1u || boundary.m_calls != 1u ||
+            lookup.m_calls != 1u || invoke.m_calls != 1u || returned.m_calls != 1u ||
+            boundary.m_inclusive_ns != boundary.m_exclusive_ns +
+                lookup.m_inclusive_ns + invoke.m_inclusive_ns + returned.m_inclusive_ns ||
+            profile.m_covered_ns != budget.m_inclusive_ns + boundary.m_inclusive_ns ||
+            profile.m_active != nullptr)
+        {
+            return 24;
+        }
+    }
+    // Outer-turn measurements are independent of native attempt samples.
+    // Partial turns (continue/break) must close the optional scope, and
+    // nested work must remain accounted for exactly once.
+    ee::runtime_profile_begin(true);
+    for (uint32_t turn = 0u; turn < 3u; ++turn)
+    {
+        std::optional<ee::c_runtime_profile_scope> outer;
+        outer.emplace(e_runtime_profile_id::ee_sampled_loop_admission);
+        {
+            ee::c_runtime_profile_scope child(e_runtime_profile_id::vif1_deferred_resume);
+        }
+        if (turn == 0u)
+        {
+            continue;
+        }
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_irq_admission);
+        if (turn == 1u)
+        {
+            continue;
+        }
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_entry_prepare);
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_dispatch_account);
+        outer.reset();
+        outer.emplace(e_runtime_profile_id::ee_sampled_exit_route);
+        break;
+    }
+    {
+        const auto& profile = ee::g_runtime_profile;
+        const auto& counters = profile.m_counters;
+        const auto& admission = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_loop_admission)];
+        const auto& deferred = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::vif1_deferred_resume)];
+        const auto& irq = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_irq_admission)];
+        const auto& prepare = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_entry_prepare)];
+        const auto& account = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_dispatch_account)];
+        const auto& route = counters[static_cast<std::size_t>(
+            e_runtime_profile_id::ee_sampled_exit_route)];
+        if (profile.m_active != nullptr || admission.m_calls != 3u ||
+            deferred.m_calls != 3u || irq.m_calls != 2u || prepare.m_calls != 1u ||
+            account.m_calls != 1u || route.m_calls != 1u ||
+            admission.m_inclusive_ns != admission.m_exclusive_ns + deferred.m_inclusive_ns ||
+            profile.m_covered_ns != admission.m_inclusive_ns + irq.m_inclusive_ns +
+                prepare.m_inclusive_ns + account.m_inclusive_ns + route.m_inclusive_ns)
+        {
+            return 30;
+        }
+    }
     ee::runtime_profile_begin(false);
     {
         ee::c_runtime_profile_scope scope(e_runtime_profile_id::ee_native_boundary);

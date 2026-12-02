@@ -1078,7 +1078,7 @@ std::shared_ptr<s_ee_vu1_execution> c_ee_vu1::begin_execution(
 
 bool c_ee_vu1::run(
     s_ee_vu1_state& state,
-    std::array<uint8_t, k_memory_size>& code,
+    const std::array<uint8_t, k_memory_size>& code,
     std::array<uint8_t, k_memory_size>& data,
     uint32_t address, uint32_t top, uint32_t itop,
     std::vector<uint8_t>& path1_bytes, s_ee_vu1_issue* issue)
@@ -1107,7 +1107,7 @@ bool c_ee_vu1::run(
 
 e_ee_vu1_slice c_ee_vu1::run_slice(
     s_ee_vu1_execution& execution, s_ee_vu1_state& state,
-    std::array<uint8_t, k_memory_size>& code,
+    const std::array<uint8_t, k_memory_size>& code,
     std::array<uint8_t, k_memory_size>& data,
     uint32_t top, uint32_t itop, uint32_t pair_budget,
     std::vector<uint8_t>& path1_bytes, s_ee_vu1_issue* issue)

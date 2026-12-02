@@ -14,6 +14,63 @@
 namespace ee
 {
 
+// Exact diagnostic cadence. Only powers of two admit the precomputed
+// mask; all other positive intervals retain the original modulo rule.
+// The first 64 observations are always retained, including count zero.
+class c_dispatch_trace_cadence
+{
+public:
+    constexpr c_dispatch_trace_cadence(uint32_t stride, bool mask_enabled)
+        : m_stride(stride),
+          m_mask(stride != 0u ? stride - 1u : 0u),
+          m_use_mask(mask_enabled && stride != 0u &&
+                     (stride & m_mask) == 0u)
+    {
+    }
+
+    constexpr bool uses_mask() const { return m_use_mask; }
+
+    constexpr bool hit(uint64_t count) const
+    {
+        return m_stride != 0u &&
+            (m_stride == 1u || count <= 64u ||
+             (m_use_mask ? (count & m_mask) == 0u :
+                           count % m_stride == 0u));
+    }
+
+private:
+    uint32_t m_stride;
+    uint32_t m_mask;
+    bool m_use_mask;
+};
+
+// Host-only report deadline polling. Count visits, not guest dispatches:
+// a stalled guest may revisit the report boundary without advancing its PC
+// or dispatch counter. A stride of one preserves the original clock cadence.
+class c_report_clock_cadence
+{
+public:
+    explicit constexpr c_report_clock_cadence(uint32_t stride)
+        : m_stride(stride != 0u ? stride : 1u)
+    {
+    }
+
+    constexpr bool poll()
+    {
+        if (m_remaining == 0u)
+        {
+            m_remaining = m_stride - 1u;
+            return true;
+        }
+        --m_remaining;
+        return false;
+    }
+
+private:
+    uint32_t m_stride;
+    uint32_t m_remaining = 0u;
+};
+
 // Chronological bounded history with constant-time append and no allocation.
 template <typename t_sample, size_t k_capacity>
 class c_bounded_diagnostic_history

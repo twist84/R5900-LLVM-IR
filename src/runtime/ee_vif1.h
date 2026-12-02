@@ -22,6 +22,10 @@ namespace ee
 class c_ee_vif1
 {
 public:
+    // Detached batch descriptors borrow the staged packet's immutable words.
+    // Retire the worker before the transaction member is destroyed.
+    ~c_ee_vif1() { cancel_deferred(); }
+
     static constexpr uint32_t k_vif0_register_base = 0x10003800u;
     static constexpr uint32_t k_vif0_fifo_base = 0x10004000u;
     static constexpr uint32_t k_register_base = 0x10003c00u;
@@ -96,6 +100,27 @@ public:
         m_interrupt_user = user;
         m_interrupt_callback = callback;
     }
+    void set_skip_unchanged_code_commit(bool enabled) { m_skip_unchanged_code_commit = enabled; }
+    void set_batch_vu1_launches(bool enabled) { m_batch_vu1_launches = enabled; }
+    void set_batch_vu1_limit(uint32_t limit)
+    {
+        m_batch_vu1_limit = std::clamp(limit, 1u, s_ee_vu1_job::k_max_batch_launches);
+    }
+    void set_batch_vu1_probe(bool enabled) { m_batch_vu1_probe = enabled; }
+    uint64_t batch_probe_launches() const { return m_batch_probe_launches; }
+    uint64_t batch_probe_original_eligible() const { return m_batch_probe_original_eligible; }
+    uint64_t batch_probe_relaxed_eligible() const { return m_batch_probe_relaxed_eligible; }
+    void write_batch_probe(FILE* output) const;
+    uint64_t batched_vu1_jobs() const { return m_batched_vu1_jobs; }
+    uint64_t batched_vu1_launches() const { return m_batched_vu1_launches; }
+    void set_launch_suffix_profile(bool enabled) { m_launch_suffix_profile = enabled; }
+    void write_launch_suffix_profile(FILE* output) const;
+    void set_reuse_staged_code(bool enabled) { m_reuse_staged_code = enabled; }
+    uint64_t staged_code_copies() const { return m_staged_code_copies; }
+    uint64_t staged_code_reuses() const { return m_staged_code_reuses; }
+    void set_prepare_narrow_unpack(bool enabled) { m_prepare_narrow_unpack = enabled; }
+    uint64_t prepared_unpack_commands() const { return m_prepared_unpack_commands; }
+    uint64_t prepared_unpack_vectors() const { return m_prepared_unpack_vectors; }
     void reset();
     bool consume(const uint8_t* data, uint32_t qwc);
     const s_diagnostic& diagnostic() const
@@ -115,6 +140,14 @@ public:
     };
     bool enable_deferred(std::unique_ptr<c_ee_vu1_aot> backend = {},
         bool detailed_profile = false, bool native_overlap_profile = true);
+    bool set_worker_host_affinity(uint64_t mask)
+    {
+        return m_worker != nullptr && m_worker->set_host_affinity(mask);
+    }
+    bool worker_host_cpu_ticks(uint64_t& ticks)
+    {
+        return m_worker != nullptr && m_worker->host_cpu_ticks(ticks);
+    }
     void native_execution_begin();
     void native_execution_end();
     void write_aot_json(FILE* output) const;
@@ -138,6 +171,10 @@ public:
     e_deferred_result wait_deferred();
     bool deferred_busy() const;
     void cancel_deferred();
+    bool deferred_worker_ready() const { return m_worker != nullptr && m_worker->ready(); }
+    uint64_t deferred_controller_wait_ns() const { return m_worker_profile.m_wait_ns; }
+    uint64_t deferred_controller_wait_calls() const { return m_worker_profile.m_wait_calls; }
+    uint64_t deferred_collected_jobs() const { return m_worker_profile.m_collected; }
 
     // Direct COP2 CMSAR1 launch, independent of VIF MSCAL bookkeeping.
     // The caller must first retire any outstanding VIF1 DMA transaction.
@@ -164,7 +201,7 @@ private:
     // VIF command reset preserves this entire value; a full reset clears it.
     // Keeping the memories and execution context together permits an
     // explicit ownership handoff without lending MMIO pointers to a worker.
-    struct s_machine
+    struct s_machine_fields
     {
         bool m_vif0 = false;
         bool m_path3_masked = false;
@@ -187,12 +224,16 @@ private:
         bool m_dbf = false;
         bool m_vu_debug_stopped = false;
         std::vector<uint32_t> m_pending;
-        c_ee_vu1_resident_slot m_vu1{};
         uint32_t m_commands = 0u;
         uint32_t m_mpg_uploads = 0u;
         uint32_t m_unpack_commands = 0u;
         uint32_t m_direct_qwc = 0u;
         std::array<uint64_t, 128u> m_committed_opcodes{};
+    };
+
+    struct s_machine : s_machine_fields
+    {
+        c_ee_vu1_resident_slot m_vu1{};
     };
 
     struct s_path_range
@@ -222,18 +263,28 @@ private:
         size_t m_before1 = 0u;
         size_t m_before2 = 0u;
         uint32_t m_waiting_words = 0u;
+        // Input-only decoded vectors; the detached worker never sees this buffer.
+        std::array<uint8_t, 256u * 16u> m_prepared_unpack;
+        size_t m_prepared_unpack_index = 0u;
+        uint32_t m_prepared_unpack_count = 0u;
         s_ee_vu1_issue m_issue{};
         e_reject m_rejection = e_reject::none;
         uint32_t m_rejected_code = 0u;
         bool m_interrupt = false;
         bool m_committed = false;
         bool m_active = false;
+        bool m_can_skip_code_commit = false;
+        uint64_t m_code_revision = 0u;
     };
 
     void recycle_transaction(std::unique_ptr<s_transaction>& tx);
     void reject_packet(e_reject reason, uint32_t code);
     bool prepare(s_transaction& tx, const uint8_t* data, uint32_t qwc);
     bool advance(s_transaction& tx, c_ee_vu1_worker* worker);
+    void plan_vu1_batch(const s_transaction& tx, s_ee_vu1_job& job, uint32_t words);
+    void profile_launch_suffix(const s_transaction& tx);
+    void prepare_following_unpack(s_transaction& tx);
+    bool apply_prepared_unpack(s_transaction& tx, uint32_t code);
     bool record_command(s_transaction& tx, uint32_t code, uint32_t words);
     bool publish(s_transaction& tx);
     e_deferred_result resume_deferred(bool wait);
@@ -282,6 +333,26 @@ private:
 
     s_ee_vu0_state* m_vu0 = nullptr;
     s_machine m_machine{};
+    // Track writes to committed code, including writes from a GIF sink
+    // during publication. Never skip a copy if the staged snapshot is stale.
+    uint64_t m_code_revision = 0u;
+    bool m_skip_unchanged_code_commit = false;
+    bool m_reuse_staged_code = false;
+    bool m_launch_suffix_profile = false;
+    bool m_batch_vu1_launches = false;
+    uint32_t m_batch_vu1_limit = 8u;
+    bool m_batch_vu1_probe = false;
+    uint64_t m_batch_probe_launches = 0u;
+    uint64_t m_batch_probe_path2_prefix = 0u;
+    uint64_t m_batch_probe_original_eligible = 0u;
+    uint64_t m_batch_probe_relaxed_eligible = 0u;
+    uint64_t m_batch_probe_relaxed_extra = 0u;
+    std::array<uint64_t, 138u> m_batch_probe_stops{};
+    uint64_t m_batched_vu1_jobs = 0u;
+    uint64_t m_batched_vu1_launches = 0u;
+    std::array<uint64_t, 129u> m_launch_suffix_counts{};
+    uint64_t m_staged_code_copies = 0u;
+    uint64_t m_staged_code_reuses = 0u;
     // Direct COP2 launch owns the resident VU1 pipeline independently of DMA.
     std::shared_ptr<s_ee_vu1_execution> m_cmsar1;
     // Host-only transaction storage. Never part of committed VIF state.
@@ -320,6 +391,9 @@ private:
         uint64_t m_native_completed_at_entry = 0u;
         uint64_t m_native_completed_at_exit = 0u;
     } m_worker_profile{};
+    bool m_prepare_narrow_unpack = false;
+    uint64_t m_prepared_unpack_commands = 0u;
+    uint64_t m_prepared_unpack_vectors = 0u;
     bool m_native_overlap_profile = true;
     bool m_native_executing = false;
     uint64_t m_native_interval_start = 0u;

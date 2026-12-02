@@ -7,6 +7,7 @@
 #include "ee_gif.h"
 #include "ee_gs_worker.h"
 #include "ee_gs_display.h"
+#include "ee_gs_capture.h"
 #include "ps2_webgpu/gs/gs.hpp"
 
 #include <atomic>
@@ -24,6 +25,39 @@ public:
     bool init();
     bool active() const;
     uint64_t rendered_primitives() const;
+    struct s_state_write_stats
+    {
+        uint64_t m_candidates = 0u;
+        uint64_t m_eliminated = 0u;
+    };
+    // Owner-thread diagnostic; read only after draining committed work.
+    s_state_write_stats state_write_stats() const
+    {
+        return m_state_write_stats;
+    }
+    struct s_vertex_pair_stats
+    {
+        uint64_t m_packed = 0u;
+        uint64_t m_reglist = 0u;
+    };
+    // Owner-thread diagnostic; read only after draining committed work.
+    s_vertex_pair_stats vertex_pair_stats() const
+    {
+        return m_vertex_pair_stats;
+    }
+    s_vertex_pair_stats vertex_triplet_stats() const
+    {
+        return m_vertex_triplet_stats;
+    }
+    struct s_bulk_position_stats
+    {
+        uint64_t m_runs = 0u;
+        uint64_t m_vertices = 0u;
+    };
+    s_bulk_position_stats bulk_position_stats() const
+    {
+        return m_bulk_position_stats;
+    }
     // Opt-in only, after adapter and any native window are initialized.
     bool enable_async();
     bool worker_healthy() const;
@@ -82,6 +116,12 @@ public:
 private:
     void consume_now(const s_ee_gif_event* events, size_t count,
         const uint8_t* data, uint32_t qwc);
+    template<uint32_t primitive, bool packed>
+    void assemble_positions(const s_ee_gif_event* events, size_t count);
+    size_t try_position_run(const s_ee_gif_event* events, size_t count);
+    void vertex_coordinate(const s_ee_gif_event& coordinate);
+    bool try_vertex_pair(const s_ee_gif_event& color, const s_ee_gif_event& position,
+        const s_ee_gif_event* coordinate = nullptr, bool coordinate_first = false);
     void refresh_clut(uint64_t tex0);
     void register_write(uint32_t reg, uint64_t value);
     void packed_write(uint32_t reg, uint64_t low, uint64_t high);
@@ -89,6 +129,14 @@ private:
     void kick(bool draw);
     bool m_ready = false;
     bool m_packed_direct = false;
+    bool m_vertex_pairs = false;
+    s_vertex_pair_stats m_vertex_pair_stats{};
+    bool m_bulk_positions = false;
+    s_bulk_position_stats m_bulk_position_stats{};
+    bool m_vertex_triplets = false;
+    s_vertex_pair_stats m_vertex_triplet_stats{};
+    bool m_state_write_reuse = false;
+    s_state_write_stats m_state_write_stats{};
     uint64_t m_draw_count = 0u;
     std::atomic<uint64_t> m_published_draw_count{0u};
     bool m_host_failed = false;
@@ -98,6 +146,7 @@ private:
     uint32_t m_clut_cbp0 = 0xffffffffu;
     uint32_t m_clut_cbp1 = 0xffffffffu;
     ps2::gs::State m_state{};
+    c_ee_gs_capture_writer m_capture;
     // Last member: joins before renderer state is destroyed.
     std::unique_ptr<c_ee_gs_worker> m_worker;
 };

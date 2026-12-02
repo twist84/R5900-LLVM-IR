@@ -9,6 +9,7 @@ set(R5900_WORKSPACE_DIR "${PROJECT_SOURCE_DIR}" CACHE PATH "R5900 workspace for 
 
 option(EE_MSVC_WARNINGS_AS_ERRORS "Treat project MSVC compiler warnings as errors" ON)
 option(EE_CLANG_WARNINGS_AS_ERRORS "Treat project Clang compiler warnings as errors" ON)
+option(EE_ENABLE_PROFILING_SYMBOLS "Emit Windows CodeView/PDB symbols without changing optimisation flags" OFF)
 
 option(EE_ENABLE_OPENPS2BIOS_SOURCE "Enable the patched OpenPS2BIOS source build target" OFF)
 
@@ -409,6 +410,63 @@ add_test(NAME ee_reached_isa_inventory COMMAND ee_reached_isa_inventory_test)
 
 add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
+
+# Host compiler experiment only. Guest AOT inputs remain external native
+# objects, and the generated EE DLL is built by the separate IR pipeline.
+option(EE_HOST_RUNTIME_IPO "Enable Release IPO for the EE/IOP host runtime and runner" OFF)
+if(EE_HOST_RUNTIME_IPO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT ee_host_ipo_supported OUTPUT ee_host_ipo_error LANGUAGES CXX)
+    if(NOT ee_host_ipo_supported)
+        message(FATAL_ERROR "Host runtime IPO unavailable: ${ee_host_ipo_error}")
+    endif()
+    set_property(TARGET ee_core iop_cpu ee_game_runner
+        PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    message(STATUS "Host runtime IPO: ee_core iop_cpu ee_game_runner (Release)")
+endif()
+
+# Optional host-only instrumentation PGO, layered over Release IPO.
+# No flags are applied to external guest objects or the separate EE DLL.
+set(EE_HOST_RUNTIME_PGO "OFF" CACHE STRING "Host PGO mode: OFF, GENERATE or USE")
+set_property(CACHE EE_HOST_RUNTIME_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(EE_HOST_RUNTIME_PGO_DATA "" CACHE FILEPATH "Merged host Clang instrumentation profile")
+if(NOT EE_HOST_RUNTIME_PGO STREQUAL "OFF")
+    if(NOT EE_HOST_RUNTIME_IPO OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+       OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        message(FATAL_ERROR "Host PGO requires Clang GNU-style driver and host IPO")
+    endif()
+    if(EE_HOST_RUNTIME_PGO STREQUAL "GENERATE")
+        foreach(target ee_core iop_cpu ee_game_runner)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-fprofile-instr-generate;-fprofile-update=atomic>")
+        endforeach()
+        foreach(target ee_core iop_cpu)
+            target_link_options(${target} INTERFACE "$<$<CONFIG:Release>:-fprofile-instr-generate>")
+        endforeach()
+        target_link_options(ee_game_runner PRIVATE "$<$<CONFIG:Release>:-fprofile-instr-generate>")
+    elseif(EE_HOST_RUNTIME_PGO STREQUAL "USE")
+        if(NOT IS_ABSOLUTE "${EE_HOST_RUNTIME_PGO_DATA}" OR NOT EXISTS "${EE_HOST_RUNTIME_PGO_DATA}")
+            message(FATAL_ERROR "Host PGO requires an existing absolute merged profile path")
+        endif()
+        foreach(target ee_core iop_cpu ee_game_runner)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-fprofile-instr-use=${EE_HOST_RUNTIME_PGO_DATA};-Werror=profile-instr-out-of-date>")
+        endforeach()
+        # Some archive members are never pulled into the instrumented retail
+        # runner. They can have no profile records at all. Keep the warning
+        # visible, but do not fail these library builds merely for missing
+        # coverage. Keep stale-profile diagnostics and other warnings fatal.
+        foreach(target ee_core iop_cpu)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-Wno-error=profile-instr-unprofiled>")
+        endforeach()
+        target_compile_options(ee_game_runner PRIVATE
+            "$<$<CONFIG:Release>:-Werror=profile-instr-unprofiled>")
+    else()
+        message(FATAL_ERROR "Invalid EE_HOST_RUNTIME_PGO mode")
+    endif()
+    message(STATUS "Host runtime PGO: ${EE_HOST_RUNTIME_PGO} (Release)")
+endif()
 
 set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
     "Static VU1 manifest selected for the current ELF by the parent launcher")
@@ -1126,6 +1184,34 @@ if(EE_HAVE_LLVM_JIT_TEST)
                 COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/smoke/test_scalar_specialize_ir_runtime.py
                 $<TARGET_FILE:ee_scalar_specialize_ir_fixture>)
+    add_test(NAME ee_p5o_cop1_residency
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=1
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_fpu_compare_ir_runtime.py
+                $<TARGET_FILE:ee_fpu_compare_ir_fixture>)
+    add_test(NAME ee_p5o_vu0_operands
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=2
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_vu0_transfer_ir_runtime.py
+                $<TARGET_FILE:ee_vu0_transfer_ir_fixture>
+                $<TARGET_FILE:ee_vu0_jit_helpers>)
+    add_test(NAME ee_p5o_accounting
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=4
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_scalar_specialize_ir_runtime.py
+                $<TARGET_FILE:ee_scalar_specialize_ir_fixture>)
+    add_test(NAME ee_p5o_accounting_observer
+        COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_EE_EXECUTION_PILOTS=4
+                ${Python3_EXECUTABLE}
+                ${R5900_TESTS_DIR}/smoke/test_ee_timing_observer_ir_runtime.py
+                $<TARGET_FILE:ee_control_flow_ir_fixture>)
+    foreach(mask 1 2 3 4 8 16 32 64 124 128 256)
+        add_test(NAME ee_p5o_vu1_registers_${mask}
+            COMMAND ${CMAKE_COMMAND} -E env PS2_TEST_VU1_REGISTER_PILOTS=${mask}
+                    ${Python3_EXECUTABLE}
+                    ${R5900_TESTS_DIR}/smoke/test_vu1_integer_ir_runtime.py
+                    $<TARGET_FILE:ee_vu1_ir_fixture>)
+    endforeach()
     add_test(NAME ee_source_lowering_comparison
         COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/tools/test_compare_ee_source_lowering.py)
@@ -1272,6 +1358,30 @@ if(EE_HAVE_LLVM_JIT_TEST)
                 $<TARGET_FILE:ee_mmi1_ir_fixture>)
 endif()
 set_tests_properties(multi_function smoke PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+
+# Apply profiling symbols only to project targets. Existing build types and
+# optimisation flags are retained; do not turn on symbols for dependencies.
+if(EE_ENABLE_PROFILING_SYMBOLS)
+    if(NOT WIN32 OR NOT (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+        message(FATAL_ERROR "EE_ENABLE_PROFILING_SYMBOLS requires a Windows MSVC-compatible toolchain")
+    endif()
+    get_property(EE_SYMBOL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS EE_SYMBOL_TARGETS)
+        get_target_property(target_type ${target} TYPE)
+        if(NOT target_type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+            continue()
+        endif()
+        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/Z7>")
+        else()
+            target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-g;-gcodeview>")
+        endif()
+        if(target_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+            target_link_options(${target} PRIVATE "LINKER:/DEBUG:FULL"
+                "LINKER:/OPT:REF" "LINKER:/OPT:ICF")
+        endif()
+    endforeach()
+endif()
 
 # Apply warning policy only to project targets, not FetchContent raylib/GLFW.
 get_property(EE_PROJECT_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

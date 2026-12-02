@@ -3,6 +3,8 @@
 #include "../../../ee_performance_overlay.h"
 #include "native_viewport.hpp"
 #include "native_deinterlace.hpp"
+#include "ordered_tile_bins.hpp"
+#include "vram_block_mask.hpp"
 // Native-only WebGPU backend adapted from ps2-web-recomp:SDBZ (MIT).
 // No PS2 runtime, browser, frontend, resource-pack, or font dependency.
 #include <webgpu/webgpu.h>
@@ -23,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -71,8 +74,8 @@ namespace {
 
 s_native_viewport g_present_viewport;
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kRasterDense, kBinTiles, kCompactTiles, kCoarseBins, kCompactTilesParallel, kTriangleSetup, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "raster", "bin_tiles", "compact_tiles", "coarse_bins", "compact_tiles_parallel", "triangle_setup"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -88,6 +91,38 @@ std::unordered_map<std::uint32_t, std::uint32_t> g_native_slot_by_texture;
 std::vector<int> g_native_slot_owner;
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
+constexpr std::uint32_t kGpuBinPrims = 512u;
+constexpr std::uint32_t kGpuBinTiles = 1024u;
+// Variable stride: one count plus the batch's primitive count per tile.
+// Reserve at most 1 MiB, appended to the decode buffer only in pilot mode.
+// Decode retains its full original capacity; bin storage is reused in
+// queue order after each raster dispatch.
+constexpr std::uint32_t kGpuBinWords = 256u * 1024u;
+constexpr std::uint32_t kGpuBinBase = kDecodedWords;
+// Active tile map followed by (x,y,z) indirect workgroup counts.
+constexpr std::uint32_t kGpuActiveBase = kGpuBinBase + kGpuBinWords;
+constexpr std::uint32_t kGpuIndirectBase = kGpuActiveBase + kGpuBinTiles;
+constexpr std::uint32_t kGpuCompactWords = kGpuBinTiles + 3u;
+// One coarse visibility flag per 4x4 tile group and 64-primitive chunk.
+// Bound by the existing fine tile and primitive limits.
+constexpr std::uint32_t kGpuCoarseBase = kGpuIndirectBase + 3u;
+constexpr std::uint32_t kGpuCoarseWords = kGpuBinTiles * ((kGpuBinPrims + 63u) / 64u);
+constexpr std::uint32_t kGpuTrianglePrims = 512u;
+constexpr std::uint32_t kGpuTriangleStride = 3u, kGpuTriangleCullStride = 13u;
+constexpr std::uint32_t kDeferredTriangle = 0x80000000u;
+bool g_gpu_binning = false, g_gpu_indirect = false, g_gpu_hierarchical = false;
+bool g_subgroup_requested = false, g_subgroup_supported = false, g_subgroup_compact = false;
+std::uint64_t g_subgroup_compactions = 0u;
+bool g_subgroup_coarse_requested = false, g_subgroup_coarse = false;
+std::uint64_t g_subgroup_coarse_dispatches = 0u;
+bool g_subgroup_fine_requested = false, g_subgroup_fine = false;
+std::uint64_t g_subgroup_fine_dispatches = 0u;
+std::uint32_t g_last_coarse_groups = 0u, g_last_coarse_chunks = 0u;
+bool g_gpu_triangle_setup = false, g_gpu_triangle_cull = false;
+std::uint32_t g_last_bin_tiles = 0u, g_last_bin_stride = 0u;
+std::uint32_t g_gpu_triangle_base = 0u;
+WGPUBuffer g_bin_indirect = nullptr;
+std::uint64_t g_indirect_rasters = 0u;
 
 Mode g_mode = Mode::off;
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
@@ -117,8 +152,24 @@ bool g_raster_lazy_setup = false;
 bool g_raster_early_depth = false;
 bool g_raster_bilinear_coords = false;
 bool g_raster_plot_address_cache = false;
+bool g_raster_resident = false, g_raster_resident_textured = false;
+std::uint64_t g_resident_batches = 0u, g_resident_textured_batches = 0u;
 bool g_raster_dense_workgroup = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
+constexpr std::uint32_t kResolveCacheBytes = 64u * 1024u;
+bool g_resolve_reuse = false;
+std::uint32_t g_resolve_cache_offset = 0u;
+std::vector<std::uint8_t> g_resolve_cache;
+s_resolve_reuse_stats g_resolve_reuse_stats{};
+
+void invalidate_resolve_cache()
+{
+    if (!g_resolve_cache.empty())
+    {
+        g_resolve_cache.clear();
+        ++g_resolve_reuse_stats.m_invalidations;
+    }
+}
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
@@ -211,6 +262,19 @@ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nu
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
+bool g_persistent_decode = false, g_persistent_clut = false;
+std::uint64_t g_persistent_clut_invalidations = 0u;
+constexpr std::uint32_t kPersistentSlots = 8u;
+constexpr std::uint32_t kPersistentSlotWords = 65536u;
+std::uint32_t g_persistent_base = 0u, g_persistent_next = 0u;
+std::uint64_t g_persistent_hits = 0u, g_persistent_misses = 0u, g_persistent_invalidations = 0u;
+struct s_persistent_decode
+{
+    bool m_valid = false;
+    std::array<std::uint32_t, 9> m_key{};
+    c_vram_block_mask m_blocks;
+};
+std::array<s_persistent_decode, kPersistentSlots> g_persistent_decodes{};
 std::uint64_t g_params_size = 0, g_data_size = 0;
 WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
@@ -221,6 +285,7 @@ struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
     std::uint32_t param;
+    bool indirect = false;
 };
 
 struct CommandInfo {
@@ -276,6 +341,20 @@ struct Arena {
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
 std::uint32_t g_clut_slot = 0, g_clut_loads = 0, g_texflushes = 0;
+bool g_clut_load_reuse = false;
+bool g_clut_reuse_valid = false;
+std::array<std::uint32_t, 8> g_clut_reuse_key{};
+c_vram_block_mask g_clut_reuse_blocks;
+s_clut_load_stats g_clut_load_stats{};
+
+void invalidate_clut_reuse()
+{
+    if (g_clut_reuse_valid)
+    {
+        g_clut_reuse_valid = false;
+        ++g_clut_load_stats.m_invalidations;
+    }
+}
 
 struct Image {
     bool active = false;
@@ -304,6 +383,8 @@ struct Batch {
     std::uint32_t texflushes = 0;
     int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
     Range fb_range, z_range;
+    c_vram_block_mask fb_blocks, z_blocks, texture_blocks;
+    bool fb_blocks_valid = false, z_blocks_valid = false, texture_blocks_valid = true;
 } g_batch;
 
 struct SetupCache {
@@ -313,16 +394,70 @@ struct SetupCache {
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
     Range tex;
+    c_vram_block_mask tex_blocks;
+    bool tex_blocks_valid = false;
 } g_setup_cache;
+
+// Independent pilots. Batch hazards are restricted to native scale;
+// supersampled render-page bookkeeping and feedback remain unchanged.
+bool g_block_upload_hazards = false;
+bool g_block_batch_hazards = false;
+bool g_block_feedback_hazards = false;
+s_block_feedback_stats g_block_feedback_stats{};
+std::vector<std::uint32_t> g_hazard_tables;
+// A set bit means the physical block may contain unequal samples.
+// Uniform uploads preserve a clear bit, but do not clear a dirty bit.
+bool g_uniform_copy = false, g_uniform_snapshot = false;
+s_uniform_snapshot_stats g_uniform_snapshot_stats{};
+c_vram_block_mask g_nonuniform_samples;
+s_uniform_copy_stats g_uniform_copy_stats{};
+
+void mark_nonuniform(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm,
+    std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1)
+{
+    if ((g_uniform_copy || g_uniform_snapshot) && g_scale > 1u &&
+        !g_nonuniform_samples.add_upload_rect(g_hazard_tables, bp, bw, psm, x0, y0, x1, y1))
+    {
+        g_nonuniform_samples.fill();
+    }
+}
+
+bool track_texture_blocks()
+{
+    return g_block_batch_hazards || g_block_feedback_hazards || g_raster_resident_textured;
+}
+
+bool track_batch_blocks()
+{
+    return track_texture_blocks() && g_scale == 1u;
+}
+
+// Only a complete disjointness proof can bypass legacy feedback rules.
+// Overlap or an unsupported format keeps the original policy, including
+// the existing same-word and cached framebuffer cases.
+bool feedback_disjoint(const Batch& batch, const c_vram_block_mask& texture, bool valid)
+{
+    return valid && batch.fb_blocks_valid &&
+        (!batch.zwrite || batch.z_blocks_valid) &&
+        !texture.intersects(batch.fb_blocks) &&
+        (!batch.zwrite || !texture.intersects(batch.z_blocks));
+}
 
 struct PreOp {
     bool clut = false;
     std::uint32_t rec[12] = {};
     Range range;
     std::uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0, image = 0;
+    std::unique_ptr<c_vram_block_mask> blocks;
 };
 
 bool uploads_overlap(const PreOp &a, const PreOp &b) {
+    if (g_block_upload_hazards && a.blocks && b.blocks)
+    {
+        // Physical dependencies take priority over the same-image and
+        // coordinate shortcuts: wrapping or a narrow stride may alias.
+        return a.blocks->intersects(*b.blocks);
+    }
     if (a.image && a.image == b.image) return false;
     if (!a.range.overlaps(b.range.lo, b.range.hi)) return false;
     if (a.rec[0] != b.rec[0] || a.rec[1] != b.rec[1] || a.rec[2] != b.rec[2]) return true;
@@ -334,8 +469,7 @@ std::vector<PreOp> g_pre;
 std::vector<Range> g_batch_reads;
 
 int g_tiles_per_row = 128;
-std::vector<std::uint32_t> g_tile_count(128 * 128), g_tile_fill(128 * 128);
-std::vector<std::uint32_t> g_touched;
+c_ordered_tile_bins g_tile_bins{128u};
 
 WGPUStringView view(const char *s) { return WGPUStringView{s, WGPU_STRLEN}; }
 
@@ -502,6 +636,27 @@ struct Span {
 std::vector<Span> g_spans;
 std::vector<std::uint32_t> g_span_start;
 
+// Deferred records retain raw vertex depths and the CPU area sign.
+void finish_triangle_setup(std::uint32_t* rec)
+{
+    const float x0 = u2f(rec[4]), y0 = u2f(rec[5]);
+    const float x1 = u2f(rec[6]), y1 = u2f(rec[7]);
+    const float x2 = u2f(rec[8]), y2 = u2f(rec[9]);
+    const float sg = (rec[27] & 1u) != 0u ? 1.0f : -1.0f;
+    const auto inclusive = [&](float ax, float ay, float bx, float by)
+    {
+        const float gx = (ay - by) * sg, gy = (bx - ax) * sg;
+        return gx > 0.0f || (gx == 0.0f && gy > 0.0f);
+    };
+    rec[27] = (inclusive(x1, y1, x2, y2) ? 1u : 0u) |
+        (inclusive(x2, y2, x0, y0) ? 2u : 0u) |
+        (inclusive(x0, y0, x1, y1) ? 4u : 0u);
+    rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(rec[25]) -
+        static_cast<std::int64_t>(rec[24])));
+    rec[26] = f2u(static_cast<float>(static_cast<std::int64_t>(rec[26]) -
+        static_cast<std::int64_t>(rec[24])));
+}
+
 void add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi) {
     const int sc = static_cast<int>(g_scale);
     const int tile = static_cast<int>(g_raster_tile);
@@ -624,12 +779,141 @@ struct Decode {
 };
 std::vector<Decode> g_decodes;
 
+void invalidate_persistent_decodes(const c_vram_block_mask* blocks = nullptr)
+{
+    if (!g_persistent_decode)
+    {
+        return;
+    }
+    for (auto& entry : g_persistent_decodes)
+    {
+        if (entry.m_valid && (!blocks || entry.m_blocks.intersects(*blocks)))
+        {
+            entry.m_valid = false;
+            ++g_persistent_invalidations;
+        }
+    }
+}
+
+// Only these formats read CLUT storage in the shader's convert().
+bool indexed_decode_format(std::uint32_t psm)
+{
+    switch (psm)
+    {
+    case PSMT8: case PSMT8H: case PSMT4: case PSMT4HL: case PSMT4HH:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void invalidate_persistent_clut_slot(std::uint32_t slot)
+{
+    if (!g_persistent_decode)
+    {
+        return;
+    }
+    if (!g_persistent_clut)
+    {
+        invalidate_persistent_decodes();
+        return;
+    }
+    for (auto& entry : g_persistent_decodes)
+    {
+        // Key word 3 is TPSM, word 8 is the CLUT slot (or the direct
+        // colour sentinel). The GPU load writes only its destination.
+        if (entry.m_valid && indexed_decode_format(entry.m_key[3]) &&
+            entry.m_key[8] == slot)
+        {
+            entry.m_valid = false;
+            ++g_persistent_invalidations;
+            ++g_persistent_clut_invalidations;
+        }
+    }
+}
+
+void invalidate_persistent_rect(std::uint32_t bp, std::uint32_t bw,
+    std::uint32_t psm, std::uint32_t x0, std::uint32_t y0,
+    std::uint32_t x1, std::uint32_t y1)
+{
+    if (!g_persistent_decode ||
+        std::none_of(g_persistent_decodes.begin(), g_persistent_decodes.end(),
+            [](const s_persistent_decode& entry) { return entry.m_valid; }))
+    {
+        return;
+    }
+    c_vram_block_mask blocks;
+    const bool valid = blocks.add_upload_rect(g_hazard_tables, bp, bw, psm, x0, y0, x1, y1);
+    invalidate_persistent_decodes(valid ? &blocks : nullptr);
+}
+
+// Slots used by the current batch cannot be replaced before its raster
+// dispatch. Across batches, GPU command order makes replacement safe.
+bool plan_persistent_decode(std::uint32_t* w, std::uint32_t setup,
+    std::uint32_t words, std::uint32_t& pinned)
+{
+    if (!g_persistent_decode || g_scale != 1u || words > kPersistentSlotWords)
+    {
+        return false;
+    }
+    const bool direct = g_persistent_clut && !indexed_decode_format(w[14]);
+    const std::array<std::uint32_t, 9> key{
+        w[0] & 32768u, w[12], w[13], w[14], w[15],
+        direct ? 0u : w[16], direct ? 0u : w[17], w[20],
+        direct ? 0xffffffffu : w[22]};
+    for (std::uint32_t i = 0u; i < kPersistentSlots; ++i)
+    {
+        if (g_persistent_decodes[i].m_valid && g_persistent_decodes[i].m_key == key)
+        {
+            pinned |= 1u << i;
+            w[24] = g_persistent_base + i * kPersistentSlotWords;
+            ++g_persistent_hits;
+            return true;
+        }
+    }
+    c_vram_block_mask blocks;
+    if (!blocks.add_upload_rect(g_hazard_tables, w[12], w[13], w[14], 0u, 0u,
+        (1u << (w[15] & 0xffu)) - 1u, (1u << (w[15] >> 8u)) - 1u))
+    {
+        return false;
+    }
+    std::uint32_t slot = kPersistentSlots;
+    for (std::uint32_t i = 0u; i < kPersistentSlots; ++i)
+    {
+        const auto candidate = (g_persistent_next + i) % kPersistentSlots;
+        if ((pinned & (1u << candidate)) == 0u)
+        {
+            if (slot == kPersistentSlots)
+            {
+                slot = candidate;
+            }
+            if (!g_persistent_decodes[candidate].m_valid)
+            {
+                slot = candidate;
+                break;
+            }
+        }
+    }
+    if (slot == kPersistentSlots)
+    {
+        return false;
+    }
+    g_persistent_next = (slot + 1u) % kPersistentSlots;
+    g_persistent_decodes[slot] = {true, key, blocks};
+    pinned |= 1u << slot;
+    w[24] = g_persistent_base + slot * kPersistentSlotWords;
+    g_decodes.push_back({setup, w[24], words});
+    ++g_persistent_misses;
+    return true;
+}
+
 void plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     if (!g_decode || prims <= kDecodePrims) return;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+    std::uint32_t pinned = 0u;
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
@@ -650,6 +934,7 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
+        if (plan_persistent_decode(w, i, words, pinned)) continue;
         if (g_decoded_used + words > kDecodedWords) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
         w[24] = g_decoded_used;
@@ -658,9 +943,46 @@ void plan_decodes(std::uint32_t prims) {
     }
 }
 
-std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run) {
+void batch_ranges();
+
+// Compact only a snapshot whose entire physical bounding span is
+// proven uniform. Include gaps between rows conservatively.
+std::uint32_t emit_snapshot(std::uint32_t lo, std::uint32_t hi,
+    std::uint32_t stride, std::uint32_t run, std::uint32_t rows,
+    std::uint32_t& uniform)
+{
+    uniform = 0u;
+    const std::uint32_t full_words = rows * run * g_scale * g_scale;
+    if (g_uniform_snapshot && g_scale > 1u)
+    {
+        ++g_uniform_snapshot_stats.m_candidates;
+        bool proven = lo < hi && hi <= kMemorySize / 4u;
+        if (proven)
+        {
+            for (std::uint32_t block = lo / 64u; block <= (hi - 1u) / 64u; ++block)
+            {
+                if (g_nonuniform_samples.contains(block))
+                {
+                    proven = false;
+                    break;
+                }
+            }
+        }
+        if (proven)
+        {
+            uniform = 1u;
+            ++g_uniform_snapshot_stats.m_admitted;
+            g_uniform_snapshot_stats.m_words_saved += full_words - rows * run;
+        }
+    }
+    const std::uint32_t words = uniform ? rows * run : full_words;
+    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run, uniform}));
+    return words;
+}
+
+std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi, std::uint32_t &stride, std::uint32_t &run, std::uint32_t& uniform) {
     Batch &b = g_batch;
-    lo = hi = stride = run = 0;
+    lo = hi = stride = run = uniform = 0;
     if (g_batch_reads.empty()) return 0;
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
@@ -668,6 +990,15 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     bool any = false;
     for (const Range &t : g_batch_reads) any = any || written(t);
     if (!any) return 0;
+    if (g_block_feedback_hazards && g_scale == 1u)
+    {
+        batch_ranges();
+        if (feedback_disjoint(b, b.texture_blocks, b.texture_blocks_valid))
+        {
+            ++g_block_feedback_stats.m_snapshot_candidates_skipped;
+            return 0;
+        }
+    }
     std::uint32_t pw, ph;
     page_size(b.fpsm, pw, ph);
     const int per_row = static_cast<int>(std::max<std::uint32_t>(1, b.fbw * 64 / pw));
@@ -712,18 +1043,14 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
             stride = static_cast<std::uint32_t>(per_row) * 2048u;
             const std::uint32_t rows = static_cast<std::uint32_t>(py1 - py0 + 1);
             hi = lo + (rows - 1) * stride + run;
-            const std::uint32_t words = rows * run * g_scale * g_scale;
-            dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
-            return words;
+            return emit_snapshot(lo, hi, stride, run, rows, uniform);
         }
     }
     lo = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.lo, kMemorySize) / 4);
     hi = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.hi, kMemorySize) / 4);
     if (hi <= lo) return 0;
     stride = run = hi - lo;
-    const std::uint32_t words = (hi - lo) * g_scale * g_scale;
-    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
-    return words;
+    return emit_snapshot(lo, hi, stride, run, 1u, uniform);
 }
 
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
@@ -735,6 +1062,72 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
     g_command_info.push_back({g_commands.size(), {prims, tiles, entries, snapshot, b.prims[1], first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
 }
 
+// Each pixel must own its full 32-bit colour/depth words for the whole
+// dispatch. Reject packed targets, narrow stride, wrapping, colour/depth
+// aliases and any texture access not proven physically disjoint.
+bool register_resident_batch(Batch& b, std::uint32_t prims)
+{
+    if (!g_raster_resident || g_scale != 1u || prims < 2u ||
+        b.fpsm != PSMCT32 || b.fbw == 0u ||
+        static_cast<std::uint32_t>(b.maxx) >= b.fbw * 64u)
+    {
+        return false;
+    }
+    const bool textured = !g_batch_reads.empty();
+    if (textured && !g_raster_resident_textured)
+    {
+        return false;
+    }
+    const auto fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (fb.hi > kMemorySize)
+    {
+        return false;
+    }
+    if (b.zte)
+    {
+        if (b.zpsm != PSMZ32)
+        {
+            return false;
+        }
+        const auto z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        if (z.hi > kMemorySize || fb.overlaps(z.lo, z.hi))
+        {
+            return false;
+        }
+    }
+    if (textured)
+    {
+        // The full nominal texture plus region clamp/repeat extent is
+        // included even for decoded/atlas textures. Inverted region clamp
+        // is undefined in WGSL, so fail closed for those setups.
+        for (std::size_t i = 0u; i < b.setups.size(); i += kSetupWords)
+        {
+            const auto* w = b.setups.data() + i;
+            if ((w[0] & 2u) == 0u)
+            {
+                continue;
+            }
+            for (std::uint32_t axis = 0u; axis < 2u; ++axis)
+            {
+                const auto mode = (w[7] >> (24u + axis * 2u)) & 3u;
+                const auto limits = w[18u + axis];
+                if (mode == 2u && (limits & 0x3ffu) > (limits >> 16u))
+                {
+                    return false;
+                }
+            }
+        }
+        batch_ranges();
+        if (!b.texture_blocks_valid || !b.fb_blocks_valid ||
+            b.texture_blocks.intersects(b.fb_blocks) ||
+            (b.zte && (!b.z_blocks_valid || b.texture_blocks.intersects(b.z_blocks))))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void flush_batch() {
     ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::webgpu_batch_cpu);
     Batch &b = g_batch;
@@ -743,66 +1136,160 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    g_touched.clear();
-    g_spans.clear();
-    g_span_start.resize(prims + 1);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        g_span_start[i] = static_cast<std::uint32_t>(g_spans.size());
-        add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
-        for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
-            const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t)
-                if (!g_tile_count[t]++) g_touched.push_back(t);
+    g_last_bin_tiles = 0u;
+    g_last_coarse_groups = 0u;
+    g_last_coarse_chunks = 0u;
+    const bool resident = register_resident_batch(b, prims);
+    if (resident)
+    {
+        ++g_resident_batches;
+        if (!g_batch_reads.empty())
+        {
+            ++g_resident_textured_batches;
         }
     }
-    g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
+    const auto triangle_stride = g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride;
+    std::uint32_t triangle_base = 0u;
+    if (g_gpu_triangle_setup && g_scale == 1u)
+    {
+        for (std::uint32_t i = 0u; i < prims; ++i)
+        {
+            auto* rec = b.prims.data() + i * kPrimWords;
+            if (rec[1] != 0u || (rec[27] & kDeferredTriangle) == 0u)
+            {
+                continue;
+            }
+            if (prims <= kGpuTrianglePrims)
+            {
+                triangle_base = g_gpu_triangle_base;
+                break;
+            }
+            finish_triangle_setup(rec);
+        }
+    }
     plan_decodes(prims);
     const std::uint32_t prim_offset = arena_append(b.prims.data(), b.prims.size() * 4);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
+    if (triangle_base != 0u)
+    {
+        dispatch_linear(kTriangleSetup, prims, push_params({prim_offset, prims, triangle_base, triangle_stride}));
+    }
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
-    std::uint32_t total = 0;
-    for (std::uint32_t t : g_touched) total += g_tile_count[t];
-    const std::uint32_t tiles = static_cast<std::uint32_t>(g_touched.size());
-    const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
-    const std::uint32_t list_offset = tile_offset + tiles * 2 + 2;
-    const std::uint32_t list_words = (total + 1) / 2;
-    std::uint32_t *grown = g_arena.grow(tiles * 2 + 2 + list_words);
-    if (list_words) grown[tiles * 2 + 2 + list_words - 1] = 0;
-    std::uint32_t cursor = 0;
-    for (std::uint32_t i = 0; i < tiles; ++i) {
-        const std::uint32_t t = g_touched[i];
-        grown[i * 2] = (t % static_cast<std::uint32_t>(g_tiles_per_row)) | ((t / static_cast<std::uint32_t>(g_tiles_per_row)) << 16);
-        grown[i * 2 + 1] = cursor;
-        g_tile_fill[t] = cursor;
-        cursor += g_tile_count[t];
-    }
-    grown[tiles * 2] = 0;
-    grown[tiles * 2 + 1] = cursor;
-    auto *halves = reinterpret_cast<unsigned char *>(grown + tiles * 2 + 2);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        const auto index = static_cast<std::uint16_t>(i);
-        for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
-            const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t) std::memcpy(halves + 2u * g_tile_fill[t]++, &index, 2);
+    const auto tile_x0 = static_cast<std::uint32_t>(b.minx) / g_raster_tile;
+    const auto tile_y0 = static_cast<std::uint32_t>(b.miny) / g_raster_tile;
+    const auto tile_width = static_cast<std::uint32_t>(b.maxx) / g_raster_tile - tile_x0 + 1u;
+    const auto tile_height = static_cast<std::uint32_t>(b.maxy) / g_raster_tile - tile_y0 + 1u;
+    const auto candidate_tiles = tile_width * tile_height;
+    const auto bin_stride = prims + 1u;
+    if (g_gpu_binning && g_scale == 1u && !g_raster_dense_workgroup &&
+        prims <= kGpuBinPrims && candidate_tiles <= kGpuBinTiles &&
+        candidate_tiles <= kGpuBinWords / bin_stride)
+    {
+        // Bounding-box or conservative edge binning; per-pixel coverage
+        // remains authoritative in either mode.
+        g_last_bin_tiles = candidate_tiles;
+        g_last_bin_stride = bin_stride;
+        const auto coarse_width = (tile_width + 3u) / 4u;
+        const auto coarse_height = (tile_height + 3u) / 4u;
+        const auto chunks = (prims + 63u) / 64u;
+        const auto bin_param = push_params({prim_offset, prims, tile_x0,
+            tile_y0, tile_width, candidate_tiles, g_raster_tile, kGpuBinBase, bin_stride,
+            g_gpu_hierarchical ? kGpuCoarseBase : 0u, coarse_width, chunks,
+            g_gpu_triangle_cull ? triangle_base : 0u});
+        if (g_gpu_hierarchical)
+        {
+            g_last_coarse_groups = coarse_width * coarse_height;
+            g_last_coarse_chunks = chunks;
+            g_commands.push_back({kCoarseBins, g_last_coarse_groups, chunks, bin_param});
+            if (g_subgroup_coarse)
+            {
+                ++g_subgroup_coarse_dispatches;
+            }
         }
+        g_commands.push_back({kBinTiles, candidate_tiles, 1u, bin_param});
+        if (g_subgroup_fine)
+        {
+            ++g_subgroup_fine_dispatches;
+        }
+        const auto subtiles = g_raster_tile / g_raster_workgroup;
+        if (g_gpu_indirect)
+        {
+            const auto compact_param = push_params({kGpuBinBase, bin_stride,
+                candidate_tiles, kGpuActiveBase, kGpuIndirectBase, subtiles * subtiles});
+            g_commands.push_back({g_gpu_hierarchical ? kCompactTilesParallel : kCompactTiles,
+                1u, 1u, compact_param});
+            if (g_subgroup_compact && g_gpu_hierarchical)
+            {
+                ++g_subgroup_compactions;
+            }
+        }
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform;
+        const auto snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi,
+            snapshot_stride, snapshot_run, snapshot_uniform);
+        const auto param = push_params({0u, prim_offset, setup_offset,
+            candidate_tiles, kGpuBinBase, snapshot_lo, snapshot_hi,
+            snapshot_stride, snapshot_run, g_gpu_indirect ? 2u : 1u,
+            tile_x0, tile_y0, tile_width, bin_stride, kGpuActiveBase, triangle_base, triangle_stride, resident ? 1u : 0u, snapshot_uniform});
+        // Exact entry count is GPU-resident; zero denotes unavailable in
+        // the existing command profile, not an empty tile list.
+        note_raster(prims, candidate_tiles, 0u, snapshot);
+        const auto groups = candidate_tiles * subtiles * subtiles;
+        g_commands.push_back({kRaster, std::min(groups, 1024u),
+            (groups + 1023u) / 1024u, param, g_gpu_indirect});
     }
-    for (std::uint32_t t : g_touched) g_tile_count[t] = 0;
-    std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run;
-    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run);
-    const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run});
-    note_raster(prims, tiles, total, snapshot);
-    // Dense lists with few tiles expose too few workgroups to the GPU.
-    // Keep the ordered lists and pixel ownership unchanged; only subdivide
-    // selected dispatches. Restrict the pilot to the original 16/16 path.
-    const bool dense = g_raster_dense_workgroup && g_raster_tile == 16u &&
-        g_raster_workgroup == 16u && tiles != 0u && tiles <= 32u &&
-        total >= tiles * 64u;
-    const std::uint32_t workgroup = dense ? 4u : g_raster_workgroup;
-    const std::uint32_t subtiles = g_raster_tile / workgroup;
-    const std::uint32_t groups = tiles * subtiles * subtiles;
-    g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
+    else
+    {
+        g_tile_bins.begin();
+        g_spans.clear();
+        g_span_start.resize(prims + 1);
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            g_span_start[i] = static_cast<std::uint32_t>(g_spans.size());
+            add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
+            for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
+                const Span &sp = g_spans[k];
+                g_tile_bins.count_span(sp.ty, sp.tx0, sp.tx1);
+            }
+        }
+        g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
+        const std::uint32_t total = g_tile_bins.entry_count();
+        const std::uint32_t tiles = g_tile_bins.tile_count();
+        const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
+        const std::uint32_t list_offset = tile_offset + g_tile_bins.header_words();
+        std::uint32_t *grown = g_arena.grow(g_tile_bins.storage_words());
+        g_tile_bins.write_headers(grown);
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            const auto index = static_cast<std::uint16_t>(i);
+            for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
+                const Span &sp = g_spans[k];
+                g_tile_bins.write_span(grown + g_tile_bins.header_words(), sp.ty, sp.tx0, sp.tx1, index);
+            }
+        }
+        std::uint32_t snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform;
+        const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run, snapshot_uniform);
+        const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi, snapshot_stride, snapshot_run,
+            0u, 0u, 0u, 0u, 0u, 0u, triangle_base, triangle_stride, resident ? 1u : 0u, snapshot_uniform});
+        note_raster(prims, tiles, total, snapshot);
+        // Dense lists with few tiles expose too few workgroups to the GPU.
+        // Keep the ordered lists and pixel ownership unchanged; only subdivide
+        // selected dispatches. Restrict the pilot to the original 16/16 path.
+        const bool dense = g_raster_dense_workgroup && g_raster_tile == 16u &&
+            g_raster_workgroup == 16u && tiles != 0u && tiles <= 32u &&
+            total >= tiles * 64u;
+        const std::uint32_t workgroup = dense ? 4u : g_raster_workgroup;
+        const std::uint32_t subtiles = g_raster_tile / workgroup;
+        const std::uint32_t groups = tiles * subtiles * subtiles;
+        g_commands.push_back({dense ? kRasterDense : kRaster, std::min(groups, 1024u), (groups + 1023u) / 1024u, param});
+    }
+    mark_nonuniform(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (b.zwrite)
+    {
+        mark_nonuniform(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    }
+    invalidate_persistent_rect(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (b.zwrite)
+    {
+        invalidate_persistent_rect(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    }
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
     b.prims.clear();
@@ -823,12 +1310,34 @@ void batch_ranges() {
     b.ry1 = b.maxy;
     b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     b.z_range = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    if (track_batch_blocks())
+    {
+        b.fb_blocks.clear();
+        b.z_blocks.clear();
+        b.fb_blocks_valid = b.fb_blocks.add_upload_rect(g_hazard_tables,
+            b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+        b.z_blocks_valid = b.z_blocks.add_upload_rect(g_hazard_tables,
+            b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    }
 }
 
-bool batch_conflict(const Range &r, bool clut) {
+bool batch_conflict(const PreOp &op) {
     Batch &b = g_batch;
     if (b.prims.empty()) return false;
     batch_ranges();
+    if (g_block_batch_hazards && g_scale == 1u && !op.clut)
+    {
+        // A pending upload may move before raster only if it cannot touch
+        // any framebuffer/depth access or any texture used by that batch.
+        // Unknown formats fail closed. CLUT and feedback keep legacy rules.
+        return !op.blocks || !b.fb_blocks_valid ||
+            (b.zte && !b.z_blocks_valid) || !b.texture_blocks_valid ||
+            op.blocks->intersects(b.fb_blocks) ||
+            (b.zte && op.blocks->intersects(b.z_blocks)) ||
+            op.blocks->intersects(b.texture_blocks);
+    }
+    const Range &r = op.range;
+    const bool clut = op.clut;
     if (b.fb_range.overlaps(r.lo, r.hi)) return true;
     if (b.zte && b.z_range.overlaps(r.lo, r.hi)) return true;
     if (!clut)
@@ -858,6 +1367,22 @@ void emit_pre() {
             if (!clut) {
                 records[(k - i) * 12 + 11] = total;
                 total += g_pre[k].rec[7];
+                const auto& op = g_pre[k];
+                if (op.blocks)
+                {
+                    invalidate_persistent_decodes(op.blocks.get());
+                }
+                else
+                {
+                    invalidate_persistent_rect(op.rec[0], op.rec[1], op.rec[2],
+                        op.x0, op.y0, op.x1, op.y1);
+                }
+            }
+            else
+            {
+                // Invalidate at command-encoding time, before the new
+                // slot content can be used by a subsequent decode.
+                invalidate_persistent_clut_slot(g_pre[k].rec[1]);
             }
         }
         if (clut) g_commands.push_back({kLoadClut, 1, 1, push_params({offset, count})});
@@ -872,9 +1397,23 @@ void emit_all() {
     flush_batch();
 }
 
-void queue_pre(const PreOp &op) {
-    if (batch_conflict(op.range, op.clut)) emit_all();
-    g_pre.push_back(op);
+void queue_pre(PreOp op) {
+    if (!op.clut)
+    {
+        invalidate_resolve_cache();
+    }
+    if (!op.clut && g_clut_reuse_valid)
+    {
+        c_vram_block_mask blocks;
+        const bool valid = blocks.add_upload_rect(g_hazard_tables, op.rec[0],
+            op.rec[1], op.rec[2], op.x0, op.y0, op.x1, op.y1);
+        if (!valid || blocks.intersects(g_clut_reuse_blocks))
+        {
+            invalidate_clut_reuse();
+        }
+    }
+    if (batch_conflict(op)) emit_all();
+    g_pre.push_back(std::move(op));
 }
 
 void submit(WGPUTextureView present_view);
@@ -929,7 +1468,16 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.y0 = im.dsay + first;
     op.y1 = im.dsay + last;
     op.image = im.id;
-    queue_pre(op);
+    if (g_block_upload_hazards || (g_block_batch_hazards && g_scale == 1u))
+    {
+        auto blocks = std::make_unique<c_vram_block_mask>();
+        if (blocks->add_upload_rect(g_hazard_tables, im.dbp, im.dbw, im.dpsm,
+            op.x0, op.y0, op.x1, op.y1))
+        {
+            op.blocks = std::move(blocks);
+        }
+    }
+    queue_pre(std::move(op));
     im.done += pixels;
     return used;
 }
@@ -1038,24 +1586,49 @@ void ensure_capacity() {
 bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
 {
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = view(kGsShader);
+    // The portable shader must not contain subgroup builtins or directives.
+    constexpr char marker[] = "// GS_SUBGROUP_EXTENSION";
+    const char* extension = std::strstr(kGsShader, marker);
+    if (!extension)
+    {
+        return false;
+    }
+    // wgpu-native v29 / Naga 29 exposes subgroup builtins through
+    // its native device feature, without the standard WGSL directive.
+    // The browser path uses the standard feature and extension.
+#ifdef __EMSCRIPTEN__
+    const std::string shader = (g_subgroup_compact || g_subgroup_coarse || g_subgroup_fine) ?
+        std::string("enable subgroups;\n") + kGsShader :
+        std::string(kGsShader, extension);
+#else
+    const std::string shader = (g_subgroup_compact || g_subgroup_coarse || g_subgroup_fine) ?
+        std::string(kGsShader) : std::string(kGsShader, extension);
+#endif
+    source.code = view(shader.c_str());
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
     for (int i = 0; i < kPipelines; ++i) {
-        if (i == kRasterDense && !g_raster_dense_workgroup)
+        if ((i == kRasterDense && !g_raster_dense_workgroup) ||
+            (i == kBinTiles && !g_gpu_binning) ||
+            (i == kCompactTiles && !g_gpu_indirect) ||
+            ((i == kCoarseBins || i == kCompactTilesParallel) && !g_gpu_hierarchical) ||
+            (i == kTriangleSetup && !g_gpu_triangle_setup))
         {
             continue;
         }
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
-        cd.compute.entryPoint = view(kEntryPoints[i]);
-        WGPUConstantEntry constants[7] = {
+        cd.compute.entryPoint = view(i == kCompactTilesParallel && g_subgroup_compact ?
+            "compact_tiles_subgroups" : i == kCoarseBins && g_subgroup_coarse ?
+            "coarse_bins_subgroups" : i == kBinTiles && g_subgroup_fine ?
+            "bin_tiles_subgroups" : kEntryPoints[i]);
+        WGPUConstantEntry constants[8] = {
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
             WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT,
-            WGPU_CONSTANT_ENTRY_INIT};
+            WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT};
         constants[0].key = view("SCALE");
         constants[0].value = static_cast<double>(scale);
         constants[1].key = view("RASTER_WORKGROUP");
@@ -1070,7 +1643,11 @@ bool make_scaled_pipelines(std::uint32_t scale, WGPUComputePipeline *pipelines)
         constants[5].value = g_raster_bilinear_coords ? 1.0 : 0.0;
         constants[6].key = view("RASTER_PLOT_ADDRESS_CACHE");
         constants[6].value = g_raster_plot_address_cache ? 1.0 : 0.0;
-        cd.compute.constantCount = (i == kRaster || i == kRasterDense) ? 7u : 1u;
+        constants[7].key = view("RASTER_RESIDENT");
+        constants[7].value = g_raster_resident ? 1.0 : 0.0;
+        cd.compute.constantCount = (i == kBinTiles || i == kCompactTiles ||
+            i == kCoarseBins || i == kCompactTilesParallel || i == kTriangleSetup) ? 0u :
+            (i == kRaster || i == kRasterDense) ? 8u : 1u;
         cd.compute.constants = constants;
         pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
         if (!pipelines[i])
@@ -1259,11 +1836,24 @@ bool profile_submit(WGPUTextureView present_view)
             writes.endOfPassWriteIndex = i * 2u + 1u;
             WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
             cd.timestampWrites = &writes;
+            if (c.indirect)
+            {
+                wgpuCommandEncoderCopyBufferToBuffer(enc, g_decoded,
+                    static_cast<std::uint64_t>(kGpuIndirectBase) * 4u, g_bin_indirect, 0u, 12u);
+            }
             WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
             wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
             const std::uint32_t offset = c.param * kParamStride;
             wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
-            wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+            if (c.indirect)
+            {
+                wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, g_bin_indirect, 0u);
+                ++g_indirect_rasters;
+            }
+            else
+            {
+                wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+            }
             wgpuComputePassEncoderEnd(pass);
             wgpuComputePassEncoderRelease(pass);
             ++g_dispatches[c.pipeline];
@@ -1364,23 +1954,61 @@ void submit(WGPUTextureView present_view = nullptr) {
     writes.beginningOfPassWriteIndex = measure ? query_index * 2u : 0u;
     writes.endOfPassWriteIndex = measure ? query_index * 2u + 1u : 1u;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-    if (measure) cd.timestampWrites = &writes;
+    const bool split = std::any_of(g_commands.begin(), g_commands.end(),
+        [](const Command& command) { return command.indirect; });
+    if (measure)
+    {
+        // An indirect argument copy must be outside the compute pass.
+        // Keep the regular timing interval spanning all compute passes.
+        if (split)
+        {
+            writes.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        }
+        cd.timestampWrites = &writes;
+    }
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     Pipeline current = kPipelines;
     ++g_submits;
     ++g_total_passes;
     for (const Command &c : g_commands) {
         ++g_dispatches[c.pipeline];
+        if (c.indirect)
+        {
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            wgpuCommandEncoderCopyBufferToBuffer(enc, g_decoded,
+                static_cast<std::uint64_t>(kGpuIndirectBase) * 4u, g_bin_indirect, 0u, 12u);
+            pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+            ++g_total_passes;
+            current = kPipelines;
+        }
         if (c.pipeline != current) {
             wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
             current = c.pipeline;
         }
         const std::uint32_t offset = c.param * kParamStride;
         wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
-        wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        if (c.indirect)
+        {
+            wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, g_bin_indirect, 0u);
+            ++g_indirect_rasters;
+        }
+        else
+        {
+            wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+        }
     }
     wgpuComputePassEncoderEnd(pass);
     wgpuComputePassEncoderRelease(pass);
+    if (measure && split)
+    {
+        writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        writes.endOfPassWriteIndex = query_index * 2u + 1u;
+        pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+        wgpuComputePassEncoderEnd(pass);
+        wgpuComputePassEncoderRelease(pass);
+        ++g_total_passes;
+    }
     if (measure) {
         auto& slot = g_timestamp_slots[query_index];
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, query_index * 2u, 2u,
@@ -1634,6 +2262,185 @@ void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *c
 
 Mode mode() { return g_mode; }
 
+std::uint64_t gpu_binning_dispatches()
+{
+    return g_dispatches[kBinTiles];
+}
+
+std::uint64_t gpu_indirect_dispatches()
+{
+    return g_indirect_rasters;
+}
+
+std::uint64_t gpu_coarse_binning_dispatches()
+{
+    return g_dispatches[kCoarseBins];
+}
+
+std::uint64_t gpu_parallel_compaction_dispatches()
+{
+    return g_dispatches[kCompactTilesParallel];
+}
+
+std::uint64_t gpu_triangle_setup_dispatches()
+{
+    return g_dispatches[kTriangleSetup];
+}
+
+std::uint64_t register_resident_batches()
+{
+    return g_resident_batches;
+}
+
+std::uint64_t register_resident_textured_batches()
+{
+    return g_resident_textured_batches;
+}
+
+s_clut_load_stats clut_load_stats()
+{
+    return g_clut_load_stats;
+}
+
+s_persistent_decode_stats persistent_decode_stats()
+{
+    return {g_persistent_hits, g_persistent_misses, g_persistent_invalidations,
+        g_persistent_clut_invalidations};
+}
+
+bool subgroup_compaction_active()
+{
+    return g_subgroup_compact;
+}
+
+std::uint64_t gpu_subgroup_compactions()
+{
+    return g_subgroup_compactions;
+}
+
+bool subgroup_coarse_active()
+{
+    return g_subgroup_coarse;
+}
+
+std::uint64_t gpu_subgroup_coarse_dispatches()
+{
+    return g_subgroup_coarse_dispatches;
+}
+
+bool subgroup_fine_active()
+{
+    return g_subgroup_fine;
+}
+
+std::uint64_t gpu_subgroup_fine_dispatches()
+{
+    return g_subgroup_fine_dispatches;
+}
+
+bool read_gpu_bin_lists(std::vector<std::vector<std::uint32_t>>& lists)
+{
+    lists.clear();
+    if (!g_gpu_binning || g_scale != 1u || g_last_bin_tiles == 0u)
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> words(g_last_bin_tiles * g_last_bin_stride);
+    if (!read_back(g_decoded, words.size() * 4u, words.data(),
+        static_cast<std::uint64_t>(kGpuBinBase) * 4u))
+    {
+        return false;
+    }
+    for (std::uint32_t tile = 0u; tile < g_last_bin_tiles; ++tile)
+    {
+        const auto* base = words.data() + tile * g_last_bin_stride;
+        if (base[0] >= g_last_bin_stride)
+        {
+            return false;
+        }
+        lists.emplace_back(base + 1u, base + 1u + base[0]);
+    }
+    return true;
+}
+
+bool read_gpu_coarse_flags(std::vector<std::uint32_t>& flags)
+{
+    flags.clear();
+    if (!g_gpu_hierarchical || g_scale != 1u || g_last_coarse_groups == 0u ||
+        g_last_coarse_chunks == 0u)
+    {
+        return false;
+    }
+    flags.resize(g_last_coarse_groups * g_last_coarse_chunks);
+    return read_back(g_decoded, flags.size() * 4u, flags.data(),
+        static_cast<std::uint64_t>(kGpuCoarseBase) * 4u);
+}
+
+bool read_gpu_active_tiles(std::vector<std::uint32_t>& active)
+{
+    active.clear();
+    if (!g_gpu_indirect || g_scale != 1u || g_last_bin_tiles == 0u)
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> words(g_last_bin_tiles * g_last_bin_stride);
+    std::array<std::uint32_t, 3> args{};
+    if (!read_back(g_decoded, words.size() * 4u, words.data(),
+            static_cast<std::uint64_t>(kGpuBinBase) * 4u) ||
+        !read_back(g_decoded, sizeof(args), args.data(),
+            static_cast<std::uint64_t>(kGpuIndirectBase) * 4u))
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> expected;
+    for (std::uint32_t tile = 0u; tile < g_last_bin_tiles; ++tile)
+    {
+        if (words[tile * g_last_bin_stride] != 0u)
+        {
+            expected.push_back(tile);
+        }
+    }
+    const auto subtiles = g_raster_tile / g_raster_workgroup;
+    if (args[0] != expected.size() * subtiles * subtiles || args[1] != 1u || args[2] != 1u)
+    {
+        return false;
+    }
+    active.resize(expected.size());
+    if (!active.empty() && !read_back(g_decoded, active.size() * 4u, active.data(),
+            static_cast<std::uint64_t>(kGpuActiveBase) * 4u))
+    {
+        return false;
+    }
+    return active == expected;
+}
+
+bool read_gpu_bin_counts(std::vector<std::uint32_t>& counts)
+{
+    counts.clear();
+    if (!g_gpu_triangle_cull || g_scale != 1u || g_last_bin_tiles == 0u)
+    {
+        return false;
+    }
+    // Diagnostic only: caller must already have flushed/submitted the
+    // last batch. Production raster never reads bin counts on the CPU.
+    std::vector<std::uint32_t> words(g_last_bin_tiles * g_last_bin_stride);
+    if (!read_back(g_decoded, words.size() * 4u, words.data(),
+        static_cast<std::uint64_t>(kGpuBinBase) * 4u))
+    {
+        return false;
+    }
+    for (std::uint32_t i = 0u; i < g_last_bin_tiles; ++i)
+    {
+        counts.push_back(words[i * g_last_bin_stride]);
+    }
+    return true;
+}
+
+s_block_feedback_stats block_feedback_stats()
+{
+    return g_block_feedback_stats;
+}
+
 bool change_render_scale(std::uint32_t scale);
 
 void apply_requested_render_scale()
@@ -1691,12 +2498,73 @@ bool init(Mode m) {
     limits.maxBufferSize = supported.maxBufferSize;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    const WGPUFeatureName timestamp_feature = WGPUFeatureName_TimestampQuery;
-    g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
-    if (g_timestamps) {
-        dd.requiredFeatureCount = 1;
-        dd.requiredFeatures = &timestamp_feature;
+    g_subgroup_requested = false;
+    if (const char* subgroup = std::getenv("PS2_GS_SUBGROUP_COMPACT"))
+    {
+        if (std::strcmp(subgroup, "1") == 0)
+        {
+            g_subgroup_requested = true;
+        }
+        else if (std::strcmp(subgroup, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_SUBGROUP_COMPACT (expected 0 or 1)\n");
+            return false;
+        }
     }
+    // The pinned native SDK maps wgt::Features::SUBGROUP to
+    // WGPUNativeFeature_Subgroup in both directions (src/conv.rs).
+#ifdef __EMSCRIPTEN__
+    constexpr auto subgroup_feature = WGPUFeatureName_Subgroups;
+#else
+    constexpr auto subgroup_feature =
+        static_cast<WGPUFeatureName>(WGPUNativeFeature_Subgroup);
+#endif
+    g_subgroup_coarse_requested = false;
+    if (const char* subgroup = std::getenv("PS2_GS_SUBGROUP_COARSE"))
+    {
+        if (std::strcmp(subgroup, "1") == 0)
+        {
+            g_subgroup_coarse_requested = true;
+        }
+        else if (std::strcmp(subgroup, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_SUBGROUP_COARSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_subgroup_fine_requested = false;
+    if (const char* subgroup = std::getenv("PS2_GS_SUBGROUP_FINE"))
+    {
+        if (std::strcmp(subgroup, "1") == 0)
+        {
+            g_subgroup_fine_requested = true;
+        }
+        else if (std::strcmp(subgroup, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_SUBGROUP_FINE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_subgroup_supported = wgpuAdapterHasFeature(adapter, subgroup_feature);
+    g_subgroup_fine = g_subgroup_fine_requested && g_subgroup_supported;
+    g_subgroup_fine_dispatches = 0u;
+    g_subgroup_compact = g_subgroup_requested && g_subgroup_supported;
+    g_subgroup_coarse = g_subgroup_coarse_requested && g_subgroup_supported;
+    g_subgroup_compactions = 0u;
+    g_subgroup_coarse_dispatches = 0u;
+    g_last_coarse_groups = 0u;
+    g_last_coarse_chunks = 0u;
+    std::array<WGPUFeatureName, 2> features{};
+    g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
+    if (g_timestamps)
+    {
+        features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
+    }
+    if (g_subgroup_compact || g_subgroup_coarse || g_subgroup_fine)
+    {
+        features[dd.requiredFeatureCount++] = subgroup_feature;
+    }
+    dd.requiredFeatures = features.data();
     dd.uncapturedErrorCallbackInfo.callback = on_error;
     bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
@@ -1821,6 +2689,36 @@ bool init(Mode m) {
         }
     }
     std::fprintf(stderr, "[gpu] raster plot_address_cache=%u\n", g_raster_plot_address_cache ? 1u : 0u);
+    g_raster_resident = false;
+    g_resident_batches = 0u;
+    if (const char* resident = std::getenv("PS2_GS_RASTER_RESIDENT"))
+    {
+        if (std::strcmp(resident, "1") == 0)
+        {
+            g_raster_resident = true;
+        }
+        else if (std::strcmp(resident, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_RASTER_RESIDENT (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_raster_resident_textured = false;
+    g_resident_textured_batches = 0u;
+    if (const char* textured = std::getenv("PS2_GS_RASTER_RESIDENT_TEXTURED"))
+    {
+        if (std::strcmp(textured, "1") == 0 && g_raster_resident)
+        {
+            g_raster_resident_textured = true;
+        }
+        else if (std::strcmp(textured, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_RASTER_RESIDENT_TEXTURED requires 0 or 1 with resident raster enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] raster resident=%u textured=%u (32-bit pilot)\n",
+        g_raster_resident ? 1u : 0u, g_raster_resident_textured ? 1u : 0u);
     g_raster_tile = 16u;
     if (const char* size = std::getenv("PS2_RASTER_TILE"))
     {
@@ -1841,24 +2739,279 @@ bool init(Mode m) {
     }
     std::fprintf(stderr, "[gpu] raster workgroup=%ux%u (%ux%u CPU tiles)\n",
         g_raster_workgroup, g_raster_workgroup, g_raster_tile, g_raster_tile);
+    g_gpu_binning = false;
+    if (const char* binning = std::getenv("PS2_GS_GPU_BINNING"))
+    {
+        if (std::strcmp(binning, "1") == 0)
+        {
+            g_gpu_binning = true;
+        }
+        else if (std::strcmp(binning, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_GPU_BINNING (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_gpu_indirect = false;
+    g_indirect_rasters = 0u;
+    if (const char* indirect = std::getenv("PS2_GS_GPU_INDIRECT"))
+    {
+        if (std::strcmp(indirect, "1") == 0 && g_gpu_binning)
+        {
+            g_gpu_indirect = true;
+        }
+        else if (std::strcmp(indirect, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_INDIRECT requires 0 or 1 with GPU binning enabled\n");
+            return false;
+        }
+    }
+    g_gpu_hierarchical = false;
+    if (const char* hierarchical = std::getenv("PS2_GS_GPU_HIERARCHICAL"))
+    {
+        if (std::strcmp(hierarchical, "1") == 0 && g_gpu_indirect)
+        {
+            g_gpu_hierarchical = true;
+        }
+        else if (std::strcmp(hierarchical, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_HIERARCHICAL requires 0 or 1 with GPU binning and indirect enabled\n");
+            return false;
+        }
+    }
+    if (g_subgroup_requested && !g_gpu_hierarchical)
+    {
+        std::fprintf(stderr, "PS2_GS_SUBGROUP_COMPACT requires hierarchical GPU binning\n");
+        return false;
+    }
+    if (g_subgroup_coarse_requested && !g_gpu_hierarchical)
+    {
+        std::fprintf(stderr, "PS2_GS_SUBGROUP_COARSE requires hierarchical GPU binning\n");
+        return false;
+    }
+    if (g_subgroup_fine_requested && !g_gpu_binning)
+    {
+        std::fprintf(stderr, "PS2_GS_SUBGROUP_FINE requires GPU binning\n");
+        return false;
+    }
+    std::fprintf(stderr, "[gpu] subgroup_fine requested=%u supported=%u active=%u\n",
+        g_subgroup_fine_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
+        g_subgroup_fine ? 1u : 0u);
+    std::fprintf(stderr, "[gpu] subgroup_coarse requested=%u supported=%u active=%u\n",
+        g_subgroup_coarse_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
+        g_subgroup_coarse ? 1u : 0u);
+    std::fprintf(stderr, "[gpu] subgroup_compact requested=%u supported=%u active=%u\n",
+        g_subgroup_requested ? 1u : 0u, g_subgroup_supported ? 1u : 0u,
+        g_subgroup_compact ? 1u : 0u);
+    g_gpu_triangle_setup = false;
+    if (const char* triangle = std::getenv("PS2_GS_GPU_TRIANGLE_SETUP"))
+    {
+        if (std::strcmp(triangle, "1") == 0)
+        {
+            g_gpu_triangle_setup = true;
+        }
+        else if (std::strcmp(triangle, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_GPU_TRIANGLE_SETUP (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_gpu_triangle_cull = false;
+    g_last_bin_tiles = 0u;
+    if (const char* cull = std::getenv("PS2_GS_GPU_TRIANGLE_CULL"))
+    {
+        if (std::strcmp(cull, "1") == 0 && g_gpu_triangle_setup && g_gpu_binning)
+        {
+            g_gpu_triangle_cull = true;
+        }
+        else if (std::strcmp(cull, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_GPU_TRIANGLE_CULL requires 0 or 1 with GPU triangle setup and binning enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gpu_triangle_setup=%u gpu_triangle_cull=%u (bounded native-scale pilot)\n",
+        g_gpu_triangle_setup ? 1u : 0u, g_gpu_triangle_cull ? 1u : 0u);
+    std::fprintf(stderr, "[gpu] gpu_binning=%u gpu_indirect=%u gpu_hierarchical=%u (bounded native-scale pilot)\n",
+        g_gpu_binning ? 1u : 0u, g_gpu_indirect ? 1u : 0u, g_gpu_hierarchical ? 1u : 0u);
+    g_uniform_snapshot = false;
+    g_uniform_snapshot_stats = {};
+    if (const char* option = std::getenv("PS2_GS_UNIFORM_SNAPSHOT"))
+    {
+        if (std::strcmp(option, "1") == 0)
+        {
+            g_uniform_snapshot = true;
+        }
+        else if (std::strcmp(option, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_UNIFORM_SNAPSHOT (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_uniform_copy = false;
+    g_nonuniform_samples.clear();
+    g_uniform_copy_stats = {};
+    if (const char* option = std::getenv("PS2_GS_UNIFORM_COPY"))
+    {
+        if (std::strcmp(option, "1") == 0)
+        {
+            g_uniform_copy = true;
+        }
+        else if (std::strcmp(option, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_UNIFORM_COPY (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_resolve_reuse = false;
+    g_resolve_cache.clear();
+    g_resolve_reuse_stats = {};
+    if (const char* reuse = std::getenv("PS2_GS_RESOLVE_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            g_resolve_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_RESOLVE_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
     g_scale = 1u;
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = static_cast<std::uint32_t>(std::clamp(std::atoi(scale), 1, 4));
     while (g_scale > 1 && (8ull << 20) * g_scale * g_scale > std::min(supported.maxBufferSize, supported.maxStorageBufferBindingSize)) --g_scale;
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_tiles_per_row = (2048 * static_cast<int>(g_scale) + static_cast<int>(g_raster_tile) - 1) /
         static_cast<int>(g_raster_tile);
-    g_tile_count.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
-    g_tile_fill.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
+    g_tile_bins.reset_grid(static_cast<std::uint32_t>(g_tiles_per_row));
     g_field_words = (1u << 19) * g_scale * g_scale;
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
+    g_block_upload_hazards = false;
+    if (const char* mode = std::getenv("PS2_GS_BLOCK_UPLOAD_HAZARDS"))
+    {
+        if (std::strcmp(mode, "1") == 0)
+        {
+            g_block_upload_hazards = true;
+        }
+        else if (std::strcmp(mode, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_UPLOAD_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_block_batch_hazards = false;
+    if (const char* mode = std::getenv("PS2_GS_BLOCK_BATCH_HAZARDS"))
+    {
+        if (std::strcmp(mode, "1") == 0)
+        {
+            g_block_batch_hazards = true;
+        }
+        else if (std::strcmp(mode, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_BATCH_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_block_feedback_hazards = false;
+    g_block_feedback_stats = {};
+    if (const char* feedback = std::getenv("PS2_GS_BLOCK_FEEDBACK_HAZARDS"))
+    {
+        if (std::strcmp(feedback, "1") == 0)
+        {
+            g_block_feedback_hazards = true;
+        }
+        else if (std::strcmp(feedback, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BLOCK_FEEDBACK_HAZARDS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] block_upload_hazards=%u block_batch_hazards=%u block_feedback_hazards=%u (batch/feedback native scale only)\n",
+        g_block_upload_hazards ? 1u : 0u, g_block_batch_hazards ? 1u : 0u,
+        g_block_feedback_hazards ? 1u : 0u);
+    g_clut_load_reuse = false;
+    g_clut_reuse_valid = false;
+    g_clut_load_stats = {};
+    if (const char* reuse = std::getenv("PS2_GS_CLUT_LOAD_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            g_clut_load_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_CLUT_LOAD_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    g_persistent_decode = false;
+    g_persistent_decodes = {};
+    g_persistent_next = 0u;
+    g_persistent_hits = g_persistent_misses = g_persistent_invalidations = 0u;
+    g_persistent_clut = false;
+    g_persistent_clut_invalidations = 0u;
+    if (const char* persistent = std::getenv("PS2_GS_PERSISTENT_DECODE"))
+    {
+        if (std::strcmp(persistent, "1") == 0)
+        {
+            g_persistent_decode = true;
+        }
+        else if (std::strcmp(persistent, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_PERSISTENT_DECODE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    if (const char* clut = std::getenv("PS2_GS_PERSISTENT_CLUT"))
+    {
+        if (std::strcmp(clut, "1") == 0 && g_persistent_decode)
+        {
+            g_persistent_clut = true;
+        }
+        else if (std::strcmp(clut, "0") != 0)
+        {
+            std::fprintf(stderr, "PS2_GS_PERSISTENT_CLUT requires 0 or 1 with persistent decode enabled\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] persistent_decode=%u persistent_clut=%u (bounded native-scale pilot)\n",
+        g_persistent_decode ? 1u : 0u, g_persistent_clut ? 1u : 0u);
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
+    if (g_block_upload_hazards || track_texture_blocks() || g_persistent_decode || g_clut_load_reuse || g_uniform_copy || g_uniform_snapshot)
+    {
+        g_hazard_tables = std::move(tables);
+    }
+    else
+    {
+        g_hazard_tables.clear();
+    }
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords) * 4, WGPUBufferUsage_Storage);
+    g_gpu_triangle_base = kDecodedWords +
+        (g_gpu_binning ? kGpuBinWords : 0u) +
+        (g_gpu_indirect ? kGpuCompactWords : 0u) +
+        (g_gpu_hierarchical ? kGpuCoarseWords : 0u);
+    g_persistent_base = g_gpu_triangle_base +
+        (g_gpu_triangle_setup ? kGpuTrianglePrims *
+            (g_gpu_triangle_cull ? kGpuTriangleCullStride : kGpuTriangleStride) : 0u);
+    g_decoded = make_buffer(static_cast<std::uint64_t>(g_persistent_base +
+        (g_persistent_decode ? kPersistentSlots * kPersistentSlotWords : 0u)) * 4u,
+        // Exact fine-bin diagnostics also read the buffer in direct
+        // GPU-binning mode, independently of indirect dispatch.
+        WGPUBufferUsage_Storage | (g_gpu_binning ? WGPUBufferUsage_CopySrc : 0u));
+    if (g_gpu_indirect)
+    {
+        g_bin_indirect = make_buffer(12u, WGPUBufferUsage_Indirect | WGPUBufferUsage_CopyDst);
+        if (!g_bin_indirect || !g_decoded)
+        {
+            return false;
+        }
+    }
     const std::uint64_t native_slot_bytes = static_cast<std::uint64_t>(kNativeAtlasPixels) * 4;
     const std::uint64_t native_limit = std::min(supported.maxBufferSize,
         supported.maxStorageBufferBindingSize);
@@ -1992,6 +3145,9 @@ void invalidate_native_atlases()
 }
 
 void draw(const State &st, const Vertex *v, int count) {
+    invalidate_resolve_cache();
+    // Initially reject all intervening raster work, even disjoint draws.
+    invalidate_clut_reuse();
     ee::c_runtime_profile_scope profile_scope(ee::e_runtime_profile_id::webgpu_draw_cpu);
     if (g_image.active && !g_image.pending.empty()) flush_image();
     bound_arena();
@@ -2012,6 +3168,14 @@ void draw(const State &st, const Vertex *v, int count) {
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
+            if (track_texture_blocks())
+            {
+                cache.tex_blocks.clear();
+                const auto umax = c_vram_block_mask::texture_axis_max(tw, (w[7] >> 24u) & 3u, w[18]);
+                const auto vmax = c_vram_block_mask::texture_axis_max(th, (w[7] >> 26u) & 3u, w[19]);
+                cache.tex_blocks_valid = cache.tex_blocks.add_upload_rect(g_hazard_tables,
+                    w[12], w[13], w[14], 0u, 0u, umax, vmax);
+            }
         }
     }
     const std::uint32_t *setup = cache.setup;
@@ -2041,16 +3205,15 @@ void draw(const State &st, const Vertex *v, int count) {
         const float xy[6] = {x0, y0, x1, y1, x2, y2};
         for (int i = 0; i < 6; ++i) rec[4 + i] = f2u(xy[i]);
         rec[10] = f2u(1.0f / area);
-        const float sg = area > 0.0f ? 1.0f : -1.0f;
-        const auto inclusive = [&](float ax, float ay, float bx, float by) {
-            const float gx = (ay - by) * sg, gy = (bx - ax) * sg;
-            return gx > 0.0f || (gx == 0.0f && gy > 0.0f);
-        };
-        rec[27] = (inclusive(x1, y1, x2, y2) ? 1u : 0u) | (inclusive(x2, y2, x0, y0) ? 2u : 0u) | (inclusive(x0, y0, x1, y1) ? 4u : 0u);
         for (int i = 0; i < 3; ++i) attrs(rec, i, v[i], fst, iip ? nullptr : &v[2]);
         rec[24] = v[0].z;
-        rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));
-        rec[26] = f2u(static_cast<float>(static_cast<std::int64_t>(v[2].z) - static_cast<std::int64_t>(v[0].z)));
+        rec[25] = v[1].z;
+        rec[26] = v[2].z;
+        rec[27] = kDeferredTriangle | (area > 0.0f ? 1u : 0u);
+        if (!g_gpu_triangle_setup || g_scale != 1u)
+        {
+            finish_triangle_setup(rec);
+        }
         break;
     }
     case 6: {
@@ -2120,7 +3283,12 @@ void draw(const State &st, const Vertex *v, int count) {
             const auto written = [&](const Range &t) { return t.overlaps(b.fb_range.lo, b.fb_range.hi) || (b.zwrite && t.overlaps(b.z_range.lo, b.z_range.hi)); };
             int rect[4];
             if (written(tex)) {
-                if (!texel_rect(setup, v, count, prim, fst, rect)) {
+                if (g_block_feedback_hazards && g_scale == 1u &&
+                    feedback_disjoint(b, cache.tex_blocks, cache.tex_blocks_valid))
+                {
+                    ++g_block_feedback_stats.m_draw_candidates_skipped;
+                }
+                else if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     emit_all();
                 } else {
                     const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
@@ -2143,6 +3311,11 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zte = false;
         b.zwrite = false;
         b.rx1 = -2;
+        if (track_texture_blocks())
+        {
+            b.texture_blocks.clear();
+            b.texture_blocks_valid = true;
+        }
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
@@ -2153,6 +3326,14 @@ void draw(const State &st, const Vertex *v, int count) {
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
+        if (track_texture_blocks() && (flags & 2u))
+        {
+            b.texture_blocks_valid = b.texture_blocks_valid && cache.tex_blocks_valid;
+            if (cache.tex_blocks_valid)
+            {
+                b.texture_blocks.merge(cache.tex_blocks);
+            }
+        }
     }
     if (flags & 2u) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
@@ -2206,6 +3387,8 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
 }
 
 void local_copy(const State &s) {
+    invalidate_resolve_cache();
+    invalidate_clut_reuse();
     flush_all();
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
@@ -2213,13 +3396,49 @@ void local_copy(const State &s) {
     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                         static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
-    const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
-                                            static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
-    const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                                             static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, static_cast<std::uint32_t>(pos >> 48) & 0x7FFu, w, h,
-                                             static_cast<std::uint32_t>(pos >> 59) & 3u});
-    dispatch_linear(kCopyRead, w * h * g_scale * g_scale, read);
-    dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
+    const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3fffu;
+    const std::uint32_t sbw = static_cast<std::uint32_t>(buf >> 16u) & 0x3fu;
+    const std::uint32_t spsm = static_cast<std::uint32_t>(buf >> 24u) & 0x3fu;
+    const std::uint32_t sx = static_cast<std::uint32_t>(pos) & 0x7ffu;
+    const std::uint32_t sy = static_cast<std::uint32_t>(pos >> 16u) & 0x7ffu;
+    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32u) & 0x3fffu;
+    const std::uint32_t dbw = static_cast<std::uint32_t>(buf >> 48u) & 0x3fu;
+    const std::uint32_t dpsm = static_cast<std::uint32_t>(buf >> 56u) & 0x3fu;
+    const std::uint32_t dx = static_cast<std::uint32_t>(pos >> 32u) & 0x7ffu;
+    const std::uint32_t dy = static_cast<std::uint32_t>(pos >> 48u) & 0x7ffu;
+    bool uniform = false;
+    if ((g_uniform_copy || g_uniform_snapshot) && g_scale > 1u)
+    {
+        if (g_uniform_copy)
+        {
+            ++g_uniform_copy_stats.m_candidates;
+        }
+        // Bound the pilot to full-word copies within one logical page
+        // at each end. No duplicate destination words or partial masks.
+        c_vram_block_mask source;
+        uniform = g_uniform_copy && spsm == PSMCT32 && dpsm == PSMCT32 && sbw != 0u && dbw != 0u &&
+            w <= 64u - (sx & 63u) && h <= 32u - (sy & 31u) &&
+            w <= 64u - (dx & 63u) && h <= 32u - (dy & 31u) &&
+            source.add_upload_rect(g_hazard_tables, sbp, sbw, spsm, sx, sy, sx + w - 1u, sy + h - 1u) &&
+            !source.intersects(g_nonuniform_samples);
+        if (uniform)
+        {
+            ++g_uniform_copy_stats.m_admitted;
+            g_uniform_copy_stats.m_source_words_saved +=
+                static_cast<std::uint64_t>(w) * h * (g_scale * g_scale - 1u);
+        }
+        else
+        {
+            mark_nonuniform(dbp, dbw, dpsm, dx, dy, dx + w - 1u, dy + h - 1u);
+        }
+    }
+    const std::uint32_t read = push_params({sbp, sbw, spsm, sx, sy, w, h, 0u, uniform ? 1u : 0u});
+    const std::uint32_t write = push_params({dbp, dbw, dpsm, dx, dy, w, h,
+        static_cast<std::uint32_t>(pos >> 59u) & 3u, uniform ? 1u : 0u});
+    const auto items = w * h * (uniform ? 1u : g_scale * g_scale);
+    dispatch_linear(kCopyRead, items, read);
+    dispatch_linear(kCopyWrite, items, write);
+    invalidate_persistent_decodes();
 }
 
 void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
@@ -2237,15 +3456,48 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     PreOp op;
     op.clut = true;
     const std::uint32_t rec[10] = {g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov};
+    ++g_clut_load_stats.m_requested;
+    const std::array<std::uint32_t, 8> key{rec[2], rec[3], rec[4], rec[5],
+        rec[6], rec[7], rec[8], rec[9]};
+    // With no pending raster work, a repeated identical load is idempotent:
+    // the shader inherits the entire current slot then replaces the same
+    // subset with unchanged source values. Reuse that current slot directly.
+    // Restrict the proof to native-scale PSMCT32 and indexed texture formats.
+    const bool eligible = g_clut_load_reuse && g_scale == 1u &&
+        cpsm == PSMCT32 && indexed_decode_format(psm) && g_batch.prims.empty();
+    if (eligible && g_clut_reuse_valid && key == g_clut_reuse_key)
+    {
+        ++g_clut_load_stats.m_eliminated;
+        return;
+    }
+    invalidate_clut_reuse();
     std::memcpy(op.rec, rec, sizeof rec);
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
-    queue_pre(op);
+    queue_pre(std::move(op));
     g_clut_slot = next;
     ++g_clut_loads;
+    ++g_clut_load_stats.m_executed;
+    if (eligible)
+    {
+        g_clut_reuse_blocks.clear();
+        const std::uint32_t entries = rec[6] != 0u ? 256u : 16u;
+        g_clut_reuse_valid = csm != 0u ?
+            g_clut_reuse_blocks.add_upload_rect(g_hazard_tables, cbp, cbw,
+                cpsm, cou * 16u, cov, cou * 16u + entries - 1u, cov) :
+            g_clut_reuse_blocks.add_upload_rect(g_hazard_tables, cbp, 1u,
+                cpsm, 0u, 0u, rec[6] != 0u ? 15u : 7u,
+                rec[6] != 0u ? 15u : 1u);
+        g_clut_reuse_key = key;
+    }
 }
 
-void texflush() { ++g_texflushes; }
+void texflush()
+{
+    ++g_texflushes;
+    invalidate_clut_reuse();
+    invalidate_persistent_decodes();
+}
 
 void flush() {
     if (g_mode == Mode::off) return;
@@ -2290,7 +3542,7 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
         g_pending.buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     }
     flush_all();
-    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
+    if (g_scale != 1) dispatch_linear(kResolve, bytes / 4, push_params({offset / 4, bytes / 4}));
     submit();
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     wgpuCommandEncoderCopyBufferToBuffer(enc, g_scale == 1 ? g_vram : g_scratch, offset, g_pending.buffer, 0, bytes);
@@ -2335,9 +3587,51 @@ bool download_checked(std::uint8_t *memory, std::uint32_t offset, std::uint32_t 
         submit();
         return read_back(g_vram, bytes, memory + offset, offset);
     }
-    dispatch_linear(kResolve, bytes / 4, push_params({offset / 4}));
+    // flush_all above materializes pending uploads before cache admission.
+    // The host cache is independent of scratch, which display and copies
+    // may overwrite. No asynchronous readback populates this cache.
+    if (g_resolve_reuse && bytes <= kResolveCacheBytes)
+    {
+        ++g_resolve_reuse_stats.m_requested;
+        if (offset >= g_resolve_cache_offset &&
+            static_cast<std::uint64_t>(offset) + bytes <=
+                static_cast<std::uint64_t>(g_resolve_cache_offset) + g_resolve_cache.size())
+        {
+            submit();
+            std::memcpy(memory + offset,
+                g_resolve_cache.data() + offset - g_resolve_cache_offset, bytes);
+            ++g_resolve_reuse_stats.m_hits;
+            return true;
+        }
+        ++g_resolve_reuse_stats.m_misses;
+    }
+    dispatch_linear(kResolve, bytes / 4, push_params({offset / 4, bytes / 4}));
     submit();
-    return read_back(g_scratch, bytes, memory + offset, offset);
+    if (!read_back(g_scratch, bytes, memory + offset, offset))
+    {
+        return false;
+    }
+    if (g_resolve_reuse && bytes <= kResolveCacheBytes)
+    {
+        g_resolve_cache.assign(memory + offset, memory + offset + bytes);
+        g_resolve_cache_offset = offset;
+    }
+    return true;
+}
+
+s_uniform_snapshot_stats uniform_snapshot_stats()
+{
+    return g_uniform_snapshot_stats;
+}
+
+s_uniform_copy_stats uniform_copy_stats()
+{
+    return g_uniform_copy_stats;
+}
+
+s_resolve_reuse_stats resolve_reuse_stats()
+{
+    return g_resolve_reuse_stats;
 }
 
 void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes)
@@ -2368,9 +3662,28 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+    invalidate_resolve_cache();
+    invalidate_clut_reuse();
     wait_idle();
+    invalidate_persistent_decodes();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
+    if (g_uniform_copy || g_uniform_snapshot)
+    {
+        g_nonuniform_samples.clear();
+        if (from == to && to > 1u && vram.size() == words * to)
+        {
+            for (std::size_t word = 0u; word < words; ++word)
+            {
+                const auto* samples = vram.data() + word * to;
+                if (std::any_of(samples + 1u, samples + to,
+                    [&](std::uint32_t sample) { return sample != samples[0]; }))
+                {
+                    g_nonuniform_samples.set(static_cast<std::uint32_t>(word / 64u));
+                }
+            }
+        }
+    }
     std::fill(std::begin(g_rendered), std::end(g_rendered), from == to && to > 1);
     if (from == to && vram.size() == words * to) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, vram.data(), vram.size() * 4);
@@ -2396,6 +3709,11 @@ void stats() {
         }
     }
     std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "[gpu] CLUT loads requested=%llu executed=%llu eliminated=%llu invalidations=%llu\n",
+        static_cast<unsigned long long>(g_clut_load_stats.m_requested),
+        static_cast<unsigned long long>(g_clut_load_stats.m_executed),
+        static_cast<unsigned long long>(g_clut_load_stats.m_eliminated),
+        static_cast<unsigned long long>(g_clut_load_stats.m_invalidations));
 }
 
 void configure_surface() {
@@ -2802,7 +4120,10 @@ bool change_render_scale(std::uint32_t scale)
 
     // Finish all old-scale draws and pending reads before replacing resources.
     // EE/IOP/game state is untouched; only the GPU sample grid is rebuilt.
+    invalidate_resolve_cache();
+    invalidate_clut_reuse();
     wait_idle();
+    invalidate_persistent_decodes();
     while (g_pending.busy && !g_pending.ready) pump();
     collect_download();
     for (Copy &copy : g_copies)
@@ -2835,14 +4156,16 @@ bool change_render_scale(std::uint32_t scale)
     g_vram = vram;
     g_scratch = scratch;
     g_readback = readback;
+    if ((g_uniform_copy || g_uniform_snapshot) && (g_scale == 1u || scale == 1u))
+    {
+        g_nonuniform_samples.clear();
+    }
     g_scale = scale;
     g_copy_words = (1u << 20) * scale * scale;
     g_field_words = (1u << 19) * scale * scale;
     g_tiles_per_row = (2048 * static_cast<int>(scale) + static_cast<int>(g_raster_tile) - 1) /
         static_cast<int>(g_raster_tile);
-    g_tile_count.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
-    g_tile_fill.assign(g_tile_count.size(), 0);
-    g_touched.clear();
+    g_tile_bins.reset_grid(static_cast<std::uint32_t>(g_tiles_per_row));
     for (int i = 0; i < kPipelines; ++i)
     {
         if (g_pipelines[i])

@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <utility>
 
 #if defined(_WIN32)
@@ -89,12 +91,19 @@ struct s_native_kick_context
     const t_vu1_code& m_data;
     std::vector<uint8_t>& m_path1;
     s_ee_vu1_issue m_issue{};
+    std::vector<uint32_t>* m_memo_kicks = nullptr;
 };
 
 uint32_t native_kick(void* context, uint32_t address)
 {
     auto& kick = *static_cast<s_native_kick_context*>(context);
     return c_ee_vu1::kick(kick.m_data, address, kick.m_path1, kick.m_issue) ? 1u : 0u;
+}
+uint32_t native_kick_shadow(void* context, uint32_t address)
+{
+    auto& kick = *static_cast<s_native_kick_context*>(context);
+    kick.m_memo_kicks->push_back(address);
+    return native_kick(context, address);
 }
 uint64_t native_efu(uint32_t index, uint32_t component, uint32_t x,
     uint32_t y, uint32_t z, uint32_t w)
@@ -108,6 +117,30 @@ uint64_t native_efu(uint32_t index, uint32_t component, uint32_t x,
     return (static_cast<uint64_t>(latency) << 32u) | value;
 }
 } // namespace
+
+c_ee_vu1_aot::c_ee_vu1_aot()
+{
+    const char* enabled = std::getenv("PS2_VU1_MEMO_SHADOW");
+    if (enabled != nullptr && std::strcmp(enabled, "1") == 0)
+    {
+        const char* targets = std::getenv("PS2_VU1_MEMO_TARGETS");
+        unsigned int pc0 = 0u, pc1 = 0u;
+        unsigned long long hash0 = 0u, hash1 = 0u;
+        char trailing = '\0';
+        if (targets != nullptr &&
+            std::sscanf(targets, "%4x:%16llx,%4x:%16llx%c", &pc0, &hash0, &pc1, &hash1, &trailing) == 4 &&
+            pc0 < c_ee_vu1::k_memory_size && pc1 < c_ee_vu1::k_memory_size &&
+            (pc0 & 7u) == 0u && (pc1 & 7u) == 0u && (pc0 != pc1 || hash0 != hash1))
+        {
+            m_memo_targets = {{{pc0, static_cast<uint64_t>(hash0)}, {pc1, static_cast<uint64_t>(hash1)}}};
+            m_memo_enabled = true;
+        }
+        else
+        {
+            std::fputs("VU1 memo shadow disabled: expected two pc:code_fnv1a64 targets\n", stderr);
+        }
+    }
+}
 
 c_ee_vu1_aot::~c_ee_vu1_aot()
 {
@@ -501,6 +534,31 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             // still count toward the same aggregate budget.
             const size_t path1_before = path1.size();
             s_native_kick_context kick{native_data, path1, {}};
+            // Limit to two exact matched program identities per backend.
+            // At most 256 MiB of stored key/output payload in total.
+            if (m_memo_enabled && !program.m_memo && m_memo_programs < m_memo_targets.size() &&
+                std::find(m_memo_targets.begin(), m_memo_targets.end(),
+                    std::pair<uint32_t, uint64_t>{pc, program.m_code_hash}) != m_memo_targets.end())
+            {
+                program.m_memo = std::make_unique<s_vu1_memo_profile>();
+                ++m_memo_programs;
+            }
+            auto* memo = program.m_memo.get();
+            struct s_memo_observation
+            {
+                std::string m_full, m_data;
+                std::vector<uint32_t> m_kicks;
+            };
+            std::optional<s_memo_observation> observation;
+            if (memo != nullptr)
+            {
+                const auto start = c_vu1_memo_shadow::t_clock::now();
+                observation.emplace();
+                observation->m_full = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, true);
+                observation->m_data = c_vu1_memo_shadow::input(state, data, top, itop, path1_before, false);
+                kick.m_memo_kicks = &observation->m_kicks;
+                memo->m_snapshot_ns += c_vu1_memo_shadow::elapsed(start);
+            }
             std::array<uint32_t, 128> vf{};
             static_assert(sizeof(vf) == sizeof(next.m_vf), "VF ABI");
             std::memcpy(vf.data(), next.m_vf.data(), sizeof(vf));
@@ -529,7 +587,7 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             };
             steps = program.m_entry(next.m_vi.data(), &next.m_i,
                 &next.m_tpc, top, itop, vf.data(), &next.m_q, &next.m_mac,
-                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, native_kick, &kick,
+                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, memo != nullptr ? native_kick_shadow : native_kick, &kick,
                 &next.m_p, &next.m_r, native_efu, &next.m_acc_overflow_mask);
             if (steps < 2u || steps > c_ee_vu1::k_max_steps ||
                 cycles < steps || cycles > steps * 64u ||
@@ -546,6 +604,10 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
                 path1.resize(path1_before);
                 reason = e_vu1_aot_fallback::native_rejected;
                 finish_attempt();
+                if (memo != nullptr)
+                {
+                    ++memo->m_rejected;
+                }
                 break;
             }
             std::memcpy(next.m_vf.data(), vf.data(), sizeof(vf));
@@ -562,6 +624,16 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             ++m_native_runs;
             m_native_pairs += steps;
             finish_attempt();
+            if (memo != nullptr)
+            {
+                const auto start = c_vu1_memo_shadow::t_clock::now();
+                const auto result = c_vu1_memo_shadow::output(state, data, steps, cycles,
+                    last_pc, observation->m_kicks, path1, path1_before);
+                memo->m_output_ns += c_vu1_memo_shadow::elapsed(start);
+                const uint64_t native_ns = profiled ? compiled.m_exclusive_ns - before : 0u;
+                memo->m_full.observe(std::move(observation->m_full), result, native_ns);
+                memo->m_data_only.observe(std::move(observation->m_data), result, native_ns);
+            }
             ++program.m_native_runs;
             program.m_native_pairs += steps;
             return true;
@@ -652,6 +724,18 @@ void c_ee_vu1_aot::write_json(FILE* output) const
                     static_cast<unsigned long long>(mul_profile[0]),
                     static_cast<unsigned long long>(mul_profile[1]),
                     static_cast<unsigned long long>(mul_profile[2]));
+            }
+            if (program.m_memo)
+            {
+                const auto& memo = *program.m_memo;
+                std::fprintf(output, ",\"memo_shadow\":{\"snapshot_ns\":%llu,\"output_ns\":%llu,\"rejected\":%llu,\"full\":",
+                    static_cast<unsigned long long>(memo.m_snapshot_ns),
+                    static_cast<unsigned long long>(memo.m_output_ns),
+                    static_cast<unsigned long long>(memo.m_rejected));
+                memo.m_full.write_json(output);
+                std::fputs(",\"data_only\":", output);
+                memo.m_data_only.write_json(output);
+                std::fputc('}', output);
             }
             std::fputc('}', output);
             first = false;

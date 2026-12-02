@@ -21,6 +21,7 @@ static void print_usage(const char* argv0)
         "  --opt-level=N       IR optimisations 0-3 (default 0):\n"
         "                        0/1 safe baseline, 2 +CSE, 3 +dead-temp\n"
 
+        "  --execution-pilots=N  Isolated source lowering mask (1 COP1, 2 VU0, 4 accounting)\n"
         "  --discovery-cache=FILE   Reuse matching full-ELF discovery for explicit entries\n"
         "  --serve-reconstruction  Persistent isolated batch session (ELF only)\n"
         "  -h, --help          Show this help\n",
@@ -201,6 +202,17 @@ int main(int argc, char** argv)
         }
         if (arg.compare(0, 18, "--discovery-cache=") == 0) {
             opts.discovery_cache_path = arg.substr(18);
+            continue;
+        }
+        if (arg.starts_with("--execution-pilots="))
+        {
+            const std::string value = arg.substr(sizeof("--execution-pilots=") - 1u);
+            if (value.size() != 1u || value[0] < '0' || value[0] > '7')
+            {
+                std::fprintf(stderr, "invalid execution pilot mask\n");
+                return 2;
+            }
+            opts.execution_pilots = static_cast<uint32_t>(value[0] - '0');
             continue;
         }
         if (arg.compare(0, 12, "--opt-level=") == 0) {

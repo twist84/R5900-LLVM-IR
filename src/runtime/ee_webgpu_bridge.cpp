@@ -101,6 +101,63 @@ bool c_ee_webgpu_bridge::init()
         }
     }
     std::fprintf(stderr, "[gpu] gs packed_direct=%u\n", m_packed_direct ? 1u : 0u);
+    m_state_write_reuse = false;
+    if (const char* reuse = std::getenv("PS2_GS_STATE_WRITE_REUSE"))
+    {
+        if (std::strcmp(reuse, "1") == 0)
+        {
+            m_state_write_reuse = true;
+        }
+        else if (std::strcmp(reuse, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_STATE_WRITE_REUSE (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs state_write_reuse=%u\n",
+        m_state_write_reuse ? 1u : 0u);
+    m_vertex_pairs = false;
+    if (const char* pairs = std::getenv("PS2_GS_VERTEX_PAIRS"))
+    {
+        if (std::strcmp(pairs, "1") == 0)
+        {
+            m_vertex_pairs = true;
+        }
+        else if (std::strcmp(pairs, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_VERTEX_PAIRS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs vertex_pairs=%u\n", m_vertex_pairs ? 1u : 0u);
+    m_vertex_triplets = false;
+    if (const char* triplets = std::getenv("PS2_GS_VERTEX_TRIPLETS"))
+    {
+        if (std::strcmp(triplets, "1") == 0)
+        {
+            m_vertex_triplets = true;
+        }
+        else if (std::strcmp(triplets, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_VERTEX_TRIPLETS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs vertex_triplets=%u\n", m_vertex_triplets ? 1u : 0u);
+    m_bulk_positions = false;
+    if (const char* bulk = std::getenv("PS2_GS_BULK_POSITIONS"))
+    {
+        if (std::strcmp(bulk, "1") == 0)
+        {
+            m_bulk_positions = true;
+        }
+        else if (std::strcmp(bulk, "0") != 0)
+        {
+            std::fprintf(stderr, "invalid PS2_GS_BULK_POSITIONS (expected 0 or 1)\n");
+            return false;
+        }
+    }
+    std::fprintf(stderr, "[gpu] gs bulk_positions=%u\n", m_bulk_positions ? 1u : 0u);
     // Native WebGPU compute mode, no window, SDL, JavaScript, or browser.
     m_ready = ps2::gs::gpu::init(ps2::gs::gpu::Mode::primary);
     if (m_ready)
@@ -109,6 +166,13 @@ bool c_ee_webgpu_bridge::init()
         m_state.q = 1.0f;
         m_clut_cbp0 = m_clut_cbp1 = 0xffffffffu;
         ++ps2::gs::g_setup_generation;
+        if (const char* path = std::getenv("PS2_GS_CAPTURE"))
+        {
+            if (!m_capture.open(path))
+            {
+                std::fprintf(stderr, "GS capture unavailable: %s\n", path);
+            }
+        }
     }
     return m_ready;
 }
@@ -290,6 +354,51 @@ void c_ee_webgpu_bridge::refresh_clut(uint64_t tex0)
 void c_ee_webgpu_bridge::register_write(uint32_t reg, uint64_t value)
 {
     auto& s = m_state;
+    // Pure state assignments can skip setup invalidation if unchanged.
+    // Never admit PRIM, TEX0/TEX2, TEXFLUSH, TRXDIR, HWREG or unknown
+    // registers: their ordering or side effects are not value-equivalent.
+    if (m_state_write_reuse)
+    {
+        uint64_t* destination = nullptr;
+        switch (reg)
+        {
+        case 0x08u: case 0x09u: destination = &s.ctx[reg - 0x08u].clamp; break;
+        case 0x14u: case 0x15u: destination = &s.ctx[reg - 0x14u].tex1; break;
+        case 0x18u: case 0x19u: destination = &s.ctx[reg - 0x18u].xyoffset; break;
+        case 0x1au: destination = &s.prmodecont; break;
+        case 0x1bu: destination = &s.prmode; break;
+        case 0x1cu: destination = &s.texclut; break;
+        case 0x22u: destination = &s.scanmsk; break;
+        case 0x34u: case 0x35u: destination = &s.ctx[reg - 0x34u].miptbp1; break;
+        case 0x36u: case 0x37u: destination = &s.ctx[reg - 0x36u].miptbp2; break;
+        case 0x3bu: destination = &s.texa; break;
+        case 0x3du: destination = &s.fogcol; break;
+        case 0x40u: case 0x41u: destination = &s.ctx[reg - 0x40u].scissor; break;
+        case 0x42u: case 0x43u: destination = &s.ctx[reg - 0x42u].alpha; break;
+        case 0x44u: destination = &s.dimx; break;
+        case 0x45u: destination = &s.dthe; break;
+        case 0x46u: destination = &s.colclamp; break;
+        case 0x47u: case 0x48u: destination = &s.ctx[reg - 0x47u].test; break;
+        case 0x49u: destination = &s.pabe; break;
+        case 0x4au: case 0x4bu: destination = &s.ctx[reg - 0x4au].fba; break;
+        case 0x4cu: case 0x4du: destination = &s.ctx[reg - 0x4cu].frame; break;
+        case 0x4eu: case 0x4fu: destination = &s.ctx[reg - 0x4eu].zbuf; break;
+        default: break;
+        }
+        if (destination != nullptr)
+        {
+            ++m_state_write_stats.m_candidates;
+            if (*destination == value)
+            {
+                ++m_state_write_stats.m_eliminated;
+                return;
+            }
+            *destination = value;
+            ++ps2::gs::g_setup_generation;
+            return;
+        }
+    }
+
     // This mirrors the original reference GS register dispatch.
     // Only vertex/color/texture-coordinate writes preserve setup cache.
     switch (reg)
@@ -521,6 +630,11 @@ void c_ee_webgpu_bridge::consume(
     const s_ee_gif_event* events, size_t count,
     const uint8_t* data, uint32_t qwc)
 {
+    // Capture on the sole producer, before either synchronous or async delivery.
+    if (m_capture.active() && !m_capture.batch(events, count, data, qwc))
+    {
+        std::fprintf(stderr, "GS capture stopped: invalid batch, size limit or I/O error\n");
+    }
     if (m_worker == nullptr)
     {
         consume_now(events, count, data, qwc);
@@ -556,6 +670,253 @@ void c_ee_webgpu_bridge::consume(
     m_host_failed = true;
 }
 
+void c_ee_webgpu_bridge::vertex_coordinate(const s_ee_gif_event& coordinate)
+{
+    if (coordinate.m_register == 0x02u)
+    {
+        m_state.st = coordinate.m_word0;
+        if (coordinate.m_type == e_ee_gif_event_type::packed)
+        {
+            m_state.q = float_bits(static_cast<uint32_t>(coordinate.m_word1));
+        }
+    }
+    else if (coordinate.m_type == e_ee_gif_event_type::packed)
+    {
+        m_state.uv = (coordinate.m_word0 & 0x3fffu) |
+            ((coordinate.m_word0 >> 16u) & 0x3fff0000u);
+    }
+    else
+    {
+        m_state.uv = coordinate.m_word0;
+    }
+}
+
+bool c_ee_webgpu_bridge::try_vertex_pair(
+    const s_ee_gif_event& color, const s_ee_gif_event& position,
+    const s_ee_gif_event* coordinate, bool coordinate_first)
+{
+    // Only adjacent same-encoding vertex attributes are admitted.
+    // Validate the entire sequence before mutating any renderer state.
+    // Never cross a tag, PRE, image, register side effect or batch boundary.
+    if (color.m_register != 0x01u || color.m_type != position.m_type)
+    {
+        return false;
+    }
+    const auto reg = position.m_register;
+    if (reg != 0x04u && reg != 0x05u && reg != 0x0cu && reg != 0x0du)
+    {
+        return false;
+    }
+    if (coordinate != nullptr &&
+        (coordinate->m_type != color.m_type ||
+            (coordinate->m_register != 0x02u && coordinate->m_register != 0x03u)))
+    {
+        return false;
+    }
+    if (color.m_type != e_ee_gif_event_type::packed &&
+        color.m_type != e_ee_gif_event_type::reglist)
+    {
+        return false;
+    }
+    if (coordinate != nullptr && coordinate_first)
+    {
+        vertex_coordinate(*coordinate);
+    }
+    const bool fog = reg == 0x04u || reg == 0x0cu;
+    if (color.m_type == e_ee_gif_event_type::packed)
+    {
+        uint32_t qbits = 0u;
+        std::memcpy(&qbits, &m_state.q, sizeof(qbits));
+        m_state.rgbaq = (color.m_word0 & 0xffu) |
+            ((color.m_word0 >> 24u) & 0xff00u) |
+            ((color.m_word1 & 0xffu) << 16u) |
+            ((color.m_word1 >> 8u) & 0xff000000u) |
+            (static_cast<uint64_t>(qbits) << 32u);
+        // Packed STQ updates the Q latch, not the already written RGBAQ.
+        if (coordinate != nullptr && !coordinate_first)
+        {
+            vertex_coordinate(*coordinate);
+        }
+        const auto low = position.m_word0;
+        const auto high = position.m_word1;
+        const auto z = static_cast<uint32_t>(high);
+        vertex(static_cast<uint32_t>(low) & 0xffffu,
+            static_cast<uint32_t>(low >> 32u) & 0xffffu,
+            fog ? (z >> 4u) & 0xffffffu : z,
+            fog ? static_cast<uint8_t>(high >> 36u) :
+                static_cast<uint8_t>(m_state.fog >> 56u),
+            (reg == 0x04u || reg == 0x05u) && ((high >> 47u) & 1u) == 0u);
+        if (coordinate != nullptr)
+        {
+            ++m_vertex_triplet_stats.m_packed;
+        }
+        else
+        {
+            ++m_vertex_pair_stats.m_packed;
+        }
+        return true;
+    }
+    if (color.m_type == e_ee_gif_event_type::reglist)
+    {
+        m_state.rgbaq = color.m_word0;
+        if (coordinate != nullptr && !coordinate_first)
+        {
+            vertex_coordinate(*coordinate);
+        }
+        const auto value = position.m_word0;
+        const auto z = static_cast<uint32_t>(value >> 32u);
+        vertex(static_cast<uint32_t>(value) & 0xffffu,
+            static_cast<uint32_t>(value >> 16u) & 0xffffu,
+            fog ? z & 0xffffffu : z,
+            fog ? static_cast<uint8_t>(value >> 56u) :
+                static_cast<uint8_t>(m_state.fog >> 56u),
+            reg == 0x04u || reg == 0x05u);
+        if (coordinate != nullptr)
+        {
+            ++m_vertex_triplet_stats.m_reglist;
+        }
+        else
+        {
+            ++m_vertex_pair_stats.m_reglist;
+        }
+        return true;
+    }
+    return false;
+}
+
+template<uint32_t primitive, bool packed>
+void c_ee_webgpu_bridge::assemble_positions(const s_ee_gif_event* events, size_t count)
+{
+    // The admitted run contains no writes to these attribute latches.
+    // Keep the existing queue and draw calls, including all GPU hazards.
+    auto& s = m_state;
+    ps2::gs::Vertex common{};
+    common.r = static_cast<uint8_t>(s.rgbaq);
+    common.g = static_cast<uint8_t>(s.rgbaq >> 8u);
+    common.b = static_cast<uint8_t>(s.rgbaq >> 16u);
+    common.a = static_cast<uint8_t>(s.rgbaq >> 24u);
+    common.q = float_bits(static_cast<uint32_t>(s.rgbaq >> 32u));
+    common.s = float_bits(static_cast<uint32_t>(s.st));
+    common.t = float_bits(static_cast<uint32_t>(s.st >> 32u));
+    common.u = static_cast<uint32_t>(s.uv) & 0x3fffu;
+    common.v = static_cast<uint32_t>(s.uv >> 16u) & 0x3fffu;
+    const auto fog_latch = static_cast<uint8_t>(s.fog >> 56u);
+    constexpr int needed = primitive == 0u || primitive == 7u ? 1 :
+        primitive == 1u || primitive == 2u || primitive == 6u ? 2 : 3;
+
+    for (size_t i = 0u; i < count; ++i)
+    {
+        const auto& e = events[i];
+        const auto reg = e.m_register;
+        const bool fog = reg == 4u || reg == 12u;
+        bool draw = reg == 4u || reg == 5u;
+        if (s.count >= 3)
+        {
+            s.count = 2;
+        }
+        auto& v = s.queue[s.count++];
+        v = common;
+        v.x = static_cast<uint32_t>(e.m_word0) & 0xffffu;
+        if constexpr (packed)
+        {
+            v.y = static_cast<uint32_t>(e.m_word0 >> 32u) & 0xffffu;
+            const auto z = static_cast<uint32_t>(e.m_word1);
+            v.z = fog ? (z >> 4u) & 0xffffffu : z;
+            v.f = fog ? static_cast<uint8_t>(e.m_word1 >> 36u) : fog_latch;
+            draw = draw && ((e.m_word1 >> 47u) & 1u) == 0u;
+        }
+        else
+        {
+            v.y = static_cast<uint32_t>(e.m_word0 >> 16u) & 0xffffu;
+            const auto z = static_cast<uint32_t>(e.m_word0 >> 32u);
+            v.z = fog ? z & 0xffffffu : z;
+            v.f = fog ? static_cast<uint8_t>(e.m_word0 >> 56u) : fog_latch;
+        }
+        if (s.count < needed)
+        {
+            continue;
+        }
+        if constexpr (primitive != 7u)
+        {
+            if (draw)
+            {
+                ps2::gs::gpu::draw(s, s.queue, needed);
+                ++m_draw_count;
+            }
+        }
+        if constexpr (primitive == 2u)
+        {
+            s.queue[0] = s.queue[1];
+            s.count = 1;
+        }
+        else if constexpr (primitive == 4u)
+        {
+            s.queue[0] = s.queue[1];
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+        }
+        else if constexpr (primitive == 5u)
+        {
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+        }
+        else
+        {
+            s.count = 0;
+        }
+    }
+}
+
+size_t c_ee_webgpu_bridge::try_position_run(const s_ee_gif_event* events, size_t count)
+{
+    const auto type = events[0].m_type;
+    if (type != e_ee_gif_event_type::packed && type != e_ee_gif_event_type::reglist)
+    {
+        return 0u;
+    }
+    constexpr size_t max_run = 64u;
+    const size_t limit = std::min(count, max_run);
+    size_t run = 0u;
+    for (; run < limit; ++run)
+    {
+        const auto& e = events[run];
+        const auto reg = e.m_register;
+        if (e.m_type != type || (reg != 4u && reg != 5u && reg != 12u && reg != 13u))
+        {
+            break;
+        }
+    }
+    if (run < 2u)
+    {
+        return 0u;
+    }
+    const auto dispatch = [&]<bool packed>()
+    {
+        switch (m_state.prim & 7u)
+        {
+        case 0u: assemble_positions<0u, packed>(events, run); break;
+        case 1u: assemble_positions<1u, packed>(events, run); break;
+        case 2u: assemble_positions<2u, packed>(events, run); break;
+        case 3u: assemble_positions<3u, packed>(events, run); break;
+        case 4u: assemble_positions<4u, packed>(events, run); break;
+        case 5u: assemble_positions<5u, packed>(events, run); break;
+        case 6u: assemble_positions<6u, packed>(events, run); break;
+        case 7u: assemble_positions<7u, packed>(events, run); break;
+        }
+    };
+    if (type == e_ee_gif_event_type::packed)
+    {
+        dispatch.template operator()<true>();
+    }
+    else
+    {
+        dispatch.template operator()<false>();
+    }
+    ++m_bulk_position_stats.m_runs;
+    m_bulk_position_stats.m_vertices += run;
+    return run;
+}
+
 void c_ee_webgpu_bridge::consume_now(
     const s_ee_gif_event* events, size_t count,
     const uint8_t* data, uint32_t qwc)
@@ -571,6 +932,33 @@ void c_ee_webgpu_bridge::consume_now(
     for (size_t i = 0u; i < count; ++i)
     {
         const auto& e = events[i];
+        if (m_bulk_positions && count - i >= 2u)
+        {
+            const size_t run = try_position_run(events + i, count - i);
+            if (run != 0u)
+            {
+                i += run - 1u;
+                continue;
+            }
+        }
+        if (m_vertex_triplets && count - i >= 3u)
+        {
+            const auto& middle = events[i + 1u];
+            const auto& position = events[i + 2u];
+            // STQ/UV, RGBAQ, XYZ or RGBAQ, STQ/UV, XYZ.
+            const bool color_first = e.m_register == 0x01u;
+            if (try_vertex_pair(color_first ? e : middle, position,
+                    color_first ? &middle : &e, !color_first))
+            {
+                i += 2u;
+                continue;
+            }
+        }
+        if (m_vertex_pairs && i + 1u < count && try_vertex_pair(e, events[i + 1u]))
+        {
+            ++i;
+            continue;
+        }
         switch (e.m_type)
         {
         case e_ee_gif_event_type::tag:
@@ -615,17 +1003,29 @@ void c_ee_webgpu_bridge::committed_gif_events(
 bool c_ee_webgpu_bridge::read_vram(void* user, uint8_t* memory, size_t bytes)
 {
     auto* bridge = static_cast<c_ee_webgpu_bridge*>(user);
-    return bridge != nullptr && bridge->active() &&
+    const bool ok = bridge != nullptr && bridge->active() &&
         bytes == ps2::gs::kMemorySize && bridge->flush_committed() &&
         ps2::gs::gpu::download_checked(memory);
+    if (ok && bridge->m_capture.active() &&
+        !bridge->m_capture.boundary(e_gs_capture_record::read_vram, bytes))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::read_clut(void* user, uint32_t* entries, size_t count)
 {
     auto* bridge = static_cast<c_ee_webgpu_bridge*>(user);
-    return bridge != nullptr && bridge->active() &&
+    const bool ok = bridge != nullptr && bridge->active() &&
         bridge->flush_committed() &&
         ps2::gs::gpu::read_clut_checked(entries, count);
+    if (ok && bridge->m_capture.active() &&
+        !bridge->m_capture.boundary(e_gs_capture_record::read_clut, count))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::supports_display(
@@ -645,7 +1045,13 @@ bool c_ee_webgpu_bridge::present(
         return false;
     }
     src.guest_field = guest_field;
-    return flush_committed() && ps2::gs::gpu::present(src);
+    const bool ok = flush_committed() && ps2::gs::gpu::present(src);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::scanout, registers, crt_mode, guest_field))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::readback(
@@ -653,8 +1059,14 @@ bool c_ee_webgpu_bridge::readback(
     std::vector<uint32_t>& pixels, uint32_t& width, uint32_t& height)
 {
     ps2::gs::gpu::DisplaySource src{};
-    return m_ready && make_display_source(registers, crt_mode, src)
+    const bool ok = m_ready && make_display_source(registers, crt_mode, src)
         && flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::display_readback, registers, crt_mode, 0u))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 
 bool c_ee_webgpu_bridge::readback_frame(
@@ -672,6 +1084,12 @@ bool c_ee_webgpu_bridge::readback_frame(
     src.fbp = target.m_base;
     src.fbw = target.m_fbw;
     src.psm = target.m_psm;
-    return flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    const bool ok = flush_committed() && ps2::gs::gpu::display(src, pixels, width, height);
+    if (ok && m_capture.active() &&
+        !m_capture.display(e_gs_capture_record::frame_readback, registers, crt_mode, frame))
+    {
+        std::fprintf(stderr, "GS capture stopped: size limit or I/O error\n");
+    }
+    return ok;
 }
 } // namespace ee

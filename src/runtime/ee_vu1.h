@@ -91,14 +91,14 @@ public:
         s_ee_vu1_state& state, uint32_t address);
     static e_ee_vu1_slice run_slice(
         s_ee_vu1_execution& execution, s_ee_vu1_state& state,
-        std::array<uint8_t, k_memory_size>& code,
+        const std::array<uint8_t, k_memory_size>& code,
         std::array<uint8_t, k_memory_size>& data,
         uint32_t top, uint32_t itop, uint32_t pair_budget,
         std::vector<uint8_t>& path1_bytes, s_ee_vu1_issue* issue);
 
     static bool run(
         s_ee_vu1_state& state,
-        std::array<uint8_t, k_memory_size>& code,
+        const std::array<uint8_t, k_memory_size>& code,
         std::array<uint8_t, k_memory_size>& data,
         uint32_t address, uint32_t top, uint32_t itop,
         std::vector<uint8_t>& path1_bytes, s_ee_vu1_issue* issue);

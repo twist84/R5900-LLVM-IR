@@ -14,9 +14,10 @@ bool check(bool condition, const char* message)
 }
 }
 
-int main()
+int run_scheduler_test(bool reuse)
 {
     iop::c_kernel kernel{};
+    kernel.set_reuse_ready_cache(reuse);
     // An endless guest branch/NOP loop; each one-instruction slice
     // returns READY without changing priority or the runnable set.
     if (!kernel.cpu().write32(0x4000u, 0x1000ffffu) ||
@@ -144,6 +145,80 @@ int main()
                 calls(guest_sample, iop::e_kernel_phase::guest_context) &&
             calls(guest_sample, iop::e_kernel_phase::idle_advance) == 0u,
             "sampled guest service equivalence"))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+int main()
+{
+    if (run_scheduler_test(false) != 0 || run_scheduler_test(true) != 0)
+    {
+        return 1;
+    }
+
+    // Identical repeated register-only syscalls followed by a real priority
+    // mutation. Preserve the next selected ID and guest clock in both modes.
+    iop::c_kernel baseline{}, candidate{};
+    candidate.set_reuse_ready_cache(true);
+    uint32_t ids[2][2]{};
+    uint32_t calls[2]{};
+    iop::c_kernel* kernels[] = {&baseline, &candidate};
+    for (uint32_t arm = 0u; arm < 2u; ++arm)
+    {
+        auto& k = *kernels[arm];
+        if (!k.cpu().write32(0x4000u, 0x0000000cu) ||
+            !k.cpu().write32(0x4004u, 0x1000fffeu) ||
+            !k.cpu().write32(0x4008u, 0u) ||
+            !k.cpu().write32(0x4100u, 0x1000ffffu) ||
+            !k.cpu().write32(0x4104u, 0u))
+        {
+            return 1;
+        }
+        ids[arm][0] = k.create_thread(0x4000u, 0u, 10u, 256u);
+        ids[arm][1] = k.create_thread(0x4100u, 0u, 20u, 256u);
+        if (!ids[arm][0] || !ids[arm][1] ||
+            !k.start_thread(ids[arm][0]) || !k.start_thread(ids[arm][1]))
+        {
+            return 1;
+        }
+        k.bind_syscall([&, arm](iop::c_kernel& active, uint32_t)
+        {
+            if (active.idle_event_cycles_remaining() != 0u)
+            {
+                return false;
+            }
+            ++calls[arm];
+            active.cpu().state().m_gpr[2] = calls[arm];
+            if (calls[arm] == 16u)
+            {
+                return active.change_thread_priority(ids[arm][1], 5u);
+            }
+            return true;
+        });
+    }
+    for (uint32_t i = 0u; i < 100u; ++i)
+    {
+        const auto a = baseline.run(1u, 1u);
+        const auto b = candidate.run(1u, 1u);
+        if (!check(a.m_stop == b.m_stop && a.m_executed == b.m_executed &&
+                a.m_thread_id == b.m_thread_id && baseline.cycles() == candidate.cycles(),
+                "register-only syscall reuse and priority mutation equivalence"))
+        {
+            return 1;
+        }
+    }
+    if (!check(calls[0] == 16u && calls[1] == 16u &&
+            baseline.ready_cache_syscall_reuses() == 0u &&
+            candidate.ready_cache_syscall_reuses() == 15u &&
+            candidate.ready_cache_rebuilds() < baseline.ready_cache_rebuilds() &&
+            baseline.thread(ids[0][1])->m_priority == 5u &&
+            candidate.thread(ids[1][1])->m_priority == 5u &&
+            baseline.thread(ids[0][1])->m_guest_instructions != 0u &&
+            baseline.thread(ids[0][1])->m_guest_instructions ==
+                candidate.thread(ids[1][1])->m_guest_instructions,
+            "cache reuse exercised without missing a scheduling mutation"))
     {
         return 1;
     }

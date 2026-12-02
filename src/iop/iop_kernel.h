@@ -317,6 +317,11 @@ public:
     // The caller still owns EE/IOP RPC ordering and cycle debt accounting.
     bool try_advance_quiet_cycles(uint32_t cycles);
 
+    // Host-only pilot. Configuration and diagnostic counts survive IOP reboot.
+    void set_reuse_ready_cache(bool enabled) { m_reuse_ready_cache = enabled; }
+    uint64_t ready_cache_rebuilds() const { return m_ready_cache_rebuilds; }
+    uint64_t ready_cache_syscall_reuses() const { return m_ready_cache_syscall_reuses; }
+
     // Timers use the same bounded virtual-clock domain as sleep_current.
     // Callback return values of zero disarm, otherwise they reschedule by
     // the returned system-clock tick count. This is not a calibrated IRQ.
@@ -372,6 +377,9 @@ private:
     // Exact highest-priority ready IDs in original map order, and the
     // earliest future timed wake. Invalidate on durable thread state
     // changes; a normal READY -> RUNNING -> READY slice is unchanged.
+    bool m_reuse_ready_cache = false;
+    mutable uint64_t m_ready_cache_rebuilds = 0u;
+    uint64_t m_ready_cache_syscall_reuses = 0u;
     mutable bool m_ready_cache_dirty = true;
     mutable std::vector<uint32_t> m_ready_cache;
     mutable uint64_t m_ready_cache_wake = std::numeric_limits<uint64_t>::max();

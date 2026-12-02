@@ -1,4 +1,5 @@
 #include "ee_dispatcher.h"
+#include "../../src/runtime/ee_dispatch_index.h"
 #include "ee_exceptions.h"
 #include "ee_hw_bus.h"
 #include "ee_memory.h"
@@ -419,6 +420,51 @@ int main()
             g_function_calls != 1)
         {
             return fail("interrupt lost across bounded dispatcher calls");
+        }
+    }
+
+    // A sampled invocation wrapper must be called exactly once after
+    // interrupt admission, never for a rejected entry. PC zero retains
+    // the synthetic entry sentinel even with pending interrupts.
+    for (uint32_t mode = 0u; mode < 3u; ++mode)
+    {
+        ee::s_ee_cpu_state plain{};
+        plain.m_pc = mode == 2u ? 0u : k_entry;
+        plain.m_cop0[ee::COP0_Status] =
+            ee::STATUS_IE | ee::STATUS_EIE | k_intc_ip;
+        plain.m_cop0[ee::COP0_Cause] = mode != 0u ? k_intc_ip : 0u;
+        ee::s_ee_cpu_state sampled = plain;
+        ee::s_ee_runtime plain_runtime{};
+        ee::s_ee_runtime sampled_runtime{};
+        g_function_calls = 0u;
+        const auto expected = ee::ee_dispatch_run_owned_inline(
+            plain, &plain_runtime, harmless_return);
+        const uint32_t expected_calls = mode == 1u ? 0u : 1u;
+        if (g_function_calls != expected_calls)
+        {
+            return fail("ordinary dispatch invocation admission");
+        }
+        g_function_calls = 0u;
+        uint32_t wrapper_calls = 0u;
+        const auto actual = ee::ee_dispatch_run_owned_with_invoke_inline(
+            sampled, &sampled_runtime,
+            [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
+            {
+                ++wrapper_calls;
+                return harmless_return(state, context);
+            });
+        if (wrapper_calls != expected_calls || g_function_calls != expected_calls ||
+            actual.status != expected.status ||
+            actual.exit_reason != expected.exit_reason ||
+            actual.dispatch_count != expected.dispatch_count ||
+            actual.guest_pc != expected.guest_pc ||
+            sampled.m_pc != plain.m_pc ||
+            sampled.m_exit_reason != plain.m_exit_reason ||
+            sampled.m_cop0[ee::COP0_EPC] != plain.m_cop0[ee::COP0_EPC] ||
+            sampled.m_cop0[ee::COP0_Status] != plain.m_cop0[ee::COP0_Status] ||
+            sampled.m_cop0[ee::COP0_Cause] != plain.m_cop0[ee::COP0_Cause])
+        {
+            return fail("sampled dispatch changed guest boundary");
         }
     }
 

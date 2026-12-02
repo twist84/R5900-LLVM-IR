@@ -53,6 +53,19 @@ enum class e_runtime_profile_id : std::size_t
     vu0_sync_cmsar1,
     vu0_sync_micro,
     vu0_sync_invalid,
+    ee_sampled_event_budget,
+    ee_sampled_target_lookup,
+    ee_sampled_native_invoke,
+    ee_sampled_native_return,
+    ee_sampled_iop_lookahead,
+    ee_sampled_direct_entry,
+    ee_sampled_loop_admission,
+    ee_sampled_irq_admission,
+    ee_sampled_entry_prepare,
+    ee_sampled_dispatch_account,
+    ee_sampled_exit_route,
+    ee_sampled_arch_irq_admission,
+    ee_sampled_hle_irq_eligible,
     count
 };
 
@@ -106,8 +119,29 @@ inline constexpr std::array<s_runtime_profile_descriptor,
     {"vu0_sync_halted", "none"},
     {"vu0_sync_cmsar1", "none"},
     {"vu0_sync_micro", "none"},
-    {"vu0_sync_invalid", "none"}
+    {"vu0_sync_invalid", "none"},
+    {"ee_sampled_event_budget", "none"},
+    {"ee_sampled_target_lookup", "none"},
+    {"ee_sampled_native_invoke", "none"},
+    {"ee_sampled_native_return", "none"},
+    {"ee_sampled_iop_lookahead", "none"},
+    {"ee_sampled_direct_entry", "none"},
+    {"ee_sampled_loop_admission", "none"},
+    {"ee_sampled_irq_admission", "none"},
+    {"ee_sampled_entry_prepare", "none"},
+    {"ee_sampled_dispatch_account", "none"},
+    {"ee_sampled_exit_route", "none"},
+    {"ee_sampled_arch_irq_admission", "interrupt_takes"},
+    {"ee_sampled_hle_irq_eligible", "eligible_dma_admissions"}
 }};
+
+// One attempt per 256-attempt group, rotating the selected position to
+// avoid always measuring the same phase of a short periodic guest loop.
+// These are observed sample totals, never extrapolated wall times.
+inline constexpr bool runtime_profile_sample_ee_attempt(uint64_t attempt)
+{
+    return (attempt & 255u) == ((attempt >> 8u) & 255u);
+}
 
 using t_runtime_profile_clock = std::chrono::steady_clock;
 
@@ -221,6 +255,15 @@ inline void runtime_profile_set_enabled(bool enabled)
         state.m_start = now;
         state.m_interval.m_start = now;
     }
+}
+
+// Only elide construction if neither detailed accounting nor legacy
+// measure-only timing is required at scope entry. The current thread's
+// live enabled bit is consulted, not a startup snapshot (F5 can toggle it).
+inline constexpr bool runtime_profile_scope_required(
+    bool skip_disabled, bool enabled, bool measure_without_profile)
+{
+    return !skip_disabled || enabled || measure_without_profile;
 }
 
 class c_runtime_profile_scope

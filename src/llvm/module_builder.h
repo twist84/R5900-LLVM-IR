@@ -36,12 +36,14 @@ public:
     void set_opt_level(int level);
     // Explicit fixture opt-in; production recompilation remains unchanged.
     void set_pcsx2_shadow(bool enabled) { m_pcsx2_shadow = enabled; }
+    void set_execution_pilots(uint32_t mask) { m_execution_pilots = mask; }
     int  opt_level() const { return m_opt_level; }
 
     std::string str() const { return m_ctx.ir(); }
 
 private:
     bool m_pcsx2_shadow = false;
+    uint32_t m_execution_pilots = 0u;
     llvm_context& m_ctx;
     std::string m_out;
     std::map<uint32_t, std::string> m_block_labels;   // pc -> LLVM label

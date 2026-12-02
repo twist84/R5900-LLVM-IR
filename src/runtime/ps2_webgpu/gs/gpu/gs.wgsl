@@ -19,6 +19,7 @@ override RASTER_LAZY_SETUP: u32 = 0u;
 override RASTER_EARLY_DEPTH: u32 = 0u;
 override RASTER_BILINEAR_COORDS: u32 = 0u;
 override RASTER_PLOT_ADDRESS_CACHE: u32 = 0u;
+override RASTER_RESIDENT: u32 = 0u;
 
 const PSMCT32: u32 = 0x00u;
 const PSMCT24: u32 = 0x01u;
@@ -321,7 +322,7 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let w = prm(5u);
-    let n = SCALE * SCALE;
+    let n = select(SCALE * SCALE, 1u, prm(8u) != 0u);
     if (i >= w * prm(6u) * n) {
         return;
     }
@@ -336,7 +337,8 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let w = prm(5u);
     let h = prm(6u);
-    let n = SCALE * SCALE;
+    let uniform = prm(8u) != 0u;
+    let n = select(SCALE * SCALE, 1u, uniform);
     if (i >= w * h * n) {
         return;
     }
@@ -352,7 +354,14 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((dir & 2u) != 0u) {
         sy = h - 1u - y;
     }
-    write_sample(prm(2u), prm(0u), prm(1u), (prm(3u) + x) & 0x7FFu, (prm(4u) + y) & 0x7FFu, k, scratch[(sy * w + sx) * n + k]);
+    let value = scratch[(sy * w + sx) * n + k];
+    let dx = (prm(3u) + x) & 0x7ffu;
+    let dy = (prm(4u) + y) & 0x7ffu;
+    if (uniform) {
+        write_pixel(prm(2u), prm(0u), prm(1u), dx, dy, value);
+    } else {
+        write_sample(prm(2u), prm(0u), prm(1u), dx, dy, k, value);
+    }
 }
 
 @compute @workgroup_size(256)
@@ -562,10 +571,12 @@ var<private> snapshot_lo: u32 = 0u;
 var<private> snapshot_hi: u32 = 0u;
 var<private> snapshot_stride: u32 = 1u;
 var<private> snapshot_run: u32 = 1u;
+var<private> snapshot_samples: u32 = 1u;
 
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi && (l.word - snapshot_lo) % snapshot_stride < snapshot_run) {
-        return (scratch[(l.word - snapshot_lo) * SCALE * SCALE + k] >> l.shift) & l.mask;
+        let sample = select(k, 0u, snapshot_samples == 1u);
+        return (scratch[(l.word - snapshot_lo) * snapshot_samples + sample] >> l.shift) & l.mask;
     }
     return load_at(l, k);
 }
@@ -707,7 +718,30 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return out;
 }
 
+// Mutable per-invocation destination values. The CPU only enables this
+// path after proving full-word ownership and absence of texture aliases.
+var<private> resident_active: bool = false;
+var<private> resident_frame_loaded: bool = false;
+var<private> resident_frame_dirty: bool = false;
+var<private> resident_frame_value: u32;
+var<private> resident_frame_address: Loc;
+var<private> resident_depth_loaded: bool = false;
+var<private> resident_depth_dirty: bool = false;
+var<private> resident_depth_value: u32;
+var<private> resident_depth_address: Loc;
+
+fn resident_read_frame(l: Loc, k: u32) -> u32 {
+    if (!resident_frame_loaded) {
+        resident_frame_value = load_at(l, k);
+        resident_frame_loaded = true;
+    }
+    return resident_frame_value;
+}
+
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        return resident_read_frame(l, k);
+    }
     let raw = load_at(l, k);
     switch s.fpsm {
         case 0x01u {
@@ -735,6 +769,17 @@ fn pack16(v: u32) -> u32 {
 }
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        var value = c;
+        if (mask != 0u) {
+            value = (c & ~mask) | (resident_read_frame(l, k) & mask);
+        }
+        resident_frame_value = value;
+        resident_frame_loaded = true;
+        resident_frame_dirty = true;
+        resident_frame_address = l;
+        return;
+    }
     switch s.fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
@@ -815,6 +860,28 @@ fn plot_depth_address(s: Setup, x: u32, y: u32) -> Loc {
     return plot_depth_loc;
 }
 
+fn plot_read_depth(l: Loc, k: u32) -> u32 {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        if (!resident_depth_loaded) {
+            resident_depth_value = load_at(l, k);
+            resident_depth_loaded = true;
+        }
+        return resident_depth_value;
+    }
+    return load_at(l, k);
+}
+
+fn plot_write_depth(l: Loc, k: u32, z: u32) {
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        resident_depth_value = z;
+        resident_depth_loaded = true;
+        resident_depth_dirty = true;
+        resident_depth_address = l;
+    } else {
+        store(l, k, z);
+    }
+}
+
 fn prepare_plot(s: Setup, x: i32, y: i32, k: u32, depth: u32) -> PlotState {
     var result: PlotState;
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
@@ -851,7 +918,7 @@ fn prepare_plot(s: Setup, x: i32, y: i32, k: u32, depth: u32) -> PlotState {
         }
         zl = plot_depth_address(s, ux, uy);
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
+            let old = plot_read_depth(zl, k) & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return result;
             }
@@ -1050,13 +1117,7 @@ fn plot_prepared(s: Setup, k: u32, at: Attr, prepared: PlotState) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(zl, k, z);
-    }
-}
-fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
-    let prepared = prepare_plot(s, x, y, k, at.z);
-    if (prepared.accepted) {
-        plot_prepared(s, k, at, prepared);
+        plot_write_depth(zl, k, z);
     }
 }
 
@@ -1090,9 +1151,95 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
     return w > 0.0 || (w == 0.0 && inclusive != 0u);
 }
 
+// Convert the magnitude of a signed 33-bit depth difference to IEEE
+// binary32 with round-to-nearest-even. Avoid i32 overflow and dependence
+// on the implementation's integer-to-float rounding.
+fn triangle_depth_delta(a: u32, b: u32) -> u32 {
+    let negative = a < b;
+    var magnitude = max(a, b) - min(a, b);
+    if (magnitude == 0u) {
+        return 0u;
+    }
+    var exponent = 31u - countLeadingZeros(magnitude);
+    var significand = 0u;
+    if (exponent <= 23u) {
+        significand = magnitude << (23u - exponent);
+    } else {
+        let shift = exponent - 23u;
+        significand = magnitude >> shift;
+        let remainder = magnitude & ((1u << shift) - 1u);
+        let halfway = 1u << (shift - 1u);
+        if (remainder > halfway || (remainder == halfway && (significand & 1u) != 0u)) {
+            significand = significand + 1u;
+        }
+        if (significand == 0x1000000u) {
+            exponent = exponent + 1u;
+            significand = significand >> 1u;
+        }
+    }
+    return select(0u, 0x80000000u, negative) |
+        ((exponent + 127u) << 23u) | (significand & 0x7fffffu);
+}
+
+fn triangle_inclusive(ax: f32, ay: f32, bx: f32, by: f32, positive: bool) -> bool {
+    // Vertex coordinates are exact 12.4 fixed point values in f32.
+    return select(ay < by || (ay == by && bx < ax),
+        ay > by || (ay == by && bx > ax), positive);
+}
+
+fn write_triangle_edge(dst: u32, a: vec2<i32>, b: vec2<i32>, sign: i32) {
+    decoded[dst] = bitcast<u32>((a.y - b.y) * sign);
+    decoded[dst + 1u] = bitcast<u32>((b.x - a.x) * sign);
+    decoded[dst + 2u] = bitcast<u32>((a.x * b.y - b.x * a.y) * sign);
+}
+
+@compute @workgroup_size(64)
+fn triangle_setup(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let index = gid.x + gid.y * 65536u;
+    if (index >= prm(1u)) {
+        return;
+    }
+    let p = prm(0u) + index * PRIM_WORDS;
+    let flags = data[p + 27u];
+    if (data[p + 1u] != 0u || (flags & 0x80000000u) == 0u) {
+        return;
+    }
+    let positive = (flags & 1u) != 0u;
+    let x0 = fat(p + 4u); let y0 = fat(p + 5u);
+    let x1 = fat(p + 6u); let y1 = fat(p + 7u);
+    let x2 = fat(p + 8u); let y2 = fat(p + 9u);
+    let dst = prm(2u) + index * prm(3u);
+    decoded[dst] = select(0u, 1u, triangle_inclusive(x1, y1, x2, y2, positive)) |
+        select(0u, 2u, triangle_inclusive(x2, y2, x0, y0, positive)) |
+        select(0u, 4u, triangle_inclusive(x0, y0, x1, y1, positive));
+    decoded[dst + 1u] = triangle_depth_delta(data[p + 25u], data[p + 24u]);
+    decoded[dst + 2u] = triangle_depth_delta(data[p + 26u], data[p + 24u]);
+    if (prm(3u) == 13u) {
+        // 12.4 coordinates in [0,1023] have exact integer representations.
+        // Other coordinates retain conservative bounding-box binning.
+        let a = vec2<f32>(x0, y0);
+        let b = vec2<f32>(x1, y1);
+        let c = vec2<f32>(x2, y2);
+        let low = min(min(a, b), c);
+        let high = max(max(a, b), c);
+        let valid = all(low >= vec2<f32>(0.0)) && all(high <= vec2<f32>(1023.0));
+        decoded[dst + 3u] = select(0u, 1u, valid);
+        if (valid) {
+            let fa = vec2<i32>(a * 16.0);
+            let fb = vec2<i32>(b * 16.0);
+            let fc = vec2<i32>(c * 16.0);
+            let sign = select(-1, 1, positive);
+            write_triangle_edge(dst + 4u, fb, fc, sign);
+            write_triangle_edge(dst + 7u, fc, fa, sign);
+            write_triangle_edge(dst + 10u, fa, fb, sign);
+        }
+    }
+}
+
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     let kind = data[p + 1u];
     var at: Attr;
+    var prepared: PlotState;
     switch kind {
         case 0u {
             let x0 = fat(p + 4u);
@@ -1105,25 +1252,29 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
             let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
             let c2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
-            let inclusive = data[p + 27u];
+            var inclusive = data[p + 27u];
+            var dz1 = fat(p + 25u);
+            var dz2 = fat(p + 26u);
+            if (prm(15u) != 0u && (inclusive & 0x80000000u) != 0u) {
+                let aux = prm(15u) + ((p - prm(1u)) / PRIM_WORDS) * prm(16u);
+                inclusive = decoded[aux];
+                dz1 = bitcast<f32>(decoded[aux + 1u]);
+                dz2 = bitcast<f32>(decoded[aux + 2u]);
+            }
             if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
                 return;
             }
             let w2 = 1.0 - w0 - w1;
+            let depth = z_at(p, dz1 * w1 + dz2 * w2);
             if (RASTER_EARLY_DEPTH != 0u) {
-                let depth = z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2);
-                let prepared = prepare_plot(s, x, y, k, depth);
+                prepared = prepare_plot(s, x, y, k, depth);
                 if (!prepared.accepted) {
                     return;
                 }
-                let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
-                let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-                plot_prepared(s, k, Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, depth), prepared);
-                return;
             }
             let c = vertex_attr(p, 0u) * w0 + vertex_attr(p, 1u) * w1 + vertex_attr(p, 2u) * w2;
             let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, depth);
         }
         case 1u {
             let x0 = fat(p + 4u);
@@ -1219,7 +1370,14 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 24u]);
         }
     }
-    plot(s, x, y, k, at);
+    // All primitive kinds share one shading/store call site. Triangles
+    // may have already performed the identical destination/depth tests.
+    if (RASTER_EARLY_DEPTH == 0u || kind != 0u) {
+        prepared = prepare_plot(s, x, y, k, at.z);
+    }
+    if (prepared.accepted) {
+        plot_prepared(s, k, at, prepared);
+    }
 }
 
 @compute @workgroup_size(64)
@@ -1240,15 +1398,18 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= prm(1u)) {
         return;
     }
-    let run = prm(3u) * SCALE * SCALE;
-    let at = (i / run) * prm(2u) * SCALE * SCALE + i % run;
-    scratch[at] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + at]);
+    let n = select(SCALE * SCALE, 1u, prm(4u) != 0u);
+    let run = prm(3u) * n;
+    let at = (i / run) * prm(2u) * n + i % run;
+    let source = (prm(0u) + at / n) * SCALE * SCALE + at % n;
+    scratch[at] = atomicLoad(&vram[source]);
 }
 
 @compute @workgroup_size(64)
 fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = prm(0u) + gid.x + gid.y * 64u * 1024u;
-    if (i >= 1048576u) {
+    let relative = gid.x + gid.y * 64u * 1024u;
+    let i = prm(0u) + relative;
+    if (relative >= prm(1u) || i >= 1048576u) {
         return;
     }
     scratch[i] = atomicLoad(&vram[i * SCALE * SCALE]);
@@ -1260,17 +1421,221 @@ fn outside_primitive(p: u32, x: i32, y: i32) -> bool {
     return x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u);
 }
 
+// Shared by coarse and fine binning. Reject only if an entire tile is
+// strictly outside an oriented edge, with a guard band of 1024 fixed
+// cross-product units. The bounds ensure signed 32-bit evaluation fits:
+// coefficients <=16368, sample coordinates <=32752, constant <=267912704.
+// The guard exceeds binary32 product/subtraction rounding error in the
+// original raster edge expression; near-edge samples remain raster work.
+fn triangle_tile_possible(p: u32, primitive: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    if (prm(12u) == 0u || data[p + 1u] != 0u ||
+        (data[p + 27u] & 0x80000000u) == 0u || x1 > 2047u || y1 > 2047u) {
+        return true;
+    }
+    let aux = prm(12u) + primitive * 13u;
+    if (decoded[aux + 3u] == 0u) {
+        return true;
+    }
+    for (var edge = 0u; edge < 3u; edge = edge + 1u) {
+        let at = aux + 4u + edge * 3u;
+        let a = bitcast<i32>(decoded[at]);
+        let b = bitcast<i32>(decoded[at + 1u]);
+        let c = bitcast<i32>(decoded[at + 2u]);
+        let x = i32(select(x0, x1, a >= 0)) * 16;
+        let y = i32(select(y0, y1, b >= 0)) * 16;
+        if (a * x + b * y + c < -1024) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn coarse_primitive_possible(wid: vec3<u32>, lane: u32) -> bool {
+    let primitive = wid.y * 64u + lane;
+    let x0 = (prm(2u) + (wid.x % prm(10u)) * 4u) * prm(6u);
+    let y0 = (prm(3u) + (wid.x / prm(10u)) * 4u) * prm(6u);
+    let x1 = x0 + prm(6u) * 4u - 1u;
+    let y1 = y0 + prm(6u) * 4u - 1u;
+    if (primitive < prm(1u)) {
+        let p = prm(0u) + primitive * PRIM_WORDS;
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
+            triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A coarse 4x4 tile group tests one 64-primitive chunk at a time.
+// Only a completely empty coarse group/chunk can reject fine work.
+var<workgroup> coarse_hit: atomic<u32>;
+
+@compute @workgroup_size(64)
+fn coarse_bins(@builtin(workgroup_id) wid: vec3<u32>,
+               @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        atomicStore(&coarse_hit, 0u);
+    }
+    workgroupBarrier();
+    if (coarse_primitive_possible(wid, lane)) {
+        atomicOr(&coarse_hit, 1u);
+    }
+    workgroupBarrier();
+    if (lane == 0u) {
+        decoded[prm(9u) + wid.x * prm(11u) + wid.y] = atomicLoad(&coarse_hit);
+    }
+}
+
+fn fine_primitive_hit(primitive: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
+    if (primitive < prm(1u)) {
+        let p = prm(0u) + primitive * PRIM_WORDS;
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if ((lo & 0xFFFFu) <= x1 && x0 <= (hi & 0xFFFFu) &&
+            (lo >> 16u) <= y1 && y0 <= (hi >> 16u) &&
+            triangle_tile_possible(p, primitive, x0, y0, x1, y1)) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+// One workgroup per candidate tile. Process primitive chunks in submission
+// order and use a workgroup-local inclusive prefix sum for stable compaction.
+// Every invocation reaches every barrier, including inactive tail lanes.
+var<workgroup> bin_prefix: array<u32, 64>;
+var<workgroup> bin_coarse_hit: u32;
+
+@compute @workgroup_size(64)
+fn bin_tiles(@builtin(workgroup_id) wid: vec3<u32>,
+             @builtin(local_invocation_index) lane: u32) {
+    let tile = wid.x;
+    let tx = prm(2u) + tile % prm(4u);
+    let ty = prm(3u) + tile / prm(4u);
+    let tile_size = prm(6u);
+    let x0 = tx * tile_size;
+    let y0 = ty * tile_size;
+    let x1 = x0 + tile_size - 1u;
+    let y1 = y0 + tile_size - 1u;
+    let base = prm(7u) + tile * prm(8u);
+    var total = 0u;
+    for (var chunk = 0u; chunk < prm(1u); chunk = chunk + 64u) {
+        if (prm(9u) != 0u) {
+            if (lane == 0u) {
+                let coarse = (tile % prm(4u)) / 4u +
+                    ((tile / prm(4u)) / 4u) * prm(10u);
+                bin_coarse_hit = decoded[prm(9u) + coarse * prm(11u) + chunk / 64u];
+            }
+            if (workgroupUniformLoad(&bin_coarse_hit) == 0u) {
+                continue;
+            }
+        }
+        let primitive = chunk + lane;
+        let hit = fine_primitive_hit(primitive, x0, y0, x1, y1);
+        bin_prefix[lane] = hit;
+        workgroupBarrier();
+        for (var step = 1u; step < 64u; step = step * 2u) {
+            var value = bin_prefix[lane];
+            if (lane >= step) {
+                value = value + bin_prefix[lane - step];
+            }
+            workgroupBarrier();
+            bin_prefix[lane] = value;
+            workgroupBarrier();
+        }
+        if (hit != 0u) {
+            decoded[base + total + bin_prefix[lane]] = primitive;
+        }
+        total = total + bin_prefix[63u];
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        decoded[base] = total;
+    }
+}
+
+// Compact active tile IDs in deterministic row-major order. The bounded
+// serial scan is an initial pilot (at most 1024 count loads), separate
+// from primitive compaction. Indirect arguments are copied on GPU.
+@compute @workgroup_size(1)
+fn compact_tiles() {
+    var count = 0u;
+    for (var tile = 0u; tile < prm(2u); tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            decoded[prm(3u) + count] = tile;
+            count = count + 1u;
+        }
+    }
+    let args = prm(4u);
+    decoded[args] = count * prm(5u);
+    decoded[args + 1u] = 1u;
+    decoded[args + 2u] = 1u;
+}
+
+// Each lane owns a contiguous run of 16 tiles (1024 total). Scan the
+// lane counts, then scatter in row-major order without atomic allocation.
+var<workgroup> compact_prefix: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn compact_tiles_parallel(@builtin(local_invocation_index) lane: u32) {
+    let begin = lane * 16u;
+    let end = min(begin + 16u, prm(2u));
+    var mask = 0u;
+    for (var tile = begin; tile < end; tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            mask = mask | (1u << (tile - begin));
+        }
+    }
+    compact_prefix[lane] = countOneBits(mask);
+    workgroupBarrier();
+    for (var step = 1u; step < 64u; step = step * 2u) {
+        var value = compact_prefix[lane];
+        if (lane >= step) {
+            value = value + compact_prefix[lane - step];
+        }
+        workgroupBarrier();
+        compact_prefix[lane] = value;
+        workgroupBarrier();
+    }
+    var out = compact_prefix[lane] - countOneBits(mask);
+    for (var bit = 0u; bit < 16u; bit = bit + 1u) {
+        if ((mask & (1u << bit)) != 0u) {
+            decoded[prm(3u) + out] = begin + bit;
+            out = out + 1u;
+        }
+    }
+    if (lane == 0u) {
+        let args = prm(4u);
+        decoded[args] = compact_prefix[63u] * prm(5u);
+        decoded[args + 1u] = 1u;
+        decoded[args + 2u] = 1u;
+    }
+}
+
 @compute @workgroup_size(RASTER_WORKGROUP, RASTER_WORKGROUP)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let linear = wid.x + wid.y * 1024u;
     let subtiles = RASTER_TILE / RASTER_WORKGROUP;
-    let index = linear / (subtiles * subtiles);
+    var index = linear / (subtiles * subtiles);
     let subtile = linear % (subtiles * subtiles);
     if (index >= prm(3u)) {
         return;
     }
+    let gpu_bins = prm(9u) != 0u;
+    if (prm(9u) == 2u) {
+        index = decoded[prm(14u) + index];
+    }
     let tile = prm(0u) + index * 2u;
-    let origin = data[tile];
+    var origin = 0u;
+    if (gpu_bins) {
+        origin = (prm(10u) + index % prm(12u)) |
+            ((prm(11u) + index / prm(12u)) << 16u);
+    } else {
+        origin = data[tile];
+    }
     let sx = (origin & 0xFFFFu) * RASTER_TILE + (subtile % subtiles) * RASTER_WORKGROUP + lid.x;
     let sy = (origin >> 16u) * RASTER_TILE + (subtile / subtiles) * RASTER_WORKGROUP + lid.y;
     let x = i32(sx / SCALE);
@@ -1278,20 +1643,41 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let k = (sy % SCALE) * SCALE + sx % SCALE;
     let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
     let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
-    let first = data[tile + 1u];
-    let count = data[tile + 3u] - first;
+    var first = 0u;
+    var count = 0u;
     let lists = prm(4u);
+    if (gpu_bins) {
+        first = lists + index * prm(13u) + 1u;
+        count = decoded[first - 1u];
+    } else {
+        first = data[tile + 1u];
+        count = data[tile + 3u] - first;
+    }
     let prims = prm(1u);
     let setups = prm(2u);
     snapshot_lo = prm(5u);
     snapshot_hi = prm(6u);
     snapshot_stride = max(prm(7u), 1u);
     snapshot_run = prm(8u);
+    snapshot_samples = select(SCALE * SCALE, 1u, prm(18u) != 0u);
+    if (RASTER_RESIDENT != 0u) {
+        resident_active = prm(17u) != 0u;
+        resident_frame_loaded = false;
+        resident_frame_dirty = false;
+        resident_depth_loaded = false;
+        resident_depth_dirty = false;
+    }
     var last_setup = 0xFFFFFFFFu;
     var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
-        let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
+        var primitive = 0u;
+        if (gpu_bins) {
+            primitive = decoded[h];
+        } else {
+            primitive = (data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu;
+        }
+        let p = prims + primitive * PRIM_WORDS;
         // Pipeline-specialized: skip the read-only Setup record for rejected
         // pixels. last_setup always describes the Setup actually held in s.
         if (RASTER_LAZY_SETUP != 0u) {
@@ -1314,5 +1700,155 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             }
         }
         shade_at(p, s, x, y, k, px, py);
+    }
+    if (RASTER_RESIDENT != 0u && resident_active) {
+        if (resident_frame_dirty) {
+            store(resident_frame_address, k, resident_frame_value);
+        }
+        if (resident_depth_dirty) {
+            store(resident_depth_address, k, resident_depth_value);
+        }
+    }
+}
+
+// GS_SUBGROUP_EXTENSION
+// Optional module suffix; the portable module never parses this code.
+// Verify the subgroup lane mapping before using subgroup prefix sums.
+var<workgroup> compact_group_info: array<u32, 64>;
+var<workgroup> compact_group_offsets: array<u32, 64>;
+var<workgroup> compact_layout_ok: u32;
+var<workgroup> compact_total: u32;
+
+// Shared ordered exclusive prefix. The local-order scan is the
+// fallback for non-contiguous mappings; no subgroup width is assumed.
+fn ordered_subgroup_prefix(lane: u32, sg_lane: u32, count: u32) -> u32 {
+    let first_lane = subgroupBroadcastFirst(lane);
+    let local_prefix = subgroupExclusiveAdd(count);
+    let group_total = subgroupAdd(count);
+    let layout_ok = subgroupAll(lane == first_lane + sg_lane);
+    compact_prefix[lane] = count;
+    compact_group_info[lane] = select(0u, group_total, lane == first_lane) |
+        select(0x80000000u, 0u, layout_ok);
+    workgroupBarrier();
+
+    if (lane == 0u) {
+        var valid = true;
+        var total = 0u;
+        for (var i = 0u; i < 64u; i = i + 1u) {
+            let info = compact_group_info[i];
+            valid = valid && (info & 0x80000000u) == 0u;
+            compact_group_offsets[i] = total;
+            total = total + (info & 0x7fffffffu);
+        }
+        if (!valid) {
+            // Arbitrary/non-contiguous subgroup layout: scan actual
+            // local invocation order, not subgroup invocation order.
+            total = 0u;
+            for (var i = 0u; i < 64u; i = i + 1u) {
+                let n = compact_prefix[i];
+                compact_group_offsets[i] = total;
+                total = total + n;
+            }
+        }
+        compact_layout_ok = select(0u, 1u, valid);
+        compact_total = total;
+    }
+    workgroupBarrier();
+    var out = compact_group_offsets[lane];
+    if (compact_layout_ok != 0u) {
+        out = compact_group_offsets[first_lane] + local_prefix;
+    }
+    return out;
+}
+
+@compute @workgroup_size(64)
+fn compact_tiles_subgroups(@builtin(local_invocation_index) lane: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32) {
+    let begin = lane * 16u;
+    let end = min(begin + 16u, prm(2u));
+    var mask = 0u;
+    for (var tile = begin; tile < end; tile = tile + 1u) {
+        if (decoded[prm(0u) + tile * prm(1u)] != 0u) {
+            mask = mask | (1u << (tile - begin));
+        }
+    }
+    let count = countOneBits(mask);
+    var out = ordered_subgroup_prefix(lane, sg_lane, count);
+    for (var bit = 0u; bit < 16u; bit = bit + 1u) {
+        if ((mask & (1u << bit)) != 0u) {
+            decoded[prm(3u) + out] = begin + bit;
+            out = out + 1u;
+        }
+    }
+    if (lane == 0u) {
+        let args = prm(4u);
+        decoded[args] = compact_total * prm(5u);
+        decoded[args + 1u] = 1u;
+        decoded[args + 2u] = 1u;
+    }
+}
+
+// Every subgroup uses its first active invocation to publish its hit
+// reduction. Inactive tail lanes vote false. No subgroup size assumed.
+// BroadcastFirst is supported by the pinned Naga version; subgroupElect
+// is not. The broadcast is unconditional, after all lanes reconverge.
+@compute @workgroup_size(64)
+fn coarse_bins_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        atomicStore(&coarse_hit, 0u);
+    }
+    workgroupBarrier();
+    let hit = coarse_primitive_possible(wid, lane);
+    let group_hit = subgroupAny(hit);
+    let leader = subgroupBroadcastFirst(lane);
+    if (lane == leader && group_hit) {
+        atomicOr(&coarse_hit, 1u);
+    }
+    workgroupBarrier();
+    if (lane == 0u) {
+        decoded[prm(9u) + wid.x * prm(11u) + wid.y] = atomicLoad(&coarse_hit);
+    }
+}
+
+// Stable fine lists: subgroup prefix produces the same exclusive
+// local-order index as the portable inclusive scan, chunk by chunk.
+@compute @workgroup_size(64)
+fn bin_tiles_subgroups(@builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+    @builtin(subgroup_invocation_id) sg_lane: u32) {
+    let tile = wid.x;
+    let tx = prm(2u) + tile % prm(4u);
+    let ty = prm(3u) + tile / prm(4u);
+    let tile_size = prm(6u);
+    let x0 = tx * tile_size;
+    let y0 = ty * tile_size;
+    let x1 = x0 + tile_size - 1u;
+    let y1 = y0 + tile_size - 1u;
+    let base = prm(7u) + tile * prm(8u);
+    var total = 0u;
+    for (var chunk = 0u; chunk < prm(1u); chunk = chunk + 64u) {
+        if (prm(9u) != 0u) {
+            if (lane == 0u) {
+                let coarse = (tile % prm(4u)) / 4u +
+                    ((tile / prm(4u)) / 4u) * prm(10u);
+                bin_coarse_hit = decoded[prm(9u) + coarse * prm(11u) + chunk / 64u];
+            }
+            if (workgroupUniformLoad(&bin_coarse_hit) == 0u) {
+                continue;
+            }
+        }
+        let primitive = chunk + lane;
+        let hit = fine_primitive_hit(primitive, x0, y0, x1, y1);
+        let index = ordered_subgroup_prefix(lane, sg_lane, hit);
+        if (hit != 0u) {
+            decoded[base + total + index + 1u] = primitive;
+        }
+        total = total + compact_total;
+        // Finish reading shared offsets/count before the next chunk.
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        decoded[base] = total;
     }
 }
