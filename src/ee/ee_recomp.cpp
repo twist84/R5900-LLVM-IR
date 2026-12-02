@@ -853,6 +853,7 @@ static bool ee_recomp_impl(const char* elf_path,
             }
             size_t absolute_table_sites = 0;
             size_t indexed_offset_sites = 0;
+            size_t post_delay_indexed_offset_sites = 0;
             for (uint32_t pc : owned_pcs)
             {
                 if (owned_blocks.count(pc + 12u) && owned_pcs.count(pc + 32u))
@@ -892,6 +893,37 @@ static bool ee_recomp_impl(const char* elf_path,
                     ++indexed_offset_sites;
                 }
             }
+                if (pc > 0xffffffdcu ||
+                    !owned_blocks.count(pc + 12u) ||
+                    !owned_pcs.count(pc + 28u))
+                {
+                    continue;
+                }
+                bool post_delay_sequence_owned = true;
+                for (uint32_t offset = 0; offset <= 32u; offset += 4u)
+                {
+                    if (!owned_pcs.count(pc + offset))
+                    {
+                        post_delay_sequence_owned = false;
+                        break;
+                    }
+                }
+                if (!post_delay_sequence_owned)
+                {
+                    continue;
+                }
+                auto post_delay_targets =
+                    bounded_post_delay_indexed_offset_jump_targets(loader, pc);
+                if (!post_delay_targets.empty())
+                {
+                    worklist.insert(post_delay_targets.begin(),
+                                    post_delay_targets.end());
+                    auto& edges = jump_edges[pc + 28u];
+                    edges.insert(post_delay_targets.begin(),
+                                 post_delay_targets.end());
+                    ++post_delay_indexed_offset_sites;
+                }
+            }
             while (!worklist.empty())
             {
                 const uint32_t pc = *worklist.begin();
@@ -905,8 +937,10 @@ static bool ee_recomp_impl(const char* elf_path,
                 const auto successors = collect_successors(ins);
                 worklist.insert(successors.begin(), successors.end());
             }
-            std::printf("  jump-table pilot: %zu absolute, %zu indexed-offset anchored sites\n",
-                absolute_table_sites, indexed_offset_sites);
+            std::printf("  jump-table pilot: %zu absolute, %zu indexed-offset, "
+                         "%zu post-delay indexed-offset anchored sites\n",
+                absolute_table_sites, indexed_offset_sites,
+                post_delay_indexed_offset_sites);
         }
         else
         {
