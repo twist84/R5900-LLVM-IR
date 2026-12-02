@@ -4423,9 +4423,30 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "invalid PS2_VIF1_BATCH_VU1_LAUNCHES (expected 0 or 1)\n");
         return 2;
     }
-    const bool vif1_batch_vu1 = async_vu1 && !vu1_deterministic_join &&
-        !vu1_observation_join && vif1_batch_value != nullptr &&
+    std::string vif1_deterministic_batch_environment;
+    const char* vif1_deterministic_batch_value = read_host_environment(
+        "PS2_VIF1_DETERMINISTIC_BATCH", &vif1_deterministic_batch_environment);
+    if (vif1_deterministic_batch_value != nullptr && *vif1_deterministic_batch_value != '\0' &&
+        std::strcmp(vif1_deterministic_batch_value, "0") != 0 &&
+        std::strcmp(vif1_deterministic_batch_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_DETERMINISTIC_BATCH (expected 0 or 1)\n");
+        return 2;
+    }
+    const bool vif1_deterministic_batch = vif1_deterministic_batch_value != nullptr &&
+        std::strcmp(vif1_deterministic_batch_value, "1") == 0;
+    const bool vif1_batch_requested = vif1_batch_value != nullptr &&
         std::strcmp(vif1_batch_value, "1") == 0;
+    if (vif1_deterministic_batch && (!async_vu1 || !vu1_observation_join ||
+        vu1_deterministic_join || !vif1_batch_requested))
+    {
+        std::fprintf(stderr, "deterministic VIF1 batching requires async observation join and explicit batching\n");
+        return 2;
+    }
+    // Only consolidate private work inside the existing transaction. The
+    // observation publication decision, field joins and poll cadence stay intact.
+    const bool vif1_batch_vu1 = async_vu1 && !vu1_deterministic_join &&
+        (!vu1_observation_join || vif1_deterministic_batch) && vif1_batch_requested;
     std::string vif1_batch_probe_environment;
     const char* vif1_batch_probe_value = read_host_environment(
         "PS2_VIF1_BATCH_VU1_PROBE", &vif1_batch_probe_environment);
@@ -4462,6 +4483,7 @@ int main(int argc, char** argv)
     if (async_vu1)
     {
         std::printf("VIF1 batch VU1 launches: %u\n", vif1_batch_vu1 ? 1u : 0u);
+        std::printf("VIF1 deterministic batch: %u\n", vif1_deterministic_batch ? 1u : 0u);
         std::printf("VIF1 batch VU1 probe: %u\n", vif1_batch_probe ? 1u : 0u);
         std::printf("VIF1 batch VU1 limit: %u\n", vif1_batch_limit);
     }
