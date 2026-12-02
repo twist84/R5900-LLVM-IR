@@ -457,6 +457,10 @@ struct c_native_module
     void* m_handle = nullptr;
 #endif
 
+    c_native_module() = default;
+    c_native_module(const c_native_module&) = delete;
+    c_native_module& operator=(const c_native_module&) = delete;
+
     ~c_native_module()
     {
 #if defined(_WIN32)
@@ -474,6 +478,10 @@ struct c_native_module
 
     bool open(const char* path)
     {
+        if (m_handle != nullptr)
+        {
+            return false;
+        }
 #if defined(_WIN32)
         m_handle = LoadLibraryA(path);
 #else
@@ -2863,8 +2871,17 @@ int main(int argc, char** argv)
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     t_game_resolve_owner native_owner_resolve = module.owner_resolver();
     t_game_alu_words native_alu_certificate = module.alu_certificate();
+    // Resolve the candidate exports before guest execution. Activation must
+    // not perform loader work after committing the combined RAM transaction.
+    const t_game_run patch_run = patch_vsync.enabled() ? patch_module.entry() : nullptr;
+    const t_game_resolve_entry patch_resolve = patch_vsync.enabled() && direct_dispatch ?
+        patch_module.resolver() : nullptr;
+    const t_game_resolve_owner patch_owner_resolve = patch_vsync.enabled() ?
+        patch_module.owner_resolver() : nullptr;
+    const t_game_alu_words patch_alu_certificate = patch_vsync.enabled() ?
+        patch_module.alu_certificate() : nullptr;
     if (patch_vsync.enabled() && direct_dispatch &&
-        (native_resolve == nullptr || patch_module.resolver() == nullptr))
+        (native_resolve == nullptr || patch_resolve == nullptr))
     {
         std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
         return 2;
@@ -5189,11 +5206,13 @@ int main(int argc, char** argv)
                     native_targets.clear();
                     native_links.clear();
                     alu_identities.clear();
+                    // Both handles remain owned until process shutdown. The
+                    // original ELF and library are selected again on restart.
                     module.swap(patch_module);
-                    native_run = module.entry();
-                    native_resolve = direct_dispatch ? module.resolver() : nullptr;
-                    native_owner_resolve = module.owner_resolver();
-                    native_alu_certificate = module.alu_certificate();
+                    native_run = patch_run;
+                    native_resolve = patch_resolve;
+                    native_owner_resolve = patch_owner_resolve;
+                    native_alu_certificate = patch_alu_certificate;
                     std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
