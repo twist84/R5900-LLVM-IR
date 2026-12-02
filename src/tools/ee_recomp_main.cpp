@@ -22,6 +22,7 @@ static void print_usage(const char* argv0)
         "                        0/1 safe baseline, 2 +CSE, 3 +dead-temp\n"
 
         "  --execution-pilots=N  Isolated source lowering mask (1 COP1, 2 VU0, 4 accounting)\n"
+        "  --jump-table-pilot  Experimental bounded JR CFG hints (fresh full output only)\n"
         "  --discovery-cache=FILE   Reuse matching full-ELF discovery for explicit entries\n"
         "  --serve-reconstruction  Persistent isolated batch session (ELF only)\n"
         "  -h, --help          Show this help\n",
@@ -202,6 +203,11 @@ int main(int argc, char** argv)
         }
         if (arg.compare(0, 18, "--discovery-cache=") == 0) {
             opts.discovery_cache_path = arg.substr(18);
+            continue;
+        }
+        if (arg == "--jump-table-pilot")
+        {
+            opts.jump_table_pilot = true;
             continue;
         }
         if (arg.starts_with("--execution-pilots="))

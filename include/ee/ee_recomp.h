@@ -83,6 +83,7 @@ struct s_recomp_options
     int opt_level = 0;
     // Explicit isolated source-lowering experiments; disabled in ordinary builds.
     uint32_t execution_pilots = 0u;
+    bool jump_table_pilot = false;
     // Bounded parallel emission for explicit batches only; ownership is serial.
     uint32_t ir_jobs = 1;
     // Reuse a verified full-ELF discovery snapshot when emitting one function.

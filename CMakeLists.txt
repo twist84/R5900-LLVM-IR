@@ -960,6 +960,12 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/tools/test_recomp_discovery_cache.py
                 $<TARGET_FILE:ee_recomp>)
+    if(EXISTS "${R5900_TESTS_DIR}/tools/test_ee_jump_table_cfg.py")
+        add_test(NAME ee_jump_table_cfg
+            COMMAND ${Python3_EXECUTABLE}
+                    ${R5900_TESTS_DIR}/tools/test_ee_jump_table_cfg.py
+                    $<TARGET_FILE:ee_recomp>)
+    endif()
     add_test(NAME ee_function_overlap
         COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/tools/test_ee_function_overlap.py

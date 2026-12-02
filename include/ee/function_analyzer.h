@@ -52,7 +52,8 @@ public:
         const std::vector<uint32_t>& entry_points,
         const std::vector<uint32_t>& all_entries = {},
         const std::set<uint32_t>* block_starts = nullptr,
-        const std::set<uint32_t>* stop_entries = nullptr);
+        const std::set<uint32_t>* stop_entries = nullptr,
+        const std::map<uint32_t, std::set<uint32_t>>* jump_edges = nullptr);
 
 private:
     void split_into_blocks(
@@ -60,7 +61,8 @@ private:
         uint32_t entry_pc,
         s_ee_function& fn,
         const std::set<uint32_t>& stop_entries,
-        const std::set<uint32_t>& block_starts);
+        const std::set<uint32_t>& block_starts,
+        const std::map<uint32_t, std::set<uint32_t>>* jump_edges);
     void link_cfg(s_ee_function& fn);
 };
 
