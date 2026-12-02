@@ -1225,6 +1225,7 @@ static bool ee_recomp_impl(const char* elf_path,
         rfn.block_pcs.reserve(fn.blocks.size());
         for (const auto& bb : fn.blocks)
             rfn.block_pcs.push_back(bb.start_pc);
+        std::set<uint32_t> owned_instruction_pcs;
         rfn.insn_count = 0;
         rfn.supported_count = 0;
         rfn.unsupported_count = 0;
@@ -1236,6 +1237,7 @@ static bool ee_recomp_impl(const char* elf_path,
             {
                 auto it = global_insns.find(pc);
                 if (it == global_insns.end()) continue;
+                owned_instruction_pcs.insert(pc);
                 rfn.insn_count++;
                 if (opcode_supported(it->second))
                 {
@@ -1251,6 +1253,8 @@ static bool ee_recomp_impl(const char* elf_path,
                 }
             }
         }
+        rfn.owned_instruction_pcs.assign(
+            owned_instruction_pcs.begin(), owned_instruction_pcs.end());
         if (!fn.blocks.empty()) {
             rfn.size = (fn.blocks.rbegin()->start_pc + 4) - entry;
         }
@@ -1548,6 +1552,13 @@ static bool ee_recomp_impl(const char* elf_path,
             {
                 if (j != 0) os << ", ";
                 os << "\"" << u32hex(f.block_pcs[j]) << "\"";
+            }
+            os << "],\n";
+            os << "      \"owned_instruction_pcs\": [";
+            for (size_t j = 0; j < f.owned_instruction_pcs.size(); ++j)
+            {
+                if (j != 0) os << ", ";
+                os << "\"" << u32hex(f.owned_instruction_pcs[j]) << "\"";
             }
             os << "],\n";
             os << "      \"ir_path\": \"" << json_escape(f.ir_path) << "\"\n";

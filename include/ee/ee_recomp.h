@@ -22,6 +22,8 @@ struct s_recompiled_fn
     // Guest PCs accepted by the generated function's entry switch. The host
     // dispatcher uses these to resume a translated function at any CFG block.
     std::vector<uint32_t> block_pcs;
+    // Unique decoded instruction PCs owned by this function's emitted CFG.
+    std::vector<uint32_t> owned_instruction_pcs;
     std::string ir_path;               // emitted LLVM IR text file
 };
 
