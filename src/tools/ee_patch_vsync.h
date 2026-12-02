@@ -51,6 +51,7 @@ public:
         std::vector<s_word> words;
         words.reserve(count);
         std::set<uint32_t> seen;
+        uint32_t guard_end = 0u;
         for (uint32_t index = 0u; index < count; ++index)
         {
             if (!next_line(text, line) || line.size() != (typed ? 35u : 26u) ||
@@ -69,12 +70,17 @@ public:
                 return false;
             }
             words.push_back(word);
+            if (word.m_address + 4u > guard_end)
+            {
+                guard_end = word.m_address + 4u;
+            }
         }
         if (!text.empty())
         {
             return false;
         }
         m_words.swap(words);
+        m_guard_end = guard_end;
         return true;
     }
 
@@ -113,10 +119,28 @@ public:
 
     bool matches(ee_memory& memory) const
     {
+        if (!enabled())
+        {
+            return true;
+        }
+        // Every plan address is an aligned, low physical EE RAM word.
+        // Check the complete backing range once per dispatch, then compare
+        // every selected word directly. No cached pointer, write-generation
+        // assumption, or skipped comparison: DMA and fastmem writes remain
+        // visible at exactly the same observation boundaries.
+        const uint8_t* ram = memory.read_span(0u, m_guard_end);
+        if (ram == nullptr)
+        {
+            return false;
+        }
         for (const s_word& word : m_words)
         {
-            if (!memory.contains(word.m_address, 4u) ||
-                memory.read32(word.m_address) != (m_active ? word.m_new : word.m_old))
+            const uint8_t* bytes = ram + word.m_address;
+            const uint32_t live = uint32_t(bytes[0]) |
+                (uint32_t(bytes[1]) << 8u) |
+                (uint32_t(bytes[2]) << 16u) |
+                (uint32_t(bytes[3]) << 24u);
+            if (live != (m_active ? word.m_new : word.m_old))
             {
                 return false;
             }
@@ -212,6 +236,7 @@ private:
     }
 
     std::vector<s_word> m_words;
+    uint32_t m_guard_end = 0u;
     bool m_active = false;
     uint64_t m_fields_applied = 0u;
 };
