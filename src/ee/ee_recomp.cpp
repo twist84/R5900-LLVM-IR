@@ -851,14 +851,45 @@ static bool ee_recomp_impl(const char* elf_path,
                     }
                 }
             }
+            size_t absolute_table_sites = 0;
+            size_t indexed_offset_sites = 0;
             for (uint32_t pc : owned_pcs)
             {
-                if (!owned_blocks.count(pc + 12u) || !owned_pcs.count(pc + 32u)) continue;
-                auto targets = bounded_jump_targets(loader, pc);
+                if (owned_blocks.count(pc + 12u) && owned_pcs.count(pc + 32u))
+                {
+                    auto targets = bounded_jump_targets(loader, pc);
+                    if (!targets.empty())
+                    {
+                        worklist.insert(targets.begin(), targets.end());
+                        auto& edges = jump_edges[pc + 32u];
+                        edges.insert(targets.begin(), targets.end());
+                        ++absolute_table_sites;
+                    }
+                }
+                if (!owned_blocks.count(pc + 12u) || !owned_pcs.count(pc + 24u))
+                {
+                    continue;
+                }
+                bool sequence_owned = true;
+                for (uint32_t offset = 0; offset <= 24u; offset += 4u)
+                {
+                    if (!owned_pcs.count(pc + offset))
+                    {
+                        sequence_owned = false;
+                        break;
+                    }
+                }
+                if (!sequence_owned)
+                {
+                    continue;
+                }
+                auto targets = bounded_indexed_offset_jump_targets(loader, pc);
                 if (!targets.empty())
                 {
                     worklist.insert(targets.begin(), targets.end());
-                    jump_edges.emplace(pc + 32u, std::move(targets));
+                    auto& edges = jump_edges[pc + 24u];
+                    edges.insert(targets.begin(), targets.end());
+                    ++indexed_offset_sites;
                 }
             }
             while (!worklist.empty())
@@ -874,7 +905,8 @@ static bool ee_recomp_impl(const char* elf_path,
                 const auto successors = collect_successors(ins);
                 worklist.insert(successors.begin(), successors.end());
             }
-            std::printf("  jump-table pilot: %zu anchored sites\n", jump_edges.size());
+            std::printf("  jump-table pilot: %zu absolute, %zu indexed-offset anchored sites\n",
+                absolute_table_sites, indexed_offset_sites);
         }
         else
         {
