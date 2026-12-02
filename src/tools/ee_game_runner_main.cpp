@@ -1807,6 +1807,8 @@ bool write_report(
     {
         std::fputs(",\n  \"vif1_join_profile\": ", output);
         hardware.dmac().vif1_join_profile().write_json(output);
+        std::fputs(",\n  \"vif1_dependency_profile\": ", output);
+        hardware.dmac().vif1_dependency_profile().write_json(output);
     }
     std::fputs(",\n  \"runtime_profile\": ", output);
     ee::s_gpu_timestamp_profile gpu_timestamps{};
@@ -4436,10 +4438,11 @@ int main(int argc, char** argv)
     }
     const bool vif1_batch_probe = vif1_batch_probe_value != nullptr &&
         std::strcmp(vif1_batch_probe_value, "1") == 0;
-    if (vif1_batch_probe && (!async_vu1 || vif1_batch_vu1 ||
-        vu1_deterministic_join || vu1_observation_join))
+    // The probe clears the proposed batch before submission; no scheduling
+    // or publication policy is changed, including deterministic joins.
+    if (vif1_batch_probe && (!async_vu1 || vif1_batch_vu1))
     {
-        std::fprintf(stderr, "VU1 batch probe requires ordinary async single-job execution\n");
+        std::fprintf(stderr, "VU1 batch probe requires async single-job execution\n");
         return 2;
     }
     uint32_t vif1_batch_limit = 8u;

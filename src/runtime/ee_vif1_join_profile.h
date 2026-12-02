@@ -97,6 +97,94 @@ struct s_vif1_join_profile
     }
 };
 
+// Read-only entry-state classification, not a publication eligibility test.
+// The completion still sets CIS1 even if the CPU cannot take an IRQ now.
+constexpr uint32_t vif1_dependency_mask(uint32_t d_stat, uint32_t cpu_status,
+    bool cpu_bound)
+{
+    constexpr uint32_t channel1 = 1u << 1u;
+    constexpr uint32_t status_gate = (1u << 0u) | (1u << 16u);
+    constexpr uint32_t exception_level = (1u << 1u) | (1u << 2u);
+    constexpr uint32_t dmac_ip = 1u << 11u;
+    const uint32_t pending = (d_stat & 0x03ffu) & ((d_stat >> 16u) & 0x03ffu);
+    return ((d_stat & (channel1 << 16u)) != 0u ? 1u : 0u) |
+        ((d_stat & channel1) != 0u ? 2u : 0u) |
+        (pending != 0u ? 4u : 0u) |
+        (cpu_bound && (cpu_status & status_gate) == status_gate &&
+            (cpu_status & exception_level) == 0u ? 8u : 0u) |
+        (cpu_bound && (cpu_status & dmac_ip) != 0u ? 16u : 0u) |
+        (cpu_bound ? 32u : 0u);
+}
+
+struct s_vif1_dependency_profile
+{
+    struct s_bucket
+    {
+        uint64_t m_calls = 0u;
+        uint64_t m_completed = 0u;
+        uint64_t m_jobs = 0u;
+        uint64_t m_wait_calls = 0u;
+        uint64_t m_wait_ns = 0u;
+        uint64_t m_max_jobs = 0u;
+    };
+    std::array<s_bucket, 64> m_buckets{};
+
+    constexpr void record(uint32_t mask, bool completed, uint64_t jobs,
+        uint64_t waits, uint64_t wait_ns)
+    {
+        auto& bucket = m_buckets[mask];
+        ++bucket.m_calls;
+        bucket.m_completed += completed;
+        bucket.m_jobs += jobs;
+        bucket.m_wait_calls += waits;
+        bucket.m_wait_ns += wait_ns;
+        if (jobs > bucket.m_max_jobs)
+        {
+            bucket.m_max_jobs = jobs;
+        }
+    }
+
+    void write_json(FILE* output) const
+    {
+        std::fputs("{\"buckets\":[", output);
+        bool first = true;
+        for (uint32_t mask = 0u; mask < 64u; ++mask)
+        {
+            const auto& bucket = m_buckets[mask];
+            if (bucket.m_calls == 0u)
+            {
+                continue;
+            }
+            std::fprintf(output, "%s{\"mask\":%u,\"calls\":%llu,"
+                "\"completed\":%llu,\"collected_jobs\":%llu,"
+                "\"wait_calls\":%llu,\"wait_ns\":%llu,\"max_jobs\":%llu}",
+                first ? "" : ",", mask,
+                static_cast<unsigned long long>(bucket.m_calls),
+                static_cast<unsigned long long>(bucket.m_completed),
+                static_cast<unsigned long long>(bucket.m_jobs),
+                static_cast<unsigned long long>(bucket.m_wait_calls),
+                static_cast<unsigned long long>(bucket.m_wait_ns),
+                static_cast<unsigned long long>(bucket.m_max_jobs));
+            first = false;
+        }
+        std::fputs("]}", output);
+    }
+};
+
+static_assert(vif1_dependency_mask(1u << 17u, 0x10801u, true) == 57u);
+static_assert(vif1_dependency_mask((1u << 17u) | 2u, 0x10803u, true) == 55u);
+static_assert(vif1_dependency_mask(2u, 0u, false) == 2u);
+static_assert([]()
+{
+    s_vif1_dependency_profile profile{};
+    profile.record(57u, true, 400u, 400u, 12u);
+    profile.record(57u, true, 100u, 100u, 4u);
+    const auto& bucket = profile.m_buckets[57];
+    return bucket.m_calls == 2u && bucket.m_completed == 2u &&
+        bucket.m_jobs == 500u && bucket.m_max_jobs == 400u &&
+        bucket.m_wait_calls == 500u && bucket.m_wait_ns == 16u;
+}());
+
 static_assert(vif1_join_reasons(true, 3u << 17u, 0x21u, 4u) == 63u);
 static_assert(vif1_join_reasons(false, 1u << 18u, 1u, 0u) == 12u);
 static_assert(vif1_join_reasons(false, 3u, 0u, 0u) == 0u);

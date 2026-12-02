@@ -4,6 +4,7 @@
 #include "ee_memory.h"
 #include "ee_vif1.h"
 #include "ee_vif1_join_profile.h"
+#include "ee_exceptions.h"
 
 #include <cstdint>
 
@@ -181,6 +182,7 @@ public:
     void enable_vif1_join_profile() { m_vif1_join_profile_enabled = true; }
     bool vif1_join_profile_enabled() const { return m_vif1_join_profile_enabled; }
     const s_vif1_join_profile& vif1_join_profile() const { return m_vif1_join_profile; }
+    const s_vif1_dependency_profile& vif1_dependency_profile() const { return m_vif1_dependency_profile; }
     e_deferred_vif1 service_deferred_vif1(bool wait = false,
         e_vif1_join_source source = e_vif1_join_source::direct)
     {
@@ -197,10 +199,17 @@ public:
         m_vif1_join_profile.observe(pending,
             pending && m_deferred_vif1->deferred_worker_ready(), wait, source, reasons);
         const uint64_t before = pending ? m_deferred_vif1->deferred_controller_wait_ns() : 0u;
+        const uint64_t jobs_before = pending ? m_deferred_vif1->deferred_collected_jobs() : 0u;
+        const uint64_t waits_before = pending ? m_deferred_vif1->deferred_controller_wait_calls() : 0u;
+        const uint32_t dependency = pending ? vif1_dependency_mask(m_status,
+            m_cpu != nullptr ? m_cpu->m_cop0[COP0_Status] : 0u, m_cpu != nullptr) : 0u;
         const auto result = service_deferred_vif1_impl(wait);
         if (pending)
         {
             const uint64_t delta = m_deferred_vif1->deferred_controller_wait_ns() - before;
+            m_vif1_dependency_profile.record(dependency, result == e_deferred_vif1::completed,
+                m_deferred_vif1->deferred_collected_jobs() - jobs_before,
+                m_deferred_vif1->deferred_controller_wait_calls() - waits_before, delta);
             m_vif1_join_profile.m_wait_ns += delta;
             m_vif1_join_profile.m_wait_by_combination[static_cast<uint32_t>(source)][reasons] += delta;
             m_vif1_join_profile.m_completed += result == e_deferred_vif1::completed;
@@ -355,6 +364,7 @@ private:
     bool m_vif1_observation_join = false;
     bool m_vif1_join_profile_enabled = false;
     s_vif1_join_profile m_vif1_join_profile{};
+    s_vif1_dependency_profile m_vif1_dependency_profile{};
     bool m_vif1_pending_chain = false;
     s_spr_channel m_vif1_pending_next{};
     void* m_download_user = nullptr;

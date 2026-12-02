@@ -173,6 +173,8 @@ public:
     void cancel_deferred();
     bool deferred_worker_ready() const { return m_worker != nullptr && m_worker->ready(); }
     uint64_t deferred_controller_wait_ns() const { return m_worker_profile.m_wait_ns; }
+    uint64_t deferred_controller_wait_calls() const { return m_worker_profile.m_wait_calls; }
+    uint64_t deferred_collected_jobs() const { return m_worker_profile.m_collected; }
 
     // Direct COP2 CMSAR1 launch, independent of VIF MSCAL bookkeeping.
     // The caller must first retire any outstanding VIF1 DMA transaction.
