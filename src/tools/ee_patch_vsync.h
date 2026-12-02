@@ -1,0 +1,209 @@
+#pragma once
+
+#include "ee_memory.h"
+#include "elf_loader.h"
+
+#include <charconv>
+#include <cstdint>
+#include <set>
+#include <string_view>
+#include <vector>
+
+namespace ee
+{
+// Host-only executable PNACH pilot. The authenticated native pair is supplied
+// by the caller. No general dynamic-code invalidation or guest-cycle claim.
+class c_ee_patch_vsync
+{
+public:
+    static constexpr size_t k_max_writes = 4096u;
+    static constexpr size_t k_max_plan_bytes = 48u * k_max_writes + 128u;
+
+    struct s_word
+    {
+        uint32_t m_address = 0u;
+        uint32_t m_old = 0u;
+        uint32_t m_new = 0u;
+        uint32_t m_mask = 0xffffffffu;
+    };
+
+    bool parse(std::string_view text)
+    {
+        if (enabled() || text.size() > k_max_plan_bytes)
+        {
+            return false;
+        }
+        std::string_view line;
+        if (!next_line(text, line))
+        {
+            return false;
+        }
+        const bool typed = line == "ps2-executable-vsync-v2";
+        if ((!typed && line != "ps2-executable-vsync-v1") || !next_line(text, line))
+        {
+            return false;
+        }
+        uint32_t count = 0u;
+        if (!parse_number(line, 10, count) || count == 0u || count > k_max_writes)
+        {
+            return false;
+        }
+        std::vector<s_word> words;
+        words.reserve(count);
+        std::set<uint32_t> seen;
+        for (uint32_t index = 0u; index < count; ++index)
+        {
+            if (!next_line(text, line) || line.size() != (typed ? 35u : 26u) ||
+                line[8] != ' ' || line[17] != ' ' || (typed && line[26] != ' '))
+            {
+                return false;
+            }
+            s_word word{};
+            if (!parse_number(line.substr(0u, 8u), 16, word.m_address) ||
+                !parse_number(line.substr(9u, 8u), 16, word.m_old) ||
+                !parse_number(line.substr(18u, 8u), 16, word.m_new) ||
+                (typed && !parse_number(line.substr(27u, 8u), 16, word.m_mask)) ||
+                (word.m_address & 3u) != 0u || word.m_address > 0x01fffffcu ||
+                !seen.insert(word.m_address).second || !valid_mask(word))
+            {
+                return false;
+            }
+            words.push_back(word);
+        }
+        if (!text.empty())
+        {
+            return false;
+        }
+        m_words.swap(words);
+        return true;
+    }
+
+    bool enabled() const { return !m_words.empty(); }
+    bool active() const { return m_active; }
+    size_t word_count() const { return m_words.size(); }
+    uint64_t fields_applied() const { return m_fields_applied; }
+
+    bool validate_initial(const elf_loader& image, ee_memory& memory) const
+    {
+        for (const s_word& word : m_words)
+        {
+            uint32_t old = 0u;
+            size_t owners = 0u;
+            for (const auto& segment : image.segments())
+            {
+                if (uint64_t(word.m_address) + 4u <= segment.vaddr ||
+                    word.m_address >= uint64_t(segment.vaddr) + segment.memsz)
+                {
+                    continue;
+                }
+                ++owners;
+                if (!segment.executable || word.m_address < segment.vaddr ||
+                    uint64_t(word.m_address) + 4u > uint64_t(segment.vaddr) + segment.filesz)
+                {
+                    return false;
+                }
+            }
+            if (owners != 1u || !image.read32_at(word.m_address, &old) || old != word.m_old)
+            {
+                return false;
+            }
+        }
+        return !m_active && matches(memory);
+    }
+
+    bool matches(ee_memory& memory) const
+    {
+        for (const s_word& word : m_words)
+        {
+            if (!memory.contains(word.m_address, 4u) ||
+                memory.read32(word.m_address) != (m_active ? word.m_new : word.m_old))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Called only at a delivered guest VBlank-start edge outside native code.
+    // Validate the entire transaction before changing any byte; a partial
+    // word may not restore unrelated bytes to the compiled ELF's contents.
+    bool apply_field(ee_memory& memory)
+    {
+        if (!enabled() || m_fields_applied == UINT64_MAX || (!m_active && !matches(memory)))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            if (!memory.contains(word.m_address, 4u))
+            {
+                return false;
+            }
+            const uint32_t live = memory.read32(word.m_address);
+            if (((live & ~word.m_mask) | (word.m_new & word.m_mask)) != word.m_new)
+            {
+                return false;
+            }
+        }
+        for (const s_word& word : m_words)
+        {
+            for (uint32_t byte = 0u; byte < 4u; ++byte)
+            {
+                const uint32_t shift = byte * 8u;
+                if ((word.m_mask & (0xffu << shift)) != 0u)
+                {
+                    memory.write8(word.m_address + byte, static_cast<uint8_t>(word.m_new >> shift));
+                }
+            }
+        }
+        m_active = true;
+        ++m_fields_applied;
+        return true;
+    }
+
+private:
+    static bool next_line(std::string_view& text, std::string_view& line)
+    {
+        const size_t end = text.find('\n');
+        if (end == std::string_view::npos)
+        {
+            return false;
+        }
+        line = text.substr(0u, end);
+        text.remove_prefix(end + 1u);
+        // Python emits LF even on Windows. Accept CRLF for manually copied plans.
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.remove_suffix(1u);
+        }
+        return true;
+    }
+
+    static bool parse_number(std::string_view text, int base, uint32_t& value)
+    {
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), value, base);
+        return result.ec == std::errc{} && result.ptr == text.data() + text.size();
+    }
+
+    static bool valid_mask(const s_word& word)
+    {
+        if (word.m_mask == 0u || ((word.m_old ^ word.m_new) & ~word.m_mask) != 0u)
+        {
+            return false;
+        }
+        for (uint32_t shift = 0u; shift < 32u; shift += 8u)
+        {
+            const uint32_t lane = (word.m_mask >> shift) & 0xffu;
+            if (lane != 0u && lane != 0xffu)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<s_word> m_words;
+    bool m_active = false;
+    uint64_t m_fields_applied = 0u;
+};
+} // namespace ee

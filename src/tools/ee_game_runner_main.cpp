@@ -18,6 +18,7 @@
 #include "ee_execution_horizon.h"
 #include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
+#include "ee_patch_vsync.h"
 #include "ee_kernel_thread_status.h"
 #include "ee_irq_syscall_services.h"
 #include "ee_hot_loop_diagnostics.h"
@@ -1132,6 +1133,8 @@ void usage(const char* program)
         "                        Also accepts PS2_GS_FIELD_PROBE (WebGPU build)\n"
         "  --trace              Print guest PC, reason and dispatch count per step\n"
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
+        "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
+        "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
         "  --memcard-discard-writes Keep card writes in memory for this replay\n"
         "  --watch-word=0xADDR  Report guest word changes between native dispatches\n"
@@ -1947,6 +1950,8 @@ int main(int argc, char** argv)
     const char* kernel_ram_path = nullptr;
     const char* report_path = nullptr;
     const char* hot_expand_dir = nullptr;
+    const char* patch_vsync_plan_path = nullptr;
+    const char* patch_vsync_library_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
     const char* gs_webgpu_snapshot_path = nullptr;
@@ -2135,6 +2140,28 @@ int main(int argc, char** argv)
         if (argument == "--memcard-discard-writes")
         {
             discard_memory_card_writes = true;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-plan="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-plan=") - 1u;
+            if (argument.size() == prefix || patch_vsync_plan_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync plan\n");
+                return 2;
+            }
+            patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-library="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-library=") - 1u;
+            if (argument.size() == prefix || patch_vsync_library_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync library\n");
+                return 2;
+            }
+            patch_vsync_library_path = argv[i] + prefix;
             continue;
         }
         if (argument.compare(0, 17, "--hot-expand-dir=") == 0)
@@ -2382,6 +2409,16 @@ int main(int argc, char** argv)
         (has_trace_store && (trace_store & 3u) != 0u))
     {
         usage(argv[0]);
+        return 2;
+    }
+
+    if ((patch_vsync_plan_path == nullptr) != (patch_vsync_library_path == nullptr) ||
+        (patch_vsync_plan_path != nullptr &&
+            (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
+    {
+        std::fprintf(stderr,
+            "EE patch VSync pilot requires both plan/library, HLE compatibility clock, "
+            "original ELF entry and no hot expansion\n");
         return 2;
     }
 
@@ -2717,6 +2754,41 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    ee::c_ee_patch_vsync patch_vsync;
+    c_native_module patch_module;
+    if (patch_vsync_plan_path != nullptr)
+    {
+        std::error_code path_error;
+        if (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error)
+        {
+            std::fprintf(stderr, "EE patch VSync requires distinct original and patched libraries\n");
+            return 2;
+        }
+        FILE* plan_file = open_host_file(patch_vsync_plan_path, "rb");
+        if (plan_file == nullptr)
+        {
+            std::fprintf(stderr, "EE patch VSync plan open failed\n");
+            return 2;
+        }
+        std::vector<char> plan(ee::c_ee_patch_vsync::k_max_plan_bytes + 1u);
+        const size_t size = std::fread(plan.data(), 1u, plan.size(), plan_file);
+        const bool read_ok = std::ferror(plan_file) == 0;
+        std::fclose(plan_file);
+        if (!read_ok || !patch_vsync.parse(std::string_view(plan.data(), size)) ||
+            !patch_vsync.validate_initial(image, *memory))
+        {
+            std::fprintf(stderr, "EE patch VSync plan rejected (format or original ELF/RAM mismatch)\n");
+            return 2;
+        }
+        if (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr)
+        {
+            std::fprintf(stderr, "EE patch VSync candidate library load/entry failed\n");
+            return 2;
+        }
+        std::printf("EE patch VSync: %zu executable words prepared (original active)\n",
+                    patch_vsync.word_count());
+    }
+
     c_native_module module;
     if (!module.open(library_path))
     {
@@ -2745,6 +2817,12 @@ int main(int argc, char** argv)
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     t_game_resolve_owner native_owner_resolve = module.owner_resolver();
     t_game_alu_words native_alu_certificate = module.alu_certificate();
+    if (patch_vsync.enabled() && direct_dispatch &&
+        (native_resolve == nullptr || patch_module.resolver() == nullptr))
+    {
+        std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
+        return 2;
+    }
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
     std::string successor_links_environment;
@@ -4852,6 +4930,12 @@ int main(int argc, char** argv)
         "PS2_IDLE_SKIP", &idle_skip_environment);
     const bool idle_skip = idle_skip_value != nullptr &&
         std::strcmp(idle_skip_value, "0") != 0;
+    if (patch_vsync.enabled() && (idle_skip || profile_horizon))
+    {
+        std::fprintf(stderr,
+            "EE patch VSync pilot requires idle skip and immutable-ELF ALU horizon disabled\n");
+        return 2;
+    }
     // Experimental forward CFG support is independent of the validated
     // straight-line poll-loop skip path.
     std::string idle_forward_environment;
@@ -5035,6 +5119,39 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE scheduler rejected scanout delivery at cycle=%llu\n",
                 static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
             return e_device_service::failed;
+        }
+        if (patch_vsync.enabled() && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
+        {
+            for (uint8_t start_edge : hardware.scanout().delivered_vblank_edges())
+            {
+                if (start_edge == 0u)
+                {
+                    continue;
+                }
+                const bool activating = !patch_vsync.active();
+                if (!patch_vsync.apply_field(*memory))
+                {
+                    std::fprintf(stderr, "EE patch VSync executable byte transaction rejected\n");
+                    return e_device_service::failed;
+                }
+                if (activating)
+                {
+                    // No native frame is live here. The candidate was loaded
+                    // before guest execution; replace all cached native targets
+                    // together with the executable RAM transaction.
+                    native_targets.clear();
+                    native_links.clear();
+                    alu_identities.clear();
+                    module.swap(patch_module);
+                    native_run = module.entry();
+                    native_resolve = direct_dispatch ? module.resolver() : nullptr;
+                    native_owner_resolve = module.owner_resolver();
+                    native_alu_certificate = module.alu_certificate();
+                    std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                        static_cast<unsigned long long>(dispatched),
+                        static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+            }
         }
         // Deliver original IOP start/end callbacks in the scanout
         // clock's event order; never infer edges from wall time.
@@ -6002,6 +6119,13 @@ int main(int argc, char** argv)
         if (sample_outer)
         {
             outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_entry_prepare);
+        }
+        // This pilot is for immutable translated code between host dispatch
+        // boundaries. Reject observed stale code, never silently dispatch it.
+        if (patch_vsync.enabled() && !patch_vsync.matches(*memory))
+        {
+            std::fprintf(stderr, "EE patch VSync observed executable bytes inconsistent with active native library\n");
+            return 1;
         }
         const uint32_t from_pc = cpu.m_pc;
         if (state_trace_first != 0u && dispatched + 1u >= state_trace_first &&
@@ -10861,6 +10985,12 @@ int main(int argc, char** argv)
             iop_kernel->hardware().sio2_pad0_poll_count(),
             iop_kernel->hardware().sio2_pad0_script_pressed_polls(),
             pad0_script.size());
+    }
+    if (patch_vsync.enabled())
+    {
+        std::printf("EE patch VSync summary: active=%u fields=%llu words=%zu\n",
+            patch_vsync.active() ? 1u : 0u,
+            static_cast<unsigned long long>(patch_vsync.fields_applied()), patch_vsync.word_count());
     }
     if (idle_skip)
     {

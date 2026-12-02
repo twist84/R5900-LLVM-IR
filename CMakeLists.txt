@@ -259,6 +259,11 @@ target_link_libraries(ee_vsync_flag_test PRIVATE ee_core)
 # Cycle-driven GS field events, without a synthetic runtime VBlank producer.
 add_executable(ee_scanout_clock_test ${R5900_TESTS_DIR}/smoke/ee_scanout_clock_test.cpp)
 target_link_libraries(ee_scanout_clock_test PRIVATE ee_core)
+if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_patch_vsync_test.cpp")
+    add_executable(ee_patch_vsync_test ${R5900_TESTS_DIR}/smoke/ee_patch_vsync_test.cpp)
+    target_include_directories(ee_patch_vsync_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
+    target_link_libraries(ee_patch_vsync_test PRIVATE ee_core)
+endif()
 add_executable(ee_host_timer_deadline_test ${R5900_TESTS_DIR}/smoke/ee_host_timer_deadline_test.cpp)
 target_include_directories(ee_host_timer_deadline_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
 target_link_libraries(ee_host_timer_deadline_test PRIVATE ee_core)
@@ -1127,6 +1132,9 @@ add_test(NAME vu0_macro_fmac COMMAND ee_vu0_macro_fmac_test)
 add_test(NAME ee_vu0_indexed_macro COMMAND ee_vu0_indexed_macro_test)
 add_test(NAME ee_vsync_flag COMMAND ee_vsync_flag_test)
 add_test(NAME ee_scanout_clock COMMAND ee_scanout_clock_test)
+if(TARGET ee_patch_vsync_test)
+    add_test(NAME ee_patch_vsync COMMAND ee_patch_vsync_test)
+endif()
 add_test(NAME ee_host_timer_deadline COMMAND ee_host_timer_deadline_test)
 add_test(NAME ee_issue_timing_probe COMMAND ee_issue_timing_probe_test)
 add_test(NAME ee_runtime_profile COMMAND ee_runtime_profile_test)
@@ -1251,6 +1259,16 @@ if(EE_HAVE_LLVM_JIT_TEST)
                     $<TARGET_FILE:ee_game_runner>
                     ${game_shard})
     endforeach()
+    if(EXISTS "${R5900_TESTS_DIR}/tools/test_ee_patch_vsync.py")
+        add_test(NAME ee_patch_vsync_native
+            COMMAND ${Python3_EXECUTABLE}
+                    ${R5900_TESTS_DIR}/tools/test_ee_patch_vsync.py
+                    --recomp $<TARGET_FILE:ee_recomp>
+                    --runner $<TARGET_FILE:ee_game_runner>
+                    --source-root ${PROJECT_SOURCE_DIR}
+                    --tools ${R5900_TOOLS_DIR})
+        set_tests_properties(ee_patch_vsync_native PROPERTIES TIMEOUT 180)
+    endif()
     add_test(NAME ps2autotests_harness
         COMMAND ${Python3_EXECUTABLE}
                 ${R5900_TESTS_DIR}/tools/test_ps2autotests_harness.py)
