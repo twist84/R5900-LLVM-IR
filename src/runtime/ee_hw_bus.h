@@ -135,8 +135,17 @@ public:
     // deliver a VIF/GS/DMA interrupt, retain first-service publication.
     // Otherwise let independent EE work run until an existing observation
     // fence or field boundary. This is not an inferred VU cycle deadline.
-    c_ee_dmac::e_deferred_vif1 service_deferred_vif1(bool wait)
+    c_ee_dmac::e_deferred_vif1 service_deferred_vif1(bool wait,
+        e_vif1_join_source source = e_vif1_join_source::background)
     {
+        if (m_dmac.vif1_join_profile_enabled())
+        {
+            const uint32_t reasons = m_dmac.deferred_vif1_pending() &&
+                m_dmac.deferred_vif1_observation_join() ?
+                vif1_join_reasons(wait, m_dmac.status(), m_intc.mask(), m_dmac.started_channels()) :
+                (wait ? 1u : 0u);
+            return m_dmac.service_deferred_vif1_attributed(reasons != 0u, source, reasons);
+        }
         if (m_dmac.deferred_vif1_pending() &&
             m_dmac.deferred_vif1_observation_join())
         {
@@ -158,12 +167,13 @@ public:
         m_vif1_background_poll_count = 0u;
     }
 
-    c_ee_dmac::e_deferred_vif1 service_background_vif1(bool wait)
+    c_ee_dmac::e_deferred_vif1 service_background_vif1(bool wait,
+        e_vif1_join_source source = e_vif1_join_source::background)
     {
         if (wait || m_vif1_background_poll_stride == 1u ||
             m_dmac.deferred_vif1_observation_join())
         {
-            return service_deferred_vif1(wait);
+            return service_deferred_vif1(wait, source);
         }
         if (!m_dmac.deferred_vif1_pending())
         {
@@ -174,7 +184,7 @@ public:
             return c_ee_dmac::e_deferred_vif1::pending;
         }
         m_vif1_background_poll_count = 0u;
-        return service_deferred_vif1(false);
+        return service_deferred_vif1(false, source);
     }
 
     c_ee_sif& sif()
@@ -268,7 +278,7 @@ public:
         }
         if (m_dmac.deferred_vif1_pending())
         {
-            (void)m_dmac.service_deferred_vif1(true);
+            (void)m_dmac.service_deferred_vif1(true, e_vif1_join_source::crt);
         }
         // Establish the field epoch at the supplied EE cycle. An
         // unvalidated runner supplies zero and cannot advance the clock.
@@ -391,13 +401,13 @@ public:
                 // Polls may observe real outstanding work; they do
                 // not force a join or invent a completed DMA.
                 (void)bus->m_dmac.service_deferred_vif1(
-                    bus->m_dmac.deferred_vif1_observation_join());
+                    bus->m_dmac.deferred_vif1_observation_join(), e_vif1_join_source::status_read);
             }
             else if (is_vif1_ordered_address(address) ||
                 (bus->m_dmac.deferred_vif1_observation_join() &&
                  is_vif1_extra_observation_address(address)))
             {
-                (void)bus->m_dmac.service_deferred_vif1(true);
+                (void)bus->m_dmac.service_deferred_vif1(true, e_vif1_join_source::ordered_read);
             }
         }
         const int32_t display_index = display_register_index(address);
@@ -483,7 +493,7 @@ public:
             }
             else
             {
-                (void)bus->m_dmac.service_deferred_vif1(true);
+                (void)bus->m_dmac.service_deferred_vif1(true, e_vif1_join_source::ordered_write);
             }
         }
         const int32_t display_index = display_register_index(address);

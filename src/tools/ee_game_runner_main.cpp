@@ -729,7 +729,7 @@ uint32_t runner_vu0_vu1_catch_up(
     void* user, ee::s_ee_cpu_state*, ee::s_ee_vu0_state*, uint32_t)
 {
     auto* context = static_cast<s_runner_vu0_control*>(user);
-    const auto result = context->m_dmac->service_deferred_vif1(true);
+    const auto result = context->m_dmac->service_deferred_vif1(true, ee::e_vif1_join_source::vu0_sync);
     return static_cast<uint32_t>(
         result == ee::c_ee_dmac::e_deferred_vif1::rejected ||
         result == ee::c_ee_dmac::e_deferred_vif1::pending
@@ -863,7 +863,7 @@ uint32_t runner_vu0_control(
         {
             return static_cast<uint32_t>(ee::e_ee_vu0_sync_result::UNAVAILABLE);
         }
-        const auto pending = context->m_dmac->service_deferred_vif1(true);
+        const auto pending = context->m_dmac->service_deferred_vif1(true, ee::e_vif1_join_source::cmsar1);
         if (pending == ee::c_ee_dmac::e_deferred_vif1::rejected ||
             pending == ee::c_ee_dmac::e_deferred_vif1::pending ||
             !context->m_vif1->start_cmsar1(value))
@@ -1803,6 +1803,11 @@ bool write_report(
     vif1.write_aot_json(output);
     std::fputs(",\n  \"vu1_worker\": ", output);
     vif1.write_worker_json(output);
+    if (hardware.dmac().vif1_join_profile_enabled())
+    {
+        std::fputs(",\n  \"vif1_join_profile\": ", output);
+        hardware.dmac().vif1_join_profile().write_json(output);
+    }
     std::fputs(",\n  \"runtime_profile\": ", output);
     ee::s_gpu_timestamp_profile gpu_timestamps{};
 #ifdef EE_ENABLE_WEBGPU
@@ -4550,6 +4555,25 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    std::string vif1_join_profile_environment;
+    const char* vif1_join_profile_value = read_host_environment(
+        "PS2_VIF1_JOIN_PROFILE", &vif1_join_profile_environment);
+    if (vif1_join_profile_value != nullptr && *vif1_join_profile_value != '\0' &&
+        std::strcmp(vif1_join_profile_value, "0") != 0 &&
+        std::strcmp(vif1_join_profile_value, "1") != 0)
+    {
+        std::fprintf(stderr, "invalid PS2_VIF1_JOIN_PROFILE (expected 0 or 1)\n");
+        return 2;
+    }
+    if (vif1_join_profile_value != nullptr && std::strcmp(vif1_join_profile_value, "1") == 0)
+    {
+        if (!async_vu1)
+        {
+            std::fprintf(stderr, "PS2_VIF1_JOIN_PROFILE requires async VU1\n");
+            return 2;
+        }
+        hardware.dmac().enable_vif1_join_profile();
+    }
     if (async_vu1)
     {
         std::fprintf(stderr, "[vu1] worker_profile=%u\n", vu1_worker_profile ? 1u : 0u);
@@ -4954,7 +4978,8 @@ int main(int argc, char** argv)
                 hardware.scanout().enabled() &&
                 hardware.scanout().next_field_cycle() <=
                     runtime.m_ee_cycle_scheduler.current_cycle();
-            (void)hardware.service_background_vif1(field_fence || vu1_deterministic_join);
+            (void)hardware.service_background_vif1(field_fence || vu1_deterministic_join,
+                field_fence ? ee::e_vif1_join_source::field : ee::e_vif1_join_source::background);
         }
         if (async_vu1 && !graphics_dma.m_rejection_logged &&
             vif1.diagnostic().m_rejected_batches != 0u)
