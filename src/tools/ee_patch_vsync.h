@@ -89,6 +89,37 @@ public:
     size_t word_count() const { return m_words.size(); }
     uint64_t fields_applied() const { return m_fields_applied; }
 
+    // The source ELF remains original for the lifetime of the process.
+    // Recover the immutable instruction identity of the active native arm.
+    bool project_instruction(uint32_t pc, uint32_t& word) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_address == pc)
+            {
+                if (word != patch.m_old)
+                {
+                    return false;
+                }
+                word = m_active ? patch.m_new : patch.m_old;
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool touches_word(uint32_t pc) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_address == pc)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool validate_initial(const elf_loader& image, ee_memory& memory) const
     {
         for (const s_word& word : m_words)

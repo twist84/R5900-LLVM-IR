@@ -4993,11 +4993,16 @@ int main(int argc, char** argv)
         "PS2_IDLE_SKIP", &idle_skip_environment);
     const bool idle_skip = idle_skip_value != nullptr &&
         std::strcmp(idle_skip_value, "0") != 0;
-    if ((patch_vsync.enabled() || data_patch_vsync.enabled()) && (idle_skip || profile_horizon))
+    const bool patch_session = patch_vsync.enabled() || data_patch_vsync.enabled();
+    const auto read_active_instruction = [&](uint32_t pc, uint32_t* word)
     {
-        std::fprintf(stderr,
-            "EE patch VSync pilot requires idle skip and immutable-ELF ALU horizon disabled\n");
-        return 2;
+        return image.is_executable_address(pc) && image.read32_at(pc, word) &&
+            patch_vsync.project_instruction(pc, *word);
+    };
+    if (patch_session)
+    {
+        std::printf("EE patch VSync optimization policy: idle_skip=%u horizon=%u\n",
+            idle_skip ? 1u : 0u, profile_horizon ? 1u : 0u);
     }
     // Experimental forward CFG support is independent of the validated
     // straight-line poll-loop skip path.
@@ -5035,6 +5040,16 @@ int main(int argc, char** argv)
                     return false;
                 }
                 *word = memory->read32(pc);
+                if (patch_session)
+                {
+                    // Initially accelerate only unchanged executable loops.
+                    // No selected instruction or alias may contribute a
+                    // cached shape in either arm of the authenticated pair.
+                    uint32_t expected = 0u;
+                    return memory->translate_direct_address(pc) == pc &&
+                        !patch_vsync.touches_word(pc) &&
+                        read_active_instruction(pc, &expected) && *word == expected;
+                }
                 return true;
             }, idle_forward_branches)).first;
         if (shape->second.eligible && idle_probe_headers.size() < 4u)
@@ -5206,6 +5221,16 @@ int main(int argc, char** argv)
                     native_targets.clear();
                     native_links.clear();
                     alu_identities.clear();
+                    horizon_alu_bounds.clear();
+                    idle_loop_shapes.clear();
+                    idle_analyzed_headers.clear();
+                    idle_probe_headers.clear();
+                    refresh_idle_probe_slots();
+                    std::memset(runtime.m_idle_probe_pcs, 0,
+                        sizeof(runtime.m_idle_probe_pcs));
+                    runtime.m_idle_probe_state = 0u;
+                    runtime.m_idle_probe_hit_pc = 0u;
+                    runtime.m_idle_probe_remaining = 0u;
                     // Both handles remain owned until process shutdown. The
                     // original ELF and library are selected again on restart.
                     module.swap(patch_module);
@@ -5514,6 +5539,20 @@ int main(int argc, char** argv)
     const auto idle_iteration_loops = [&](const ee::s_idle_loop_shape& shape,
                                          uint32_t& instruction_count)
     {
+        if (patch_session)
+        {
+            // Do not charge skipped guest iterations for stale loop bytes.
+            // Recheck the whole bounded shape at each prediction (before
+            // and after a native probe), including its delay slot.
+            for (size_t i = 0u; i < shape.words.size(); ++i)
+            {
+                const uint32_t pc = shape.header_pc + 4u * static_cast<uint32_t>(i);
+                if (!memory->contains(pc, 4u) || memory->read32(pc) != shape.words[i])
+                {
+                    return false;
+                }
+            }
+        }
         uint64_t gpr[32];
         for (uint32_t i = 0u; i < 32u; ++i)
         {
@@ -6591,17 +6630,16 @@ int main(int argc, char** argv)
             if (slice == 1u &&
                 ee::ee_horizon_bound_fits(horizon_start, horizon_iop_lookahead.m_cycle, 2u))
             {
-                // Analyze immutable ELF bytes once per PC. This is only
-                // a source-level candidate, not a certificate that the
-                // current native owner has this exact path.
+                // Analyze the active immutable instruction identity once
+                // per PC and native arm. The executable VSync transition
+                // invalidates both source bounds and native certificates.
                 auto cached = horizon_alu_bounds.find(from_pc);
                 if (cached == horizon_alu_bounds.end())
                 {
                     const auto slots = ee::ee_horizon_alu_exit_slots(from_pc,
                         [&](uint32_t pc, uint32_t* word)
                         {
-                            return image.is_executable_address(pc) &&
-                                image.read32_at(pc, word);
+                            return read_active_instruction(pc, word);
                         });
                     cached = horizon_alu_bounds.emplace(from_pc, slots).first;
                 }
@@ -6829,7 +6867,7 @@ int main(int argc, char** argv)
                                 for (uint32_t i = 0u; i < slots; ++i)
                                 {
                                     uint32_t word = 0u;
-                                    if (!image.read32_at(pc + 4u * i, &word) ||
+                                    if (!read_active_instruction(pc + 4u * i, &word) ||
                                         word != words[i])
                                     {
                                         result.m_certified = false;
