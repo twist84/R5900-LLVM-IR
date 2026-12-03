@@ -360,6 +360,15 @@ target_link_libraries(ee_gs_worker_test PRIVATE ee_core)
 
 add_executable(ee_hot_loop_diagnostics_test ${R5900_TESTS_DIR}/smoke/ee_hot_loop_diagnostics_test.cpp)
 add_test(NAME ee_hot_loop_diagnostics COMMAND ee_hot_loop_diagnostics_test)
+
+# Standalone terminal transfer evidence; the parent owns its own test tree.
+if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_terminal_transfer_feedback_test.cpp")
+    add_executable(ee_terminal_transfer_feedback_test
+        ${R5900_TESTS_DIR}/smoke/ee_terminal_transfer_feedback_test.cpp)
+    target_include_directories(ee_terminal_transfer_feedback_test PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/runtime)
+    add_test(NAME ee_terminal_transfer_feedback COMMAND ee_terminal_transfer_feedback_test)
+endif()
 add_test(NAME ee_gs_worker COMMAND ee_gs_worker_test)
 
 # Pure host watchdog gate: no guest IR, EE runtime or GPU dependency.
