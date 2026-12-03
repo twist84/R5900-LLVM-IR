@@ -164,9 +164,23 @@ int main()
         aspect_output_width != 2 || aspect_output != aspect_input ||
         !aspect_correct_pixels(aspect_input, 2, 2, "16:9", aspect_output, aspect_output_width) ||
         aspect_output_width != 4 || aspect_output != std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u} ||
-        aspect_correct_pixels(aspect_input, 0, 2, "4:3", aspect_output, aspect_output_width))
+        !aspect_correct_pixels(aspect_input, 2, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_output_width != 3 || aspect_output != std::vector<uint32_t>{1u, 2u, 2u, 3u, 4u, 4u} ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "1:1", aspect_output, aspect_output_width) ||
+        aspect_output_width != 2 || aspect_output != aspect_input ||
+        aspect_input != std::vector<uint32_t>{1u, 2u, 3u, 4u} ||
+        aspect_correct_pixels(aspect_input, 0, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_correct_pixels(aspect_input, -1, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_correct_pixels(aspect_input, 2, 3, "4:3", aspect_output, aspect_output_width) ||
+        aspect_width(720, {0, 0}) != 960)
     {
         fail("shared aspect dimensions or display screenshot resampling is incorrect");
+        return 1;
+    }
+    const auto odd = window_viewport(1001, 701, 512, 448, "16:9");
+    if (odd.x != 0 || odd.y != 69 || odd.width != 1001 || odd.height != 563)
+    {
+        fail("odd-sized window viewport did not round and centre correctly");
         return 1;
     }
     // Exercise the same session-file parser used during live presentation.

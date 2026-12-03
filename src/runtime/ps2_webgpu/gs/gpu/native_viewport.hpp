@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <new>
 #include <vector>
 
 namespace ps2::gs::gpu
@@ -119,6 +120,10 @@ inline s_display_ratio display_ratio(int source_width, int source_height, const 
 
 inline int aspect_width(int height, s_display_ratio ratio)
 {
+    if (ratio.width <= 0 || ratio.height <= 0)
+    {
+        ratio = {4, 3};
+    }
     const int64_t width = (int64_t{std::max(height, 1)} * ratio.width + ratio.height / 2) / ratio.height;
     return static_cast<int>(std::clamp<int64_t>(width, 1, std::numeric_limits<int>::max()));
 }
@@ -142,7 +147,14 @@ inline bool aspect_correct_pixels(const std::vector<uint32_t>& source,
     {
         return false;
     }
-    output.resize(static_cast<std::size_t>(count));
+    try
+    {
+        output.resize(static_cast<std::size_t>(count));
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
     for (int y = 0; y < height; ++y)
     {
         for (int x = 0; x < corrected; ++x)
