@@ -369,6 +369,13 @@ if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_terminal_transfer_feedback_test.cpp")
         ${PROJECT_SOURCE_DIR}/src/runtime)
     add_test(NAME ee_terminal_transfer_feedback COMMAND ee_terminal_transfer_feedback_test)
 endif()
+if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_isolated_replay_probe_test.cpp")
+    add_executable(ee_isolated_replay_probe_test
+        ${R5900_TESTS_DIR}/smoke/ee_isolated_replay_probe_test.cpp)
+    target_link_libraries(ee_isolated_replay_probe_test PRIVATE ee_core)
+    add_test(NAME ee_isolated_replay_probe COMMAND ee_isolated_replay_probe_test
+        "${PROJECT_BINARY_DIR}/ee-isolated-replay-test")
+endif()
 add_test(NAME ee_gs_worker COMMAND ee_gs_worker_test)
 
 # Pure host watchdog gate: no guest IR, EE runtime or GPU dependency.
