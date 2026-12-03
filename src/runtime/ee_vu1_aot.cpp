@@ -526,6 +526,20 @@ bool c_ee_vu1_aot::enable_replay_capture(const std::string& path,
     std::span<const std::pair<uint32_t, uint64_t>> targets, std::string* error)
 {
     std::error_code ec;
+    for (size_t i = 0u; i < targets.size(); ++i)
+    {
+        const auto& [pc, hash] = targets[i];
+        if (pc >= c_ee_vu1::k_memory_size || (pc & 7u) != 0u || hash == 0u ||
+            std::find(targets.begin(), targets.begin() + static_cast<std::ptrdiff_t>(i), targets[i]) !=
+                targets.begin() + static_cast<std::ptrdiff_t>(i))
+        {
+            if (error != nullptr)
+            {
+                *error = "invalid or duplicate capture identity";
+            }
+            return false;
+        }
+    }
     if (path.empty() || targets.empty() || !m_replay_path.empty() ||
         !std::filesystem::create_directory(path, ec))
     {
@@ -630,8 +644,13 @@ void c_ee_vu1_aot::finish_replay_capture(s_vu1_replay_record& record,
 
 bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
     t_vu1_code& data, uint32_t pc, uint32_t top, uint32_t itop,
-    std::vector<uint8_t>& path1, s_ee_vu1_issue& issue, uint64_t expected_code_hash)
+    std::vector<uint8_t>& path1, s_ee_vu1_issue& issue, uint64_t expected_code_hash,
+    std::vector<uint32_t>* observed_kicks)
 {
+    if (observed_kicks != nullptr)
+    {
+        observed_kicks->clear();
+    }
     pc &= 0x3ff8u;
     auto& candidates = m_programs[pc >> 3u];
     auto reason = e_vu1_aot_fallback::invalid_state;
@@ -678,10 +697,7 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             // still count toward the same aggregate budget.
             const size_t path1_before = path1.size();
             s_native_kick_context kick{native_data, path1, {}};
-            if (replay)
-            {
-                kick.m_replay_kicks = &replay->m_kicks;
-            }
+            kick.m_replay_kicks = replay ? &replay->m_kicks : observed_kicks;
             // Limit to two exact matched program identities per backend.
             // At most 256 MiB of stored key/output payload in total.
             if (m_memo_enabled && !program.m_memo && m_memo_programs < m_memo_targets.size() &&
@@ -735,8 +751,12 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             };
             steps = program.m_entry(next.m_vi.data(), &next.m_i,
                 &next.m_tpc, top, itop, vf.data(), &next.m_q, &next.m_mac,
-                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, replay ? native_kick_replay : memo != nullptr ? native_kick_shadow : native_kick, &kick,
+                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, kick.m_replay_kicks != nullptr ? native_kick_replay : memo != nullptr ? native_kick_shadow : native_kick, &kick,
                 &next.m_p, &next.m_r, native_efu, &next.m_acc_overflow_mask);
+            if (replay && observed_kicks != nullptr)
+            {
+                *observed_kicks = replay->m_kicks;
+            }
             if (steps < 2u || steps > c_ee_vu1::k_max_steps ||
                 cycles < steps || cycles > steps * 64u ||
                 last_pc >= c_ee_vu1::k_memory_size || (last_pc & 7u) != 0u ||

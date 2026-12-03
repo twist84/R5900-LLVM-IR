@@ -1,7 +1,10 @@
 #include "ee_vu1_aot.h"
 #include "ee_vu1_worker.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 
@@ -291,8 +294,216 @@ int shortcut_fixture(const char* mode, const char* path)
 }
 } // namespace
 
+// One invocation input is copied before measurement. Replays call the
+// native backend directly: a rejected candidate never falls back.
+struct s_replay_invocation
+{
+    ee::s_ee_vu1_state m_state;
+    ee::t_vu1_code m_data;
+    std::vector<uint8_t> m_path;
+    std::vector<uint32_t> m_kicks;
+    ee::s_ee_vu1_issue m_issue{};
+    bool m_ok = false;
+};
+
+s_replay_invocation replay_input(const ee::s_vu1_replay_record& record)
+{
+    s_replay_invocation result{};
+    result.m_state = record.m_before;
+    result.m_data = record.m_data_before;
+    result.m_path = record.m_path_before;
+    // Reserve enough capacity for the captured output before timing.
+    result.m_path.reserve(record.m_path_after.size());
+    result.m_kicks.reserve(record.m_kicks.size());
+    return result;
+}
+
+void replay_invoke(const ee::s_vu1_replay_record& record, s_replay_invocation& run,
+    ee::c_ee_vu1_aot* native, bool observe_kicks)
+{
+    if (native != nullptr)
+    {
+        run.m_ok = native->try_run(run.m_state, record.m_code, run.m_data,
+            record.m_pc, record.m_top, record.m_itop, run.m_path, run.m_issue,
+            record.m_code_hash, observe_kicks ? &run.m_kicks : nullptr);
+    }
+    else
+    {
+        ee::c_vu1_aot_binding binding(nullptr);
+        run.m_ok = ee::c_ee_vu1::run(run.m_state, record.m_code, run.m_data,
+            record.m_pc, record.m_top, record.m_itop, run.m_path, &run.m_issue);
+    }
+}
+
+int replay_state(const char* path, const char* library, const char* repeat_text)
+{
+    // Capturing inside replay would contaminate timing and evidence.
+    if (std::getenv("PS2_VU1_REPLAY_CAPTURE") != nullptr ||
+        std::getenv("PS2_VU1_MEMO_SHADOW") != nullptr)
+    {
+        return 2;
+    }
+    char* end = nullptr;
+    const auto parsed = std::strtoul(repeat_text, &end, 10);
+    if (end == repeat_text || *end != '\0' || parsed < 1u || parsed > 100000u)
+    {
+        return 2;
+    }
+    const auto repeats = static_cast<uint32_t>(parsed);
+    ee::s_vu1_replay_record record{};
+    if (!ee::c_vu1_replay_codec::read(path, record) ||
+        record.m_abi != ee::k_vu1_aot_abi || !record.m_accepted)
+    {
+        std::fputs("invalid, rejected or ABI-incompatible replay record\n", stderr);
+        return 1;
+    }
+    const bool interpreter = std::strcmp(library, "interpreter") == 0;
+    ee::c_ee_vu1_aot backend;
+    std::string error;
+    if (!interpreter && !backend.open(library, &error))
+    {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    auto* native = interpreter ? nullptr : &backend;
+    auto check = replay_input(record);
+    replay_invoke(record, check, native, true);
+    const bool state_match = ee::c_vu1_replay_codec::same_state(check.m_state, record.m_after);
+    const bool data_match = check.m_data == record.m_data_after;
+    const bool path_match = check.m_path == record.m_path_after;
+    const bool issue_match = ee::c_vu1_replay_codec::same_issue(check.m_issue, record.m_issue);
+    const bool kick_match = check.m_kicks == record.m_kicks;
+    if (!check.m_ok)
+    {
+        std::fputs("isolated replay rejected (native fallback prohibited)\n", stderr);
+        return 1;
+    }
+    uint64_t elapsed_ns = 0u, pairs = 0u;
+    constexpr uint32_t k_batch = 32u;
+    using t_clock = std::chrono::steady_clock;
+    for (uint32_t offset = 0u; offset < repeats; )
+    {
+        const auto count = std::min(k_batch, repeats - offset);
+        std::vector<s_replay_invocation> batch;
+        batch.reserve(count);
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            batch.push_back(replay_input(record));
+        }
+        const auto start = t_clock::now();
+        for (auto& invocation : batch)
+        {
+            replay_invoke(record, invocation, native, false);
+        }
+        elapsed_ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t_clock::now() - start).count());
+        for (const auto& invocation : batch)
+        {
+            if (!invocation.m_ok || !ee::c_vu1_replay_codec::same_state(invocation.m_state, check.m_state) ||
+                invocation.m_data != check.m_data || invocation.m_path != check.m_path ||
+                !ee::c_vu1_replay_codec::same_issue(invocation.m_issue, check.m_issue))
+            {
+                std::fputs("isolated replay repetitions diverged\n", stderr);
+                return 1;
+            }
+            pairs += invocation.m_issue.m_steps;
+        }
+        offset += count;
+    }
+    const auto u = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+    if (native != nullptr && (backend.fallbacks() != 0u || backend.native_runs() != repeats + 1u))
+    {
+        return 1;
+    }
+    std::printf("{\"pc\":%u,\"code_fnv1a64\":\"%016llx\",\"ordinal\":%llu,"
+        "\"repetitions\":%u,\"elapsed_ns\":%llu,\"pairs\":%llu,\"native_runs\":%llu,"
+        "\"fallbacks\":%llu,\"state_match\":%s,\"data_match\":%s,\"path_match\":%s,"
+        "\"issue_match\":%s,\"kick_match\":%s}\n",
+        record.m_pc, u(record.m_code_hash), u(record.m_ordinal), repeats,
+        u(elapsed_ns), u(pairs), u(backend.native_runs()), u(backend.fallbacks()),
+        state_match ? "true" : "false", data_match ? "true" : "false", path_match ? "true" : "false",
+        issue_match ? "true" : "false", interpreter ? "null" : kick_match ? "true" : "false");
+    return 0;
+}
+
+bool replay_codec_fixture(const ee::t_vu1_code& code, ee::c_ee_vu1_aot& backend,
+    const std::filesystem::path& directory)
+{
+    // The three-pair straight-line fixture embeds 24 rotated bytes.
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (uint32_t i = 0u; i < 24u; ++i)
+    {
+        hash ^= code[(k_start + i) & 0x3fffu];
+        hash *= UINT64_C(1099511628211);
+    }
+    const std::array<std::pair<uint32_t, uint64_t>, 1> targets{{{k_start, hash}}};
+    std::string error;
+    if (!backend.enable_replay_capture(directory.string(), targets, &error))
+    {
+        return false;
+    }
+    const auto baseline = run(code, nullptr);
+    if (!same(run(code, &backend), baseline))
+    {
+        return false;
+    }
+    size_t files = 0u;
+    for (const auto& item : std::filesystem::directory_iterator(directory))
+    {
+        ee::s_vu1_replay_record record{};
+        if (item.path().extension() != ".vur" ||
+            !ee::c_vu1_replay_codec::read(item.path(), record) || !record.m_accepted ||
+            record.m_abi != ee::k_vu1_aot_abi || record.m_pc != k_start ||
+            record.m_code_hash != hash || record.m_ordinal != 1u || record.m_code != code ||
+            record.m_top != 123u || record.m_itop != 456u ||
+            !ee::c_vu1_replay_codec::same_state(record.m_after, baseline.m_state) ||
+            record.m_data_after != baseline.m_data || record.m_path_after != baseline.m_path1 ||
+            !ee::c_vu1_replay_codec::same_issue(record.m_issue, baseline.m_issue))
+        {
+            return false;
+        }
+        auto isolated = replay_input(record);
+        replay_invoke(record, isolated, nullptr, false);
+        if (!isolated.m_ok || !ee::c_vu1_replay_codec::same_state(isolated.m_state, record.m_after) ||
+            isolated.m_data != record.m_data_after || isolated.m_path != record.m_path_after ||
+            !ee::c_vu1_replay_codec::same_issue(isolated.m_issue, record.m_issue))
+        {
+            return false;
+        }
+        isolated = replay_input(record);
+        replay_invoke(record, isolated, &backend, true);
+        if (!isolated.m_ok || !ee::c_vu1_replay_codec::same_state(isolated.m_state, record.m_after) ||
+            isolated.m_data != record.m_data_after || isolated.m_path != record.m_path_after ||
+            isolated.m_kicks != record.m_kicks ||
+            !ee::c_vu1_replay_codec::same_issue(isolated.m_issue, record.m_issue))
+        {
+            return false;
+        }
+        ++files;
+        // A truncated record must fail decoding; do not alter the original.
+        const auto bad = directory / "truncated.tmp";
+        {
+            std::ofstream out(bad, std::ios::binary);
+            out.put('V');
+        }
+        ee::s_vu1_replay_record invalid{};
+        const bool rejected = !ee::c_vu1_replay_codec::read(bad, invalid);
+        std::filesystem::remove(bad);
+        if (!rejected)
+        {
+            return false;
+        }
+        break;
+    }
+    return files == 1u;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 5 && std::strcmp(argv[1], "replay-state") == 0)
+    {
+        return replay_state(argv[2], argv[3], argv[4]);
+    }
     if (argc != 3)
     {
         return 2;
@@ -484,6 +695,11 @@ int main(int argc, char** argv)
     std::fputs("VU1 AOT worker profile: ", stdout);
     worker.write_aot_json(stdout);
     std::fputc('\n', stdout);
-    std::puts("VU1 AOT native dispatch, scalar pipelines, PATH1 rollback and worker parity: PASS");
+    if (!replay_codec_fixture(code, backend, std::filesystem::path(argv[2]) / "replay-fixture"))
+    {
+        std::fputs("VU1 replay capture fixture failed\n", stderr);
+        return 1;
+    }
+    std::puts("VU1 AOT native dispatch, scalar pipelines, PATH1 rollback, worker parity and replay capture: PASS");
     return 0;
 }

@@ -79,7 +79,7 @@ public:
     bool try_run(s_ee_vu1_state& state, const t_vu1_code& code,
         t_vu1_code& data, uint32_t pc, uint32_t top, uint32_t itop,
         std::vector<uint8_t>& path1, s_ee_vu1_issue& issue,
-        uint64_t expected_code_hash = 0u);
+        uint64_t expected_code_hash = 0u, std::vector<uint32_t>* observed_kicks = nullptr);
     void write_json(FILE* output) const;
     void write_load_profile(FILE* output) const;
     uint64_t native_runs() const { return m_native_runs; }
