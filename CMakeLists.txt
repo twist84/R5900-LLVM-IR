@@ -429,6 +429,9 @@ add_executable(ee_reached_isa_inventory_test
 target_link_libraries(ee_reached_isa_inventory_test PRIVATE ee_core)
 add_test(NAME ee_reached_isa_inventory COMMAND ee_reached_isa_inventory_test)
 
+# Standalone replay of admitted EE invocation snapshots, with no device bus.
+add_executable(ee_offline_replay src/tools/ee_offline_replay_main.cpp)
+target_link_libraries(ee_offline_replay PRIVATE ee_core ${CMAKE_DL_LIBS})
 add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
