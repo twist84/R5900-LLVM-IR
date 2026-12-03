@@ -88,6 +88,8 @@ public:
 
     // Read-only validation against the same display-source decoder used
     // by present/readback. This does not submit any GPU work.
+    static bool display_dimensions(const s_ee_gs_display_registers& registers,
+        uint32_t crt_mode, int& width, int& height);
     bool supports_display(const s_ee_gs_display_registers& registers,
         uint32_t crt_mode) const;
 

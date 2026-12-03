@@ -41,6 +41,8 @@ private:
     bool m_pc_profile_toggle_requested = false;
     uint64_t m_last_fields = 0u;
     double m_last_host_poll = 0.0;
+    int m_display_width = 0;
+    int m_display_height = 0;
     mips::c_win32_window m_window;
 };
 }
