@@ -152,21 +152,38 @@ int main()
     using ps2::gs::gpu::display_ratio;
     using ps2::gs::gpu::aspect_width;
     using ps2::gs::gpu::aspect_correct_pixels;
-    const std::vector<uint32_t> input{1u, 2u, 3u, 4u};
-    std::vector<uint32_t> output;
-    int output_width = 0;
+    const std::vector<uint32_t> aspect_input{1u, 2u, 3u, 4u};
+    std::vector<uint32_t> aspect_output;
+    int aspect_output_width = 0;
     if (aspect_width(720, display_ratio(0, 0, "16:9")) != 1280 ||
         aspect_width(720, display_ratio(0, 0, "4:3")) != 960 ||
         aspect_width(720, display_ratio(0, 0, "1:1")) != 720 ||
         aspect_width(540, display_ratio(512, 448, "native")) != 617 ||
         aspect_width(720, display_ratio(0, 0, "native")) != 960 ||
-        !aspect_correct_pixels(input, 2, 2, "native", output, output_width) ||
-        output_width != 2 || output != input ||
-        !aspect_correct_pixels(input, 2, 2, "16:9", output, output_width) ||
-        output_width != 4 || output != std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u} ||
-        aspect_correct_pixels(input, 0, 2, "4:3", output, output_width))
+        !aspect_correct_pixels(aspect_input, 2, 2, "native", aspect_output, aspect_output_width) ||
+        aspect_output_width != 2 || aspect_output != aspect_input ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "16:9", aspect_output, aspect_output_width) ||
+        aspect_output_width != 4 || aspect_output != std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u} ||
+        aspect_correct_pixels(aspect_input, 0, 2, "4:3", aspect_output, aspect_output_width))
     {
         fail("shared aspect dimensions or display screenshot resampling is incorrect");
+        return 1;
+    }
+    // Exercise the same session-file parser used during live presentation.
+    FILE* aspect_file = std::tmpfile();
+    if (aspect_file == nullptr)
+    {
+        fail("could not create aspect session fixture");
+        return 1;
+    }
+    const bool wrote_aspect = std::fputs("16:9", aspect_file) >= 0;
+    std::rewind(aspect_file);
+    const bool read_aspect = std::strcmp(
+        ps2::gs::gpu::read_display_aspect(aspect_file, "4:3"), "16:9") == 0;
+    std::fclose(aspect_file);
+    if (!wrote_aspect || !read_aspect)
+    {
+        fail("live aspect file did not select widescreen");
         return 1;
     }
     using ps2::gs::gpu::e_deinterlace_mode;
@@ -318,6 +335,15 @@ int main()
     display.m_pmode = 1u;
     display.m_dispfb[0] = 1ull << 9u;
     display.m_display[0] = (63ull << 32u) | (31ull << 44u);
+    int display_width = 0, display_height = 0;
+    if (!ee::c_ee_webgpu_bridge::display_dimensions(display, 2u,
+            display_width, display_height) || display_width != 64 || display_height != 32 ||
+        ee::c_ee_webgpu_bridge::display_dimensions(display, 0u,
+            display_width, display_height) || display_width != 64 || display_height != 32)
+    {
+        fail("active native aspect dimensions did not match the scanout decoder");
+        return 1;
+    }
     std::vector<uint32_t> output;
     uint32_t width = 0u, height = 0u;
     if (!bridge.readback(display, 2u, output, width, height) ||
