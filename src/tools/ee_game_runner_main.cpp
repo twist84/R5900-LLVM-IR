@@ -11213,6 +11213,12 @@ int main(int argc, char** argv)
             patch_vsync.active() ? 1u : 0u,
             static_cast<unsigned long long>(patch_vsync.fields_applied()), patch_vsync.word_count());
     }
+    if (vu1_poll_backoff > 1u)
+    {
+        std::fprintf(stderr, "VU1 background backoff: suppressed=%llu bypassed=%llu\n",
+            static_cast<unsigned long long>(hardware.vif1_backoff_suppressed()),
+            static_cast<unsigned long long>(hardware.vif1_backoff_bypassed()));
+    }
     if (idle_skip)
     {
         size_t eligible_loops = 0u;

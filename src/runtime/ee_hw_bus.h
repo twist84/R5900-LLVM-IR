@@ -172,7 +172,12 @@ public:
     {
         m_vif1_backoff_enabled = limit > 1u;
         m_vif1_backoff.configure(limit);
+        m_vif1_backoff_suppressed = 0u;
+        m_vif1_backoff_bypassed = 0u;
     }
+
+    uint64_t vif1_backoff_suppressed() const { return m_vif1_backoff_suppressed; }
+    uint64_t vif1_backoff_bypassed() const { return m_vif1_backoff_bypassed; }
 
     c_ee_dmac::e_deferred_vif1 service_background_vif1(bool wait,
         e_vif1_join_source source = e_vif1_join_source::background)
@@ -190,8 +195,16 @@ public:
                 ((m_dmac.status() & dma_irq_masks) != 0u ||
                  (m_intc.mask() & intc_irq_masks) != 0u ||
                  (m_dmac.started_channels() & (1u << 2u)) != 0u));
+            if (pending && force)
+            {
+                ++m_vif1_backoff_bypassed;
+            }
             if (!m_vif1_backoff.should_poll(force, pending))
             {
+                if (pending)
+                {
+                    ++m_vif1_backoff_suppressed;
+                }
                 return pending ? c_ee_dmac::e_deferred_vif1::pending :
                     c_ee_dmac::e_deferred_vif1::idle;
             }
@@ -630,6 +643,8 @@ private:
     uint32_t m_vif1_background_poll_count = 0u;
     bool m_vif1_backoff_enabled = false;
     c_ee_vif1_poll_backoff m_vif1_backoff;
+    uint64_t m_vif1_backoff_suppressed = 0u;
+    uint64_t m_vif1_backoff_bypassed = 0u;
     c_ee_vif1* m_vif0 = nullptr;
     c_ee_vif1* m_vif1 = nullptr;
     c_ee_gs_state* m_gs = nullptr;
