@@ -203,7 +203,10 @@ bool c_ee_vu1_aot::open(const std::string& path, std::string* error)
         const auto shortcut_profile = reinterpret_cast<t_vu1_aot_mul_profile>(
             symbol("ee_vu1_shortcut_profile"));
         m_symbol_lookup_ns += load_elapsed_ns(lookup_start);
-        registered = register_programs(std::span(&exports, 1u), &reason, shortcut_profile);
+        const auto add_shortcut_profile = reinterpret_cast<t_vu1_aot_mul_profile>(
+            symbol("ee_vu1_add_shortcut_profile"));
+        registered = register_programs(std::span(&exports, 1u), &reason, shortcut_profile,
+            add_shortcut_profile);
     }
     if (!registered)
     {
@@ -228,7 +231,8 @@ bool c_ee_vu1_aot::register_table(const s_vu1_aot_table* table, std::string* err
 }
 
 bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
-    std::string* error, t_vu1_aot_mul_profile shortcut_profile)
+    std::string* error, t_vu1_aot_mul_profile shortcut_profile,
+    t_vu1_aot_mul_profile add_shortcut_profile)
 {
     const auto registration_start = t_load_clock::now();
     std::vector<std::pair<uint32_t, s_program>> pending(exports.size());
@@ -242,6 +246,7 @@ bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
         }
         program.m_library_index = m_program_count + index;
         program.m_shortcut_profile = shortcut_profile;
+        program.m_add_shortcut_profile = add_shortcut_profile;
     }
     for (auto& [start, program] : pending)
     {
@@ -735,6 +740,17 @@ void c_ee_vu1_aot::write_json(FILE* output) const
                 std::fprintf(output,
                     ",\"vu_shortcut_profile\":{\"vector_mul_calls\":%llu,"
                     "\"host_mul_calls\":%llu,\"exact_fallback_calls\":%llu}",
+                    static_cast<unsigned long long>(shortcut[0]),
+                    static_cast<unsigned long long>(shortcut[1]),
+                    static_cast<unsigned long long>(shortcut[2]));
+            }
+            if (program.m_add_shortcut_profile != nullptr)
+            {
+                uint64_t shortcut[3]{};
+                program.m_add_shortcut_profile(shortcut);
+                std::fprintf(output,
+                    ",\"vu_add_shortcut_profile\":{\"vector_add_calls\":%llu,"
+                    "\"host_add_calls\":%llu,\"exact_add_fallback_calls\":%llu}",
                     static_cast<unsigned long long>(shortcut[0]),
                     static_cast<unsigned long long>(shortcut[1]),
                     static_cast<unsigned long long>(shortcut[2]));

@@ -203,9 +203,16 @@ bool same(const s_outcome& a, const s_outcome& b)
         i.m_kick_reject == j.m_kick_reject && a.m_data == b.m_data &&
         a.m_path1 == b.m_path1;
 }
-ee::t_vu1_code shortcut_program()
+ee::t_vu1_code shortcut_program(bool add = false)
 {
     ee::t_vu1_code code{};
+    if (add)
+    {
+        pair(code, k_start, k_lower_nop, upper(0x28u, 4u, 2u, 3u, 15u));
+        pair(code, 0u, k_lower_nop, upper(0x2cu, 5u, 2u, 3u, 15u) | 0x40000000u);
+        pair(code, 8u, k_lower_nop, 0x000002ffu);
+        return code;
+    }
     // Normal four-lane MUL, followed by an E delay-slot NOP.
     pair(code, k_start, k_lower_nop, upper(0x2au, 4u, 2u, 3u, 15u) | 0x40000000u);
     pair(code, 0u, k_lower_nop, 0x000002ffu);
@@ -240,8 +247,11 @@ int shortcut_fixture(const char* mode, const char* path)
 {
     ee::c_ee_vu1_aot backend;
     std::string error;
-    const auto code = shortcut_program();
-    if (std::strcmp(mode, "shortcut-capture") == 0)
+    const bool add = std::strcmp(mode, "shortcut-add-capture") == 0 ||
+        std::strcmp(mode, "shortcut-add-run") == 0;
+    const auto code = shortcut_program(add);
+    if (std::strcmp(mode, "shortcut-capture") == 0 ||
+        std::strcmp(mode, "shortcut-add-capture") == 0)
     {
         if (!backend.enable_capture(path, &error))
         {
@@ -257,9 +267,13 @@ int shortcut_fixture(const char* mode, const char* path)
         return 1;
     }
     const auto normal = shortcut_run(code, &backend, false);
-    const std::array<uint32_t, 4> expected{0x40000000u, 0xc1000000u, 0x40000000u, 0x80000000u};
+    const std::array<uint32_t, 4> expected = add ?
+        std::array<uint32_t, 4>{0x40400000u, 0x40000000u, 0x40900000u, 0x3f800000u} :
+        std::array<uint32_t, 4>{0x40000000u, 0xc1000000u, 0x40000000u, 0x80000000u};
+    const std::array<uint32_t, 4> expected_sub{0xbf800000u, 0xc0c00000u, 0x40600000u, 0xbf800000u};
     if (!same(normal, shortcut_run(code, nullptr, false)) ||
-        normal.m_state.m_vf[4] != expected || backend.native_runs() != 1u)
+        normal.m_state.m_vf[4] != expected ||
+        (add && normal.m_state.m_vf[5] != expected_sub) || backend.native_runs() != 1u)
     {
         std::fputs("Native shortcut ordinary multiply failed\n", stderr);
         return 1;
@@ -284,7 +298,9 @@ int main(int argc, char** argv)
         return 2;
     }
     if (std::strcmp(argv[1], "shortcut-capture") == 0 ||
-        std::strcmp(argv[1], "shortcut-run") == 0)
+        std::strcmp(argv[1], "shortcut-run") == 0 ||
+        std::strcmp(argv[1], "shortcut-add-capture") == 0 ||
+        std::strcmp(argv[1], "shortcut-add-run") == 0)
     {
         return shortcut_fixture(argv[1], argv[2]);
     }

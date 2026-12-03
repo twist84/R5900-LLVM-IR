@@ -106,6 +106,7 @@ private:
         t_vu1_aot_mul_profile m_mul_profile = nullptr;
         // Optional single-library shortcut diagnostics. Static export table ABI stays unchanged.
         t_vu1_aot_mul_profile m_shortcut_profile = nullptr;
+        t_vu1_aot_mul_profile m_add_shortcut_profile = nullptr;
         // Host diagnostics only; ownership follows the AOT backend.
         size_t m_library_index = 0u;
         uint64_t m_code_hash = 0u;
@@ -119,7 +120,8 @@ private:
         std::unique_ptr<s_vu1_memo_profile> m_memo;
     };
     bool register_programs(std::span<const s_vu1_aot_exports> exports, std::string* error,
-        t_vu1_aot_mul_profile shortcut_profile = nullptr);
+        t_vu1_aot_mul_profile shortcut_profile = nullptr,
+        t_vu1_aot_mul_profile add_shortcut_profile = nullptr);
     bool validate_program(const s_vu1_aot_exports& exports, uint32_t& start,
         s_program& program, std::string* error) const;
     bool m_memo_enabled = false;
