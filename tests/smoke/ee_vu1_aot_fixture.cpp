@@ -203,6 +203,78 @@ bool same(const s_outcome& a, const s_outcome& b)
         i.m_kick_reject == j.m_kick_reject && a.m_data == b.m_data &&
         a.m_path1 == b.m_path1;
 }
+ee::t_vu1_code shortcut_program()
+{
+    ee::t_vu1_code code{};
+    // Normal four-lane MUL, followed by an E delay-slot NOP.
+    pair(code, k_start, k_lower_nop, upper(0x2au, 4u, 2u, 3u, 15u) | 0x40000000u);
+    pair(code, 0u, k_lower_nop, 0x000002ffu);
+    return code;
+}
+
+s_outcome shortcut_run(const ee::t_vu1_code& code, ee::c_ee_vu1_aot* backend, bool exceptional)
+{
+    ee::c_vu1_aot_binding binding(backend);
+    s_outcome result{};
+    auto& state = result.m_state;
+    state.m_initialized = true;
+    state.m_vf[0][3] = 0x3f800000u;
+    // Exactly representable, nonzero ordinary products plus signed zero.
+    state.m_vf[2] = {0x3f800000u, 0xc0000000u, 0x40800000u, 0x80000001u};
+    state.m_vf[3] = {0x40000000u, 0x40800000u, 0x3f000000u, 0x3f800000u};
+    if (exceptional)
+    {
+        // A nonzero exponent-255 operand and underflow force exact fallback
+        // for the whole vector; no host NaN/Inf interpretation is permitted.
+        state.m_vf[2][0] = 0x7fffffffu;
+        state.m_vf[3][0] = 0x7f7fffffu;
+        state.m_vf[2][1] = 0x00800000u;
+        state.m_vf[3][1] = 0x00800000u;
+    }
+    result.m_ok = ee::c_ee_vu1::run(state, code, result.m_data, k_start,
+        0u, 0u, result.m_path1, &result.m_issue);
+    return result;
+}
+
+int shortcut_fixture(const char* mode, const char* path)
+{
+    ee::c_ee_vu1_aot backend;
+    std::string error;
+    const auto code = shortcut_program();
+    if (std::strcmp(mode, "shortcut-capture") == 0)
+    {
+        if (!backend.enable_capture(path, &error))
+        {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 1;
+        }
+        backend.capture(code, k_start);
+        return 0;
+    }
+    if (backend.open_directory(path, &error) != 1u || !error.empty())
+    {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    const auto normal = shortcut_run(code, &backend, false);
+    const std::array<uint32_t, 4> expected{0x40000000u, 0xc1000000u, 0x40000000u, 0x80000000u};
+    if (!same(normal, shortcut_run(code, nullptr, false)) ||
+        normal.m_state.m_vf[4] != expected || backend.native_runs() != 1u)
+    {
+        std::fputs("Native shortcut ordinary multiply failed\n", stderr);
+        return 1;
+    }
+    if (!same(shortcut_run(code, &backend, true), shortcut_run(code, nullptr, true)) ||
+        backend.native_runs() != 2u || backend.fallbacks() != 0u)
+    {
+        std::fputs("Native shortcut exceptional fallback failed\n", stderr);
+        return 1;
+    }
+    std::fputs("VU1 shortcut fixture profile: ", stdout);
+    backend.write_json(stdout);
+    std::fputc('\n', stdout);
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -210,6 +282,11 @@ int main(int argc, char** argv)
     if (argc != 3)
     {
         return 2;
+    }
+    if (std::strcmp(argv[1], "shortcut-capture") == 0 ||
+        std::strcmp(argv[1], "shortcut-run") == 0)
+    {
+        return shortcut_fixture(argv[1], argv[2]);
     }
     auto code = program();
     ee::c_ee_vu1_aot backend;
