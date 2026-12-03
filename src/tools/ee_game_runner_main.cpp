@@ -4,6 +4,7 @@
 #include "ee_native_target_cache.h"
 #include "ee_native_successor_links.h"
 #include "ee_transfer_capture.h"
+#include "ee_isolated_replay_probe.h"
 #include "ee_event_budget_offset_cache.h"
 #include "ee_runtime_profile.h"
 #include "ee_pc_profile.h"
@@ -3738,6 +3739,12 @@ int main(int argc, char** argv)
     }
     ee::s_ee_runtime runtime{};
     ee::c_ee_transfer_capture transfer_capture;
+    ee::c_ee_isolated_replay_probe isolated_replay;
+    std::string isolated_replay_environment;
+    const char* isolated_replay_path = read_host_environment(
+        "PS2_EE_ISOLATED_REPLAY", &isolated_replay_environment);
+    const bool isolated_replay_enabled = isolated_replay_path != nullptr &&
+        *isolated_replay_path != '\0';
     std::string transfer_capture_environment;
     std::string transfer_window_environment;
     std::string transfer_stride_environment;
@@ -3783,6 +3790,16 @@ int main(int argc, char** argv)
             return 2;
         }
         runtime.m_timing_observer_user = &transfer_capture;
+    }
+    if (isolated_replay_enabled &&
+        (transfer_capture_enabled || !direct_dispatch || native_resolve == nullptr ||
+            native_owner_resolve == nullptr || hot_expand_dir != nullptr ||
+            !patch_vsync.enabled() || patch_owner_resolve == nullptr ||
+            !isolated_replay.open(isolated_replay_path)))
+    {
+        std::fprintf(stderr, "EE isolated replay requires direct dispatch, patch owner exports, "
+            "no other observer or live expansion, and a fresh output directory\n");
+        return 2;
     }
     if (hle_startup && compatibility_clock)
     {
@@ -7116,7 +7133,26 @@ int main(int argc, char** argv)
             {
                 transfer_capture.begin(dispatched + 1u, runtime.m_guest_instruction_attempts);
             }
-            if (resolved != nullptr)
+            if (resolved != nullptr && isolated_replay_enabled &&
+                patch_vsync.active() && cpu.m_pc == from_pc && !idle_armed &&
+                isolated_replay.wants(from_pc, native_owner_resolve(from_pc, resolved)))
+            {
+                const uint32_t owner = native_owner_resolve(from_pc, resolved);
+                // Wrap only the admitted native call. Interrupt admission
+                // still runs once on the live architectural state.
+                const auto result = ee::ee_dispatch_run_owned_with_invoke_inline(
+                    cpu, &runtime, [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
+                    {
+                        return isolated_replay.invoke(*state, *context, *memory,
+                            vu0, kseg_ram, owner, dispatched + 1u, resolved);
+                    });
+                reason = result.exit_reason;
+                count = result.dispatch_count;
+                out_pc = result.guest_pc;
+                status = static_cast<uint32_t>(result.status);
+                direct_dispatches += count;
+            }
+            else if (resolved != nullptr)
             {
                 // The runner's lookup is for from_pc, and neither
                 // lookup nor the host-only VU1 timing guard changes PC.
@@ -11907,6 +11943,11 @@ int main(int argc, char** argv)
         "(reference compatibility: 300 budget units each; not calibrated)\n",
         static_cast<unsigned long long>(runtime.m_hle_timing_boundaries)
     );
+    if (isolated_replay_enabled && !isolated_replay.finish())
+    {
+        std::fprintf(stderr, "EE isolated replay evidence incomplete or an eligible replay differed\n");
+        return 1;
+    }
     if (transfer_capture_enabled)
     {
         FILE* feedback_file = open_host_file(transfer_capture_path, "wb");
