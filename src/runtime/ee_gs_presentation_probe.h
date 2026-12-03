@@ -255,7 +255,6 @@ public:
             "\n    \"valid_scanout_attempts\": %llu,"
             "\n    \"window_present_succeeded\": %llu,"
             "\n    \"skipped_window_fields\": %llu,"
-            "\n    \"policy_skipped_window_fields\": %llu,"
             "\n    \"last_attempt_field\": %llu,"
             "\n    \"last_attempt_scanout_supported\": %s,"
             "\n    \"last_attempt_present_succeeded\": %s,"
@@ -274,7 +273,6 @@ public:
             static_cast<unsigned long long>(m_valid_scanout_attempts),
             static_cast<unsigned long long>(m_present_succeeded),
             static_cast<unsigned long long>(m_skipped_window_fields),
-            static_cast<unsigned long long>(m_policy_skips),
             static_cast<unsigned long long>(m_last_present_field),
             m_last_present_supported ? "true" : "false",
             m_last_present_succeeded ? "true" : "false",
@@ -285,6 +283,12 @@ public:
             static_cast<unsigned long long>(m_last_present_display.m_display[0]),
             static_cast<unsigned long long>(m_last_present_display.m_dispfb[1]),
             static_cast<unsigned long long>(m_last_present_display.m_display[1]));
+        // Preserve the original deterministic report shape for ordinary runs.
+        if (m_policy_skips != 0u)
+        {
+            std::fprintf(output, "\n    \"policy_skipped_window_fields\": %llu,",
+                static_cast<unsigned long long>(m_policy_skips));
+        }
         std::fputs("\n    \"captures\": {", output);
         static constexpr const char* k_names[3] =
         {
