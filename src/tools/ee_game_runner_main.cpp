@@ -3,6 +3,7 @@
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
 #include "ee_native_successor_links.h"
+#include "ee_transfer_capture.h"
 #include "ee_event_budget_offset_cache.h"
 #include "ee_runtime_profile.h"
 #include "ee_pc_profile.h"
@@ -3736,6 +3737,46 @@ int main(int argc, char** argv)
         recent_guest_stores.resize(64u);
     }
     ee::s_ee_runtime runtime{};
+    ee::c_ee_transfer_capture transfer_capture;
+    std::string transfer_capture_environment;
+    std::string transfer_window_environment;
+    const char* transfer_capture_path = read_host_environment(
+        "PS2_EE_TRANSFER_FEEDBACK", &transfer_capture_environment);
+    const char* transfer_window = read_host_environment(
+        "PS2_EE_TRANSFER_FEEDBACK_WINDOW", &transfer_window_environment);
+    const bool transfer_capture_enabled = transfer_capture_path != nullptr &&
+        *transfer_capture_path != '\0';
+    unsigned long long transfer_first = 0u;
+    unsigned long long transfer_last = 0u;
+    if (transfer_capture_enabled)
+    {
+        char trailing = '\0';
+        // Require an explicit, finite one-based dispatch window. This
+        // observer changes host optimisation eligibility, not guest timing.
+        if (transfer_window == nullptr || *transfer_window < '0' ||
+            *transfer_window > '9' ||
+            std::sscanf(transfer_window, "%llu,%llu%c", &transfer_first,
+                &transfer_last, &trailing) != 2 ||
+            transfer_first == 0u || transfer_last < transfer_first ||
+            transfer_last > UINT32_MAX || !direct_dispatch ||
+            native_resolve == nullptr || native_owner_resolve == nullptr ||
+            hot_expand_dir != nullptr ||
+            (patch_vsync.enabled() && patch_owner_resolve == nullptr))
+        {
+            std::fprintf(stderr,
+                "EE transfer feedback requires a finite FIRST,LAST window, "
+                "direct dispatch, owner exports and no live expansion\\n");
+            return 2;
+        }
+        std::error_code output_error;
+        if (std::filesystem::exists(std::filesystem::u8path(transfer_capture_path),
+                output_error) || output_error)
+        {
+            std::fprintf(stderr, "EE transfer feedback output already exists or is inaccessible\\n");
+            return 2;
+        }
+        runtime.m_timing_observer_user = &transfer_capture;
+    }
     if (hle_startup && compatibility_clock)
     {
         if (!runtime.m_ee_cycle_scheduler.install_reference_compatibility_source())
@@ -5694,6 +5735,13 @@ int main(int argc, char** argv)
 
     while (remaining != 0)
     {
+        const bool capture_transfer_boundary = transfer_capture_enabled &&
+            dispatched + 1u >= transfer_first && dispatched + 1u <= transfer_last;
+        if (transfer_capture_enabled)
+        {
+            runtime.m_timing_observer = capture_transfer_boundary ?
+                &ee::c_ee_transfer_capture::observe : nullptr;
+        }
         // Outer turns include HLE continuations and are sampled separately
         // from native attempts. Stop scopes before device service, periodic
         // report serialization and native invocation; those have their own
@@ -6612,7 +6660,7 @@ int main(int argc, char** argv)
         // Batching across this boundary changes guest timing in a quiet run.
         const uint32_t slice =
             (hot_expand_dir != nullptr || hle_startup || trace ||
-             report_path != nullptr) ? 1u : remaining;
+             report_path != nullptr || capture_transfer_boundary) ? 1u : remaining;
         // Retrying here (rather than restarting the outer guest loop)
         // preserves the exact scheduler boundary: no second IOP quantum,
         // controller poll, VBlank, DMA, or GS presentation is delivered.
@@ -7056,6 +7104,10 @@ int main(int argc, char** argv)
             {
                 vif1.native_execution_begin();
             }
+            if (capture_transfer_boundary)
+            {
+                transfer_capture.begin(runtime.m_guest_instruction_attempts);
+            }
             if (resolved != nullptr)
             {
                 // The runner's lookup is for from_pc, and neither
@@ -7130,6 +7182,19 @@ int main(int argc, char** argv)
                         }
                     }
                 }
+            }
+            if (capture_transfer_boundary)
+            {
+                const uint32_t library = patch_vsync.active() ? 2u : 1u;
+                const uint32_t owner = resolved != nullptr ?
+                    native_owner_resolve(from_pc, resolved) : 0u;
+                const auto target = native_resolve(out_pc);
+                const uint32_t target_owner = target != nullptr ?
+                    native_owner_resolve(out_pc, target) : 0u;
+                transfer_capture.finish(from_pc, owner != 0u ? library : 0u, owner,
+                    cpu.m_pc, out_pc, reason, status, count,
+                    runtime.m_guest_instruction_attempts,
+                    target_owner != 0u ? library : 0u, target_owner);
             }
             if (async_vu1 && vu1_native_overlap_profile)
             {
@@ -11834,8 +11899,22 @@ int main(int argc, char** argv)
         "(reference compatibility: 300 budget units each; not calibrated)\n",
         static_cast<unsigned long long>(runtime.m_hle_timing_boundaries)
     );
-    std::printf("EE timing observer: %s (stock runner does not install one)\n",
-                runtime.m_timing_observer_failed ? "rejected" : "not validated");
+    if (transfer_capture_enabled)
+    {
+        FILE* feedback_file = open_host_file(transfer_capture_path, "wb");
+        const bool written = transfer_capture.write(feedback_file,
+            transfer_first, transfer_last);
+        const bool closed = feedback_file != nullptr &&
+            std::fclose(feedback_file) == 0;
+        if (!written || !closed || dispatched < transfer_last)
+        {
+            std::fprintf(stderr, "EE transfer feedback incomplete or write failed\\n");
+            return 1;
+        }
+    }
+    std::printf("EE timing observer: %s\\n",
+        runtime.m_timing_observer_failed ? "rejected" :
+        transfer_capture_enabled ? "diagnostic transfer capture" : "not validated");
     std::printf(
         "EE stopped: dispatched=%llu pc=0x%08x reason=%s(%u) status=%u\n",
         static_cast<unsigned long long>(dispatched), cpu.m_pc,
