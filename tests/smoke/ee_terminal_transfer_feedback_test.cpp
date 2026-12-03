@@ -1,4 +1,6 @@
 #include "ee_terminal_transfer_feedback.h"
+#include "ee_transfer_capture.h"
+#include <cstring>
 
 using ee::c_ee_terminal_transfer_feedback;
 using ee::e_ee_feedback_transfer;
@@ -83,7 +85,53 @@ constexpr bool test_feedback()
 
 static_assert(test_feedback());
 
+bool test_capture()
+{
+    ee::c_ee_transfer_capture capture;
+    // Duplicate transfer observations must aggregate, not consume rows.
+    for (uint64_t attempt = 10u; attempt < 14u; attempt += 2u)
+    {
+        capture.begin(attempt);
+        capture.observe(&capture, 0x1000u, 0x03e00008u, 0u, 0u, attempt + 1u, 0u);
+        capture.observe(&capture, 0x1004u, 0u, 0u, 0u, attempt + 2u, 0u);
+        capture.finish(0x1000u, 1u, 0x1000u, 0x2000u, 0x2000u,
+            3u, 1u, 1u, attempt + 2u, 2u, 0x2000u);
+    }
+    // Missing first observation must not produce a trusted row.
+    capture.begin(20u);
+    capture.observe(&capture, 0x1000u, 0x03e00008u, 0u, 0u, 22u, 0u);
+    capture.observe(&capture, 0x1004u, 0u, 0u, 0u, 23u, 0u);
+    capture.finish(0x1000u, 1u, 0x1000u, 0x2000u, 0x2000u,
+        3u, 1u, 1u, 23u, 2u, 0x2000u);
+    // A regular fall-through is counted separately from an observation gap.
+    capture.begin(30u);
+    capture.observe(&capture, 0x1000u, 0u, 0u, 0u, 31u, 0u);
+    capture.finish(0x1000u, 1u, 0x1000u, 0x1004u, 0x1004u,
+        3u, 1u, 1u, 31u, 0u, 0u);
+    // A changed final PC must not be attributed to the preceding branch.
+    capture.begin(40u);
+    capture.observe(&capture, 0x1000u, 0x03e00008u, 0u, 0u, 41u, 0u);
+    capture.observe(&capture, 0x1004u, 0u, 0u, 0u, 42u, 0u);
+    capture.finish(0x1000u, 1u, 0x1000u, 0x3000u, 0x2000u,
+        3u, 1u, 1u, 42u, 2u, 0x2000u);
+    FILE* output = std::tmpfile();
+    if (output == nullptr)
+    {
+        return false;
+    }
+    bool ok = capture.write(output, 1u, 5u);
+    std::rewind(output);
+    char line[512]{};
+    ok = ok && std::fgets(line, sizeof(line), output) != nullptr &&
+        std::strcmp(line, "ee_transfer_feedback_v1,1,5,5,2,1,2,0,1\n") == 0;
+    ok = ok && std::fgets(line, sizeof(line), output) != nullptr;
+    ok = ok && std::fgets(line, sizeof(line), output) != nullptr &&
+        std::strcmp(line, "00001000,1,00001000,00001000,03e00008,00002000,2,00002000,2,31,255,0,3,1,2\n") == 0;
+    ok = ok && std::fgets(line, sizeof(line), output) == nullptr;
+    return std::fclose(output) == 0 && ok;
+}
+
 int main()
 {
-    return test_feedback() ? 0 : 1;
+    return test_feedback() && test_capture() ? 0 : 1;
 }
