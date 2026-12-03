@@ -69,6 +69,7 @@
 #include "iop_sif_mmio_link.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cctype>
 #include <chrono>
