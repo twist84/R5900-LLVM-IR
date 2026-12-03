@@ -1,4 +1,5 @@
 #include "ee_recomp.h"
+#include "ee_jump_table_pilot.h"
 #include "ee_instruction.h"
 #include "ee_isa_inventory.h"
 #include "ee_opcode.h"
@@ -580,6 +581,13 @@ static bool ee_recomp_impl(const char* elf_path,
         }
         return false;
     }
+    if (opts.jump_table_pilot && (session || !opts.discovery_cache_path.empty() ||
+        opts.only_function || !opts.only_functions.empty() || opts.max_functions ||
+        std::filesystem::exists(output_dir)))
+    {
+        if (error) *error = "jump-table pilot requires fresh full output without a discovery cache";
+        return false;
+    }
     const auto started = std::chrono::steady_clock::now();
     std::error_code ec;
     std::filesystem::create_directories(output_dir, ec);
@@ -663,6 +671,7 @@ static bool ee_recomp_impl(const char* elf_path,
     std::set<uint32_t> static_jalr_targets;
     std::set<uint32_t> jalr_only_entries;
     std::vector<s_static_jalr_site> jalr_site_audit;
+    t_jump_edges jump_edges;
 
     if (opts.discovery_cache_path.empty())
     {
@@ -821,6 +830,118 @@ static bool ee_recomp_impl(const char* elf_path,
         }
     }
 
+        if (opts.jump_table_pilot)
+        {
+            const auto leaders = collect_function_block_starts(global_insns, entries);
+            const std::set<uint32_t> stops(entries.begin(), entries.end());
+            std::set<uint32_t> owned_pcs, owned_blocks;
+            function_analyzer baseline;
+            for (uint32_t entry : entries)
+            {
+                for (const auto& fn : baseline.analyze(global_insns, {entry}, entries,
+                                                        &leaders, &stops))
+                {
+                    for (const auto& block : fn.blocks)
+                    {
+                        owned_blocks.insert(block.start_pc);
+                        for (size_t pc : block.insn_indices)
+                        {
+                            owned_pcs.insert(uint32_t(pc));
+                        }
+                    }
+                }
+            }
+            size_t absolute_table_sites = 0;
+            size_t indexed_offset_sites = 0;
+            size_t post_delay_indexed_offset_sites = 0;
+            for (uint32_t pc : owned_pcs)
+            {
+                if (owned_blocks.count(pc + 12u) && owned_pcs.count(pc + 32u))
+                {
+                    auto targets = bounded_jump_targets(loader, pc);
+                    if (!targets.empty())
+                    {
+                        worklist.insert(targets.begin(), targets.end());
+                        auto& edges = jump_edges[pc + 32u];
+                        edges.insert(targets.begin(), targets.end());
+                        ++absolute_table_sites;
+                    }
+                }
+                if (!owned_blocks.count(pc + 12u) || !owned_pcs.count(pc + 24u))
+                {
+                    continue;
+                }
+                bool sequence_owned = true;
+                for (uint32_t offset = 0; offset <= 24u; offset += 4u)
+                {
+                    if (!owned_pcs.count(pc + offset))
+                    {
+                        sequence_owned = false;
+                        break;
+                    }
+                }
+                if (!sequence_owned)
+                {
+                    continue;
+                }
+                auto targets = bounded_indexed_offset_jump_targets(loader, pc);
+                if (!targets.empty())
+                {
+                    worklist.insert(targets.begin(), targets.end());
+                    auto& edges = jump_edges[pc + 24u];
+                    edges.insert(targets.begin(), targets.end());
+                    ++indexed_offset_sites;
+                }
+                if (pc <= 0xffffffdcu &&
+                    owned_blocks.count(pc + 12u) &&
+                    owned_pcs.count(pc + 28u))
+                {
+                    bool post_delay_sequence_owned = true;
+                    for (uint32_t offset = 0; offset <= 32u; offset += 4u)
+                    {
+                        if (!owned_pcs.count(pc + offset))
+                        {
+                            post_delay_sequence_owned = false;
+                            break;
+                        }
+                    }
+                    if (post_delay_sequence_owned)
+                    {
+                        auto post_delay_targets =
+                            bounded_post_delay_indexed_offset_jump_targets(
+                                loader, pc);
+                        if (!post_delay_targets.empty())
+                        {
+                            worklist.insert(post_delay_targets.begin(),
+                                            post_delay_targets.end());
+                            auto& edges = jump_edges[pc + 28u];
+                            edges.insert(post_delay_targets.begin(),
+                                         post_delay_targets.end());
+                            ++post_delay_indexed_offset_sites;
+                        }
+                    }
+                }
+            }
+            while (!worklist.empty())
+            {
+                const uint32_t pc = *worklist.begin();
+                worklist.erase(worklist.begin());
+                if (!discovered.insert(pc).second) continue;
+                uint32_t word = 0;
+                if (!pilot_read(loader, pc, true, word)) continue;
+                const auto ins = decode(pc, word);
+                if (ins.valid == e_ee_valid::INVALID) continue;
+                global_insns.emplace(pc, ins);
+                const auto successors = collect_successors(ins);
+                worklist.insert(successors.begin(), successors.end());
+            }
+            std::printf("  jump-table pilot: %zu absolute, %zu indexed-offset, "
+                         "%zu post-delay indexed-offset anchored sites\n",
+                absolute_table_sites, indexed_offset_sites,
+                post_delay_indexed_offset_sites);
+        }
+        else
+        {
         // The full discovery is expensive, but identical for every
         // single-function translation of the same ELF. Save it once.
         const uint64_t fingerprint = elf_fingerprint(elf_path);
@@ -846,6 +967,7 @@ static bool ee_recomp_impl(const char* elf_path,
         {
             session->m_cache_path = cache_path;
             session->m_fingerprint = fingerprint;
+        }
         }
     }
     else
@@ -1004,8 +1126,13 @@ static bool ee_recomp_impl(const char* elf_path,
     // discovered entry. Data regions are never decoded, so they never
     // appear here.
     // ------------------------------------------------------------------
-    const std::set<uint32_t> block_starts =
+    std::set<uint32_t> block_starts =
         collect_function_block_starts(global_insns, entries);
+    for (const auto& [site, targets] : jump_edges)
+    {
+        (void)site;
+        block_starts.insert(targets.begin(), targets.end());
+    }
     // This index is constant for the full coverage and emission passes.
     // Reuse it across functions rather than rebuilding ~8K tree nodes
     // for each of the thousands of function analyses.
@@ -1019,7 +1146,7 @@ static bool ee_recomp_impl(const char* elf_path,
         if (!analyzed_entries.insert(ep).second) continue;
         std::vector<s_ee_function> fns =
             analyzer.analyze(
-                global_insns, {ep}, entries, &block_starts, &stop_entries
+                global_insns, {ep}, entries, &block_starts, &stop_entries, &jump_edges
             );
         if (fns.empty()) continue;
         for (const auto& bb : fns[0].blocks)
@@ -1087,7 +1214,7 @@ static bool ee_recomp_impl(const char* elf_path,
         // Pass full entry set so CFGs stop at other functions (stop-at-other-entry).
         std::vector<s_ee_function> fns =
             analyzer.analyze(
-                global_insns, {entry}, entries, &block_starts, &stop_entries
+                global_insns, {entry}, entries, &block_starts, &stop_entries, &jump_edges
             );
         if (fns.empty()) return false;
         s_ee_function& fn = fns[0];
@@ -1130,6 +1257,7 @@ static bool ee_recomp_impl(const char* elf_path,
         rfn.block_pcs.reserve(fn.blocks.size());
         for (const auto& bb : fn.blocks)
             rfn.block_pcs.push_back(bb.start_pc);
+        std::set<uint32_t> owned_instruction_pcs;
         rfn.insn_count = 0;
         rfn.supported_count = 0;
         rfn.unsupported_count = 0;
@@ -1141,6 +1269,7 @@ static bool ee_recomp_impl(const char* elf_path,
             {
                 auto it = global_insns.find(pc);
                 if (it == global_insns.end()) continue;
+                owned_instruction_pcs.insert(pc);
                 rfn.insn_count++;
                 if (opcode_supported(it->second))
                 {
@@ -1156,6 +1285,8 @@ static bool ee_recomp_impl(const char* elf_path,
                 }
             }
         }
+        rfn.owned_instruction_pcs.assign(
+            owned_instruction_pcs.begin(), owned_instruction_pcs.end());
         if (!fn.blocks.empty()) {
             rfn.size = (fn.blocks.rbegin()->start_pc + 4) - entry;
         }
@@ -1453,6 +1584,13 @@ static bool ee_recomp_impl(const char* elf_path,
             {
                 if (j != 0) os << ", ";
                 os << "\"" << u32hex(f.block_pcs[j]) << "\"";
+            }
+            os << "],\n";
+            os << "      \"owned_instruction_pcs\": [";
+            for (size_t j = 0; j < f.owned_instruction_pcs.size(); ++j)
+            {
+                if (j != 0) os << ", ";
+                os << "\"" << u32hex(f.owned_instruction_pcs[j]) << "\"";
             }
             os << "],\n";
             os << "      \"ir_path\": \"" << json_escape(f.ir_path) << "\"\n";

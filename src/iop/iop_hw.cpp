@@ -8,6 +8,20 @@
 
 namespace iop
 {
+namespace
+{
+bool trace_spu2_dma()
+{
+    // Host-only startup diagnostic; cache the environment setting on first use.
+    static const bool enabled = []()
+    {
+        const char* value = std::getenv("PS2_TRACE_SPU2_DMA");
+        return value != nullptr && value[0] == '1' && value[1] == '\0';
+    }();
+    return enabled;
+}
+} // namespace
+
 c_hw::c_hw()
 {
     reset();
@@ -755,11 +769,14 @@ void c_hw::start_spu2_dma(uint32_t core)
     // guest bytes have moved in the guest-requested direction.
     m_spu2_dma_remaining[core] =
         64u + static_cast<uint32_t>(words / 4u);
-    std::printf(
-        "IOP SPU2 DMA started: channel=%u madr=0x%08x "
-        "bcr=0x%08x chcr=0x%08x bytes=%u delay=%u\n",
-        channel, madr, bcr, chcr, static_cast<uint32_t>(bytes),
-        m_spu2_dma_remaining[core]);
+    if (trace_spu2_dma())
+    {
+        std::printf(
+            "IOP SPU2 DMA started: channel=%u madr=0x%08x "
+            "bcr=0x%08x chcr=0x%08x bytes=%u delay=%u\n",
+            channel, madr, bcr, chcr, static_cast<uint32_t>(bytes),
+            m_spu2_dma_remaining[core]);
+    }
 }
 
 uint32_t c_hw::spu2_dma_refill_cycles_remaining() const
@@ -864,18 +881,21 @@ void c_hw::advance_spu2_dma(uint32_t cycles)
             ++m_spu2_auto_completed;
             m_spu2_auto[core] = {};
         }
-        const uint32_t channel = core == 0u ? 4u : 7u;
         const uint32_t index = core == 0u ? 4u : 0u;
         uint32_t& control = core == 0u ? m_dma_icr : m_dma_icr2;
         control |= uint32_t{1} << (24u + index);
         assert_dma_irq(control, false);
         (void)raise_interrupt(k_dma_irq);
-        std::printf(
-            "IOP SPU2 DMA completed: channel=%u chcr=0x%08x "
-            "dicr=0x%08x i_stat=0x%08x i_mask=0x%08x "
-            "i_ctrl=%u next_irq=%d\n",
-            channel, m_spu2_dma[core][2u], control, m_i_stat,
-            m_i_mask, m_i_ctrl, next_pending_interrupt());
+        if (trace_spu2_dma())
+        {
+            const uint32_t channel = core == 0u ? 4u : 7u;
+            std::printf(
+                "IOP SPU2 DMA completed: channel=%u chcr=0x%08x "
+                "dicr=0x%08x i_stat=0x%08x i_mask=0x%08x "
+                "i_ctrl=%u next_irq=%d\n",
+                channel, m_spu2_dma[core][2u], control, m_i_stat,
+                m_i_mask, m_i_ctrl, next_pending_interrupt());
+        }
     }
 }
 

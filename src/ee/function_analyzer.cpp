@@ -667,7 +667,8 @@ std::vector<s_ee_function> function_analyzer::analyze(
     const std::vector<uint32_t>& entry_points,
     const std::vector<uint32_t>& all_entries,
     const std::set<uint32_t>* block_starts,
-    const std::set<uint32_t>* stop_entries)
+    const std::set<uint32_t>* stop_entries,
+    const std::map<uint32_t, std::set<uint32_t>>* jump_edges)
 {
     // Thousands of function analyses may share the same stop-at-entry
     // boundary. Avoid allocating and filling an identical set for every
@@ -688,7 +689,7 @@ std::vector<s_ee_function> function_analyzer::analyze(
     {
         s_ee_function fn;
         fn.entry_pc = ep;
-        split_into_blocks(insns, ep, fn, indexed_stop_entries, indexed_block_starts);
+        split_into_blocks(insns, ep, fn, indexed_stop_entries, indexed_block_starts, jump_edges);
         link_cfg(fn);
         functions.push_back(std::move(fn));
     }
@@ -884,7 +885,8 @@ void function_analyzer::split_into_blocks(
     uint32_t entry_pc,
     s_ee_function& fn,
     const std::set<uint32_t>& stop_entries,
-    const std::set<uint32_t>& block_starts)
+    const std::set<uint32_t>& block_starts,
+    const std::map<uint32_t, std::set<uint32_t>>* jump_edges)
 {
     // Another function's entry: do not absorb its body into this CFG.
     auto is_foreign_entry = [&](uint32_t pc) -> bool {
@@ -1127,6 +1129,23 @@ void function_analyzer::split_into_blocks(
                         {
                             // Tail-call / jump into another function → end.
                             bb.is_terminator = true;
+                            // JR still exits with the actual dynamic target.
+                            if (jump_edges && ins.opcode == e_ee_opcode::OP_SPECIAL &&
+                                ins.funct == static_cast<uint8_t>(e_ee_opcode::FUNCT_JR))
+                            {
+                                const auto edge = jump_edges->find(pc);
+                                if (edge != jump_edges->end())
+                                {
+                                    for (uint32_t target : edge->second)
+                                    {
+                                        if (!is_foreign_entry(target) && insns.count(target))
+                                        {
+                                            bb.successors.insert(target);
+                                            worklist.push_back(target);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

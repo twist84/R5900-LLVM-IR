@@ -18,6 +18,8 @@
 #include "ee_execution_horizon.h"
 #include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
+#include "ee_patch_vsync.h"
+#include "ee_data_patch_vsync.h"
 #include "ee_kernel_thread_status.h"
 #include "ee_irq_syscall_services.h"
 #include "ee_hot_loop_diagnostics.h"
@@ -455,6 +457,10 @@ struct c_native_module
     void* m_handle = nullptr;
 #endif
 
+    c_native_module() = default;
+    c_native_module(const c_native_module&) = delete;
+    c_native_module& operator=(const c_native_module&) = delete;
+
     ~c_native_module()
     {
 #if defined(_WIN32)
@@ -472,6 +478,10 @@ struct c_native_module
 
     bool open(const char* path)
     {
+        if (m_handle != nullptr)
+        {
+            return false;
+        }
 #if defined(_WIN32)
         m_handle = LoadLibraryA(path);
 #else
@@ -1132,6 +1142,9 @@ void usage(const char* program)
         "                        Also accepts PS2_GS_FIELD_PROBE (WebGPU build)\n"
         "  --trace              Print guest PC, reason and dispatch count per step\n"
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
+        "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
+        "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
+        "  --patch-data-vsync-plan=FILE  Experimental timing-1 RAM-only PNACH plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
         "  --memcard-discard-writes Keep card writes in memory for this replay\n"
         "  --watch-word=0xADDR  Report guest word changes between native dispatches\n"
@@ -1947,6 +1960,9 @@ int main(int argc, char** argv)
     const char* kernel_ram_path = nullptr;
     const char* report_path = nullptr;
     const char* hot_expand_dir = nullptr;
+    const char* patch_vsync_plan_path = nullptr;
+    const char* patch_vsync_library_path = nullptr;
+    const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
     const char* gs_webgpu_snapshot_path = nullptr;
@@ -2135,6 +2151,39 @@ int main(int argc, char** argv)
         if (argument == "--memcard-discard-writes")
         {
             discard_memory_card_writes = true;
+            continue;
+        }
+        if (argument.starts_with("--patch-data-vsync-plan="))
+        {
+            constexpr size_t prefix = sizeof("--patch-data-vsync-plan=") - 1u;
+            if (argument.size() == prefix || patch_data_vsync_plan_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate data patch VSync plan\n");
+                return 2;
+            }
+            patch_data_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-plan="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-plan=") - 1u;
+            if (argument.size() == prefix || patch_vsync_plan_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync plan\n");
+                return 2;
+            }
+            patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-library="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-library=") - 1u;
+            if (argument.size() == prefix || patch_vsync_library_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync library\n");
+                return 2;
+            }
+            patch_vsync_library_path = argv[i] + prefix;
             continue;
         }
         if (argument.compare(0, 17, "--hot-expand-dir=") == 0)
@@ -2382,6 +2431,25 @@ int main(int argc, char** argv)
         (has_trace_store && (trace_store & 3u) != 0u))
     {
         usage(argv[0]);
+        return 2;
+    }
+
+    if (patch_data_vsync_plan_path != nullptr &&
+        (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr ||
+         override_entry))
+    {
+        std::fprintf(stderr, "EE data patch VSync requires HLE compatibility clock, original entry, "
+            "no hot expansion\n");
+        return 2;
+    }
+
+    if ((patch_vsync_plan_path == nullptr) != (patch_vsync_library_path == nullptr) ||
+        (patch_vsync_plan_path != nullptr &&
+            (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
+    {
+        std::fprintf(stderr,
+            "EE patch VSync pilot requires both plan/library, HLE compatibility clock, "
+            "original ELF entry and no hot expansion\n");
         return 2;
     }
 
@@ -2717,6 +2785,64 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    ee::c_ee_data_patch_vsync data_patch_vsync;
+    if (patch_data_vsync_plan_path != nullptr)
+    {
+        FILE* plan_file = open_host_file(patch_data_vsync_plan_path, "rb");
+        if (plan_file == nullptr)
+        {
+            std::fprintf(stderr, "EE data patch VSync plan open failed\n");
+            return 2;
+        }
+        std::vector<char> plan(ee::c_ee_data_patch_vsync::k_max_plan_bytes + 1u);
+        const size_t size = std::fread(plan.data(), 1u, plan.size(), plan_file);
+        const bool read_ok = std::ferror(plan_file) == 0;
+        std::fclose(plan_file);
+        if (!read_ok || !data_patch_vsync.parse(std::string_view(plan.data(), size)) ||
+            !data_patch_vsync.validate_initial(image, *memory))
+        {
+            std::fprintf(stderr, "EE data patch VSync plan rejected\n");
+            return 2;
+        }
+        std::printf("EE data patch VSync: %zu writes prepared (inactive)\n",
+            data_patch_vsync.write_count());
+    }
+
+    ee::c_ee_patch_vsync patch_vsync;
+    c_native_module patch_module;
+    if (patch_vsync_plan_path != nullptr)
+    {
+        std::error_code path_error;
+        if (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error)
+        {
+            std::fprintf(stderr, "EE patch VSync requires distinct original and patched libraries\n");
+            return 2;
+        }
+        FILE* plan_file = open_host_file(patch_vsync_plan_path, "rb");
+        if (plan_file == nullptr)
+        {
+            std::fprintf(stderr, "EE patch VSync plan open failed\n");
+            return 2;
+        }
+        std::vector<char> plan(ee::c_ee_patch_vsync::k_max_plan_bytes + 1u);
+        const size_t size = std::fread(plan.data(), 1u, plan.size(), plan_file);
+        const bool read_ok = std::ferror(plan_file) == 0;
+        std::fclose(plan_file);
+        if (!read_ok || !patch_vsync.parse(std::string_view(plan.data(), size)) ||
+            !patch_vsync.validate_initial(image, *memory))
+        {
+            std::fprintf(stderr, "EE patch VSync plan rejected (format or original ELF/RAM mismatch)\n");
+            return 2;
+        }
+        if (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr)
+        {
+            std::fprintf(stderr, "EE patch VSync candidate library load/entry failed\n");
+            return 2;
+        }
+        std::printf("EE patch VSync: %zu executable words prepared (original active)\n",
+                    patch_vsync.word_count());
+    }
+
     c_native_module module;
     if (!module.open(library_path))
     {
@@ -2745,6 +2871,21 @@ int main(int argc, char** argv)
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     t_game_resolve_owner native_owner_resolve = module.owner_resolver();
     t_game_alu_words native_alu_certificate = module.alu_certificate();
+    // Resolve the candidate exports before guest execution. Activation must
+    // not perform loader work after committing the combined RAM transaction.
+    const t_game_run patch_run = patch_vsync.enabled() ? patch_module.entry() : nullptr;
+    const t_game_resolve_entry patch_resolve = patch_vsync.enabled() && direct_dispatch ?
+        patch_module.resolver() : nullptr;
+    const t_game_resolve_owner patch_owner_resolve = patch_vsync.enabled() ?
+        patch_module.owner_resolver() : nullptr;
+    const t_game_alu_words patch_alu_certificate = patch_vsync.enabled() ?
+        patch_module.alu_certificate() : nullptr;
+    if (patch_vsync.enabled() && direct_dispatch &&
+        (native_resolve == nullptr || patch_resolve == nullptr))
+    {
+        std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
+        return 2;
+    }
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
     std::string successor_links_environment;
@@ -4852,6 +4993,17 @@ int main(int argc, char** argv)
         "PS2_IDLE_SKIP", &idle_skip_environment);
     const bool idle_skip = idle_skip_value != nullptr &&
         std::strcmp(idle_skip_value, "0") != 0;
+    const bool patch_session = patch_vsync.enabled() || data_patch_vsync.enabled();
+    const auto read_active_instruction = [&](uint32_t pc, uint32_t* word)
+    {
+        return image.is_executable_address(pc) && image.read32_at(pc, word) &&
+            patch_vsync.project_instruction(pc, *word);
+    };
+    if (patch_session)
+    {
+        std::printf("EE patch VSync optimization policy: idle_skip=%u horizon=%u\n",
+            idle_skip ? 1u : 0u, profile_horizon ? 1u : 0u);
+    }
     // Experimental forward CFG support is independent of the validated
     // straight-line poll-loop skip path.
     std::string idle_forward_environment;
@@ -4888,6 +5040,16 @@ int main(int argc, char** argv)
                     return false;
                 }
                 *word = memory->read32(pc);
+                if (patch_session)
+                {
+                    // Initially accelerate only unchanged executable loops.
+                    // No selected instruction or alias may contribute a
+                    // cached shape in either arm of the authenticated pair.
+                    uint32_t expected = 0u;
+                    return memory->translate_direct_address(pc) == pc &&
+                        !patch_vsync.touches_word(pc) &&
+                        read_active_instruction(pc, &expected) && *word == expected;
+                }
                 return true;
             }, idle_forward_branches)).first;
         if (shape->second.eligible && idle_probe_headers.size() < 4u)
@@ -4895,6 +5057,18 @@ int main(int argc, char** argv)
             idle_probe_headers.push_back(header);
             refresh_idle_probe_slots();
         }
+    };
+    const auto idle_shape_matches = [&](const ee::s_idle_loop_shape& shape)
+    {
+        return ee::idle_loop_shape_matches(shape, [&](uint32_t pc, uint32_t* word)
+        {
+            if (!memory->contains(pc, 4u))
+            {
+                return false;
+            }
+            *word = memory->read32(pc);
+            return true;
+        });
     };
     uint64_t idle_skip_slices = 0u;
     uint64_t idle_skip_instructions = 0u;
@@ -5035,6 +5209,58 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE scheduler rejected scanout delivery at cycle=%llu\n",
                 static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
             return e_device_service::failed;
+        }
+        if ((patch_vsync.enabled() || data_patch_vsync.enabled()) && scanout_result == ee::e_ee_scheduled_event_result::FIELDS_DELIVERED)
+        {
+            for (uint8_t start_edge : hardware.scanout().delivered_vblank_edges())
+            {
+                if (start_edge == 0u)
+                {
+                    continue;
+                }
+                const bool activating = patch_vsync.enabled() && !patch_vsync.active();
+                const bool data_activating = data_patch_vsync.enabled() && data_patch_vsync.fields_applied() == 0u;
+                if (!ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory))
+                {
+                    std::fprintf(stderr, "EE patch VSync field transaction rejected\n");
+                    return e_device_service::failed;
+                }
+                if (activating)
+                {
+                    // No native frame is live here. The candidate was loaded
+                    // before guest execution; replace all cached native targets
+                    // together with the executable RAM transaction.
+                    native_targets.clear();
+                    native_links.clear();
+                    alu_identities.clear();
+                    horizon_alu_bounds.clear();
+                    idle_loop_shapes.clear();
+                    idle_analyzed_headers.clear();
+                    idle_probe_headers.clear();
+                    refresh_idle_probe_slots();
+                    std::memset(runtime.m_idle_probe_pcs, 0,
+                        sizeof(runtime.m_idle_probe_pcs));
+                    runtime.m_idle_probe_state = 0u;
+                    runtime.m_idle_probe_hit_pc = 0u;
+                    runtime.m_idle_probe_remaining = 0u;
+                    // Both handles remain owned until process shutdown. The
+                    // original ELF and library are selected again on restart.
+                    module.swap(patch_module);
+                    native_run = patch_run;
+                    native_resolve = patch_resolve;
+                    native_owner_resolve = patch_owner_resolve;
+                    native_alu_certificate = patch_alu_certificate;
+                    std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                        static_cast<unsigned long long>(dispatched),
+                        static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+                if (data_activating)
+                {
+                    std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                        static_cast<unsigned long long>(dispatched),
+                        static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+            }
         }
         // Deliver original IOP start/end callbacks in the scanout
         // clock's event order; never infer edges from wall time.
@@ -5325,6 +5551,10 @@ int main(int argc, char** argv)
     const auto idle_iteration_loops = [&](const ee::s_idle_loop_shape& shape,
                                          uint32_t& instruction_count)
     {
+        if (patch_session && !idle_shape_matches(shape))
+        {
+            return false;
+        }
         uint64_t gpr[32];
         for (uint32_t i = 0u; i < 32u; ++i)
         {
@@ -6003,6 +6233,13 @@ int main(int argc, char** argv)
         {
             outer_scope.emplace(ee::e_runtime_profile_id::ee_sampled_entry_prepare);
         }
+        // This pilot is for immutable translated code between host dispatch
+        // boundaries. Reject observed stale code, never silently dispatch it.
+        if (patch_vsync.enabled() && !patch_vsync.matches(*memory))
+        {
+            std::fprintf(stderr, "EE patch VSync observed executable bytes inconsistent with active native library\n");
+            return 1;
+        }
         const uint32_t from_pc = cpu.m_pc;
         if (state_trace_first != 0u && dispatched + 1u >= state_trace_first &&
             dispatched + 1u <= state_trace_last)
@@ -6395,17 +6632,16 @@ int main(int argc, char** argv)
             if (slice == 1u &&
                 ee::ee_horizon_bound_fits(horizon_start, horizon_iop_lookahead.m_cycle, 2u))
             {
-                // Analyze immutable ELF bytes once per PC. This is only
-                // a source-level candidate, not a certificate that the
-                // current native owner has this exact path.
+                // Analyze the active immutable instruction identity once
+                // per PC and native arm. The executable VSync transition
+                // invalidates both source bounds and native certificates.
                 auto cached = horizon_alu_bounds.find(from_pc);
                 if (cached == horizon_alu_bounds.end())
                 {
                     const auto slots = ee::ee_horizon_alu_exit_slots(from_pc,
                         [&](uint32_t pc, uint32_t* word)
                         {
-                            return image.is_executable_address(pc) &&
-                                image.read32_at(pc, word);
+                            return read_active_instruction(pc, word);
                         });
                     cached = horizon_alu_bounds.emplace(from_pc, slots).first;
                 }
@@ -6449,18 +6685,37 @@ int main(int argc, char** argv)
             const bool idle_candidate_entry = ee::idle_probe_entry_candidate(
                 idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
                 skip_ineligible_idle_lookup);
-            if (idle_probe_eligible && (!event_timed_entry || idle_candidate_entry))
+            bool arm_idle_probe = idle_probe_eligible && (!event_timed_entry || idle_candidate_entry);
+            if (arm_idle_probe && patch_session)
+            {
+                const auto shape = idle_loop_shapes.find(from_pc);
+                arm_idle_probe = event_timed_entry && shape != idle_loop_shapes.end() &&
+                    idle_shape_matches(shape->second);
+            }
+            if (arm_idle_probe)
             {
                 static_assert(sizeof(runtime.m_idle_probe_pcs) ==
                     sizeof(idle_probe_slots), "idle probe slot count changed");
-                std::memcpy(runtime.m_idle_probe_pcs, idle_probe_slots,
-                            sizeof(idle_probe_slots));
+                if (patch_session)
+                {
+                    // Only the current, revalidated header may arm a probe
+                    // in a patch session. Other cached headers are not proved
+                    // to match their backing during this dispatch.
+                    std::memset(runtime.m_idle_probe_pcs, 0, sizeof(runtime.m_idle_probe_pcs));
+                    runtime.m_idle_probe_pcs[0] = from_pc;
+                }
+                else
+                {
+                    std::memcpy(runtime.m_idle_probe_pcs, idle_probe_slots,
+                                sizeof(idle_probe_slots));
+                }
                 runtime.m_idle_probe_state = 0u;
                 runtime.m_idle_probe_hit_pc = 0u;
                 runtime.m_idle_probe_remaining = 0u;
                 idle_armed = true;
             }
             uint32_t safepoint_budget = runtime.m_loop_safepoint_limit;
+            uint32_t idle_predicted_slots = 0u;
 
             // Give translated EE loops a ps2-web-recomp-style bounded
             // compatibility-clock slice, shortened to the next known EE
@@ -6539,11 +6794,21 @@ int main(int argc, char** argv)
                             // A verified loop can be accelerated only to the
                             // first header at or after this slice deadline.
                             safepoint_budget = event_budget;
+                            idle_predicted_slots = slots_per_iteration;
                         }
                     }
                 }
             }
 
+            if (patch_session && idle_armed && idle_predicted_slots == 0u)
+            {
+                // Do not arm an unbounded or unproved probe. The native
+                // loop must execute normally if its preflight cannot predict
+                // the path and deadline charge.
+                std::memset(runtime.m_idle_probe_pcs, 0, sizeof(runtime.m_idle_probe_pcs));
+                runtime.m_idle_probe_state = 0u;
+                idle_armed = false;
+            }
             // One translated function invocation per native guest boundary.
             runtime.m_loop_safepoint_remaining = safepoint_budget;
             if (sample_ee_phases)
@@ -6633,7 +6898,7 @@ int main(int argc, char** argv)
                                 for (uint32_t i = 0u; i < slots; ++i)
                                 {
                                     uint32_t word = 0u;
-                                    if (!image.read32_at(pc + 4u * i, &word) ||
+                                    if (!read_active_instruction(pc + 4u * i, &word) ||
                                         word != words[i])
                                     {
                                         result.m_certified = false;
@@ -6769,7 +7034,8 @@ int main(int argc, char** argv)
                         runtime.m_loop_safepoint_remaining ==
                             runtime.m_idle_probe_remaining - 1u &&
                         idle_iteration_loops(shape->second, per_iteration) &&
-                        per_iteration != 0u)
+                        per_iteration != 0u &&
+                        (!patch_session || per_iteration == idle_predicted_slots))
                     {
                         const uint64_t repeats =
                             runtime.m_idle_probe_remaining - 1u;
@@ -6778,6 +7044,21 @@ int main(int argc, char** argv)
                         runtime.m_loop_safepoint_remaining = 0u;
                         ++idle_skip_slices;
                         idle_skip_instructions += repeats * per_iteration;
+                        if (patch_session && ee::idle_skip_reaches_event(
+                                runtime.m_reference_instruction_slots,
+                                runtime.m_event_budget_slot_deadline,
+                                runtime.m_event_budget_yield_enabled != 0u))
+                        {
+                            // The real loop tests the event deadline before
+                            // its watchdog. Publish that same architectural
+                            // exit, not the internal probe HOST_YIELD.
+                            reason = static_cast<uint32_t>(
+                                ee::e_ee_exit_reason::EE_EXIT_EVENT_YIELD);
+                            cpu.m_exit_reason = reason;
+                            runtime.m_loop_safepoint_remaining =
+                                runtime.m_loop_safepoint_limit -
+                                runtime.m_idle_probe_remaining;
+                        }
                     }
                     else
                     {
@@ -10861,6 +11142,17 @@ int main(int argc, char** argv)
             iop_kernel->hardware().sio2_pad0_poll_count(),
             iop_kernel->hardware().sio2_pad0_script_pressed_polls(),
             pad0_script.size());
+    }
+    if (data_patch_vsync.enabled())
+    {
+        std::printf("EE data patch VSync summary: fields=%llu writes=%zu\n",
+            static_cast<unsigned long long>(data_patch_vsync.fields_applied()), data_patch_vsync.write_count());
+    }
+    if (patch_vsync.enabled())
+    {
+        std::printf("EE patch VSync summary: active=%u fields=%llu words=%zu\n",
+            patch_vsync.active() ? 1u : 0u,
+            static_cast<unsigned long long>(patch_vsync.fields_applied()), patch_vsync.word_count());
     }
     if (idle_skip)
     {

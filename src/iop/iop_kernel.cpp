@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -13,6 +15,17 @@ namespace iop
 {
 namespace
 {
+bool trace_iop_irq()
+{
+    // Host-only startup diagnostic; cache the environment setting on first use.
+    static const bool enabled = []()
+    {
+        const char* value = std::getenv("PS2_TRACE_IOP_IRQ");
+        return value != nullptr && value[0] == '1' && value[1] == '\0';
+    }();
+    return enabled;
+}
+
 constexpr uint32_t k_alarm_return_pc = 0x00013ff0u;
 constexpr uint32_t k_hle_callback_return_pc = 0x00013fe0u;
 // Reserved guest HLE trampoline immediately below the other return stubs.
@@ -1835,12 +1848,15 @@ s_kernel_run_result c_kernel::run(
                         e_kernel_stop::unsupported_instruction;
                     return result;
                 }
-                std::printf(
-                    "IOP INTRMAN IRQ acknowledged: line=%u registered=%u "
-                    "handler=0x%08x cycles=%llu\n",
-                    line, registered ? 1u : 0u,
-                    registered ? target.m_handler : 0u,
-                    static_cast<unsigned long long>(m_cycles));
+                if (trace_iop_irq())
+                {
+                    std::printf(
+                        "IOP INTRMAN IRQ acknowledged: line=%u registered=%u "
+                        "handler=0x%08x cycles=%llu\n",
+                        line, registered ? 1u : 0u,
+                        registered ? target.m_handler : 0u,
+                        static_cast<unsigned long long>(m_cycles));
+                }
                 if (registered)
                 {
                     break;
@@ -1995,11 +2011,14 @@ s_kernel_run_result c_kernel::run(
             {
                 m_irq_complete(line, guest_result);
             }
-            std::printf(
-                "IOP INTRMAN guest handler returned: line=%u "
-                "result=0x%08x cycles=%llu\n",
-                line, guest_result,
-                static_cast<unsigned long long>(m_cycles));
+            if (trace_iop_irq())
+            {
+                std::printf(
+                    "IOP INTRMAN guest handler returned: line=%u "
+                    "result=0x%08x cycles=%llu\n",
+                    line, guest_result,
+                    static_cast<unsigned long long>(m_cycles));
+            }
             continue;
         }
 
