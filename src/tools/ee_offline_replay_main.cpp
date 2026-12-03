@@ -238,8 +238,10 @@ public:
         // Preserve the admitted input before the traced correctness run.
         // Benchmark mode is diagnostic only: restore and check the entire
         // architectural state outside every measured native interval.
-        const auto initial_cpu = cpu;
-        const auto initial_vu0 = vu0;
+        s_ee_cpu_state initial_cpu{};
+        s_ee_vu0_state initial_vu0{};
+        std::memcpy(&initial_cpu, &cpu, sizeof(cpu));
+        std::memcpy(&initial_vu0, &vu0, sizeof(vu0));
         const auto initial_runtime = runtime;
         const auto initial_tlb = memory.tlb();
         std::vector<uint8_t> initial_ram;
