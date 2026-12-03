@@ -2,6 +2,7 @@
 
 #include "ee_terminal_transfer_feedback.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -16,7 +17,7 @@ namespace ee
 class c_ee_transfer_capture
 {
 public:
-    static constexpr size_t k_max_rows = 262144u;
+    static constexpr std::size_t k_max_rows = 262144u;
 
     void begin(uint64_t attempts)
     {
@@ -71,7 +72,7 @@ public:
                 target_library, target_owner,
                 static_cast<uint32_t>(transfer->m_type),
                 transfer->m_source_register, transfer->m_second_register,
-                static_cast<uint32_t>(transfer->m_annulled_slot)};
+                static_cast<uint32_t>(transfer->m_annulled_slot), reason, status};
             auto row = m_rows.find(key);
             if (row != m_rows.end())
             {
@@ -101,7 +102,7 @@ public:
         {
             ok = std::fprintf(file,
                 "ee_transfer_feedback_v1,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%zu\n"
-                "entry,source_library,source_owner,source_pc,opcode,destination,target_library,target_owner,type,rs,rt,annulled,count\n",
+                "entry,source_library,source_owner,source_pc,opcode,destination,target_library,target_owner,type,rs,rt,annulled,reason,status,count\n",
                 static_cast<unsigned long long>(first),
                 static_cast<unsigned long long>(last),
                 static_cast<unsigned long long>(m_boundaries),
@@ -112,11 +113,11 @@ public:
             for (const auto& [key, count] : m_rows)
             {
                 const auto& [entry, library, owner, pc, opcode, target,
-                    target_library, target_owner, type, rs, rt, annulled] = key;
+                    target_library, target_owner, type, rs, rt, annulled, reason, status] = key;
                 if (std::fprintf(file,
-                    "%08x,%u,%08x,%08x,%08x,%08x,%u,%08x,%u,%u,%u,%u,%llu\n",
+                    "%08x,%u,%08x,%08x,%08x,%08x,%u,%08x,%u,%u,%u,%u,%u,%u,%llu\n",
                     entry, library, owner, pc, opcode, target, target_library,
-                    target_owner, type, rs, rt, annulled,
+                    target_owner, type, rs, rt, annulled, reason, status,
                     static_cast<unsigned long long>(count)) < 0)
                 {
                     ok = false;
@@ -131,7 +132,8 @@ public:
 
 private:
     using t_key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
-        uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+        uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+        uint32_t, uint32_t>;
     c_ee_terminal_transfer_feedback m_classifier;
     std::map<t_key, uint64_t> m_rows;
     uint64_t m_start = 0u;
