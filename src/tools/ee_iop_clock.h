@@ -115,6 +115,16 @@ private:
     uint64_t m_due = 0u;
     bool m_active = false;
 };
+// Experimental cross-checkpoint debt admission. This is a relaxed timing
+// policy, not a proof that the next native EE block cannot observe IOP
+// state. The caller must re-evaluate its fences at every checkpoint.
+inline constexpr bool ee_iop_defer_idle_debt(
+    uint64_t due, uint32_t quantum, uint64_t idle_interval, bool fence)
+{
+    return !fence && quantum > 1u && due != 0u && due < quantum &&
+        idle_interval != c_ee_iop_clock::k_no_deadline && due < idle_interval;
+}
+
 // Preserve the legacy 256-cycle service turns and 64-turn cap. Only
 // combine complete original turns strictly before a known IOP event;
 // never split a turn at a predicted event or consume more debt than due.

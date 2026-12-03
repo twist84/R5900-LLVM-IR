@@ -4259,6 +4259,33 @@ int main(int argc, char** argv)
         "PS2_IOP_CHECKPOINT_TRACE", &iop_checkpoint_environment);
     const bool iop_checkpoint_trace = iop_checkpoint_value != nullptr &&
         std::strcmp(iop_checkpoint_value, "1") == 0;
+    uint32_t iop_idle_quantum = 1u;
+    std::string iop_idle_quantum_environment;
+    const char* iop_idle_quantum_value = read_host_environment(
+        "PS2_IOP_IDLE_SERVICE_QUANTUM", &iop_idle_quantum_environment);
+    if (iop_idle_quantum_value != nullptr && *iop_idle_quantum_value != '\0' &&
+        (!parse_u32(iop_idle_quantum_value, &iop_idle_quantum) ||
+         iop_idle_quantum == 0u || iop_idle_quantum > 64u))
+    {
+        std::fprintf(stderr, "invalid PS2_IOP_IDLE_SERVICE_QUANTUM (expected 1..64)\n");
+        return 2;
+    }
+    if (iop_idle_quantum > 1u && (!hle_startup || iop_rom0_path != nullptr ||
+            iop_kernel == nullptr || iop_checkpoint_trace ||
+            runtime.m_ee_cycle_scheduler.source() !=
+                ee::e_ee_cycle_source::REFERENCE_COMPATIBILITY ||
+            runtime.m_timing_observer != nullptr))
+    {
+        std::fprintf(stderr, "IOP idle quantum requires HLE reference clock without exact timing observation\n");
+        return 2;
+    }
+    if (iop_idle_quantum > 1u)
+    {
+        std::printf("IOP idle service quantum: %u\n", iop_idle_quantum);
+    }
+    uint64_t iop_idle_deferred = 0u;
+    uint64_t iop_idle_max_debt = 0u;
+    uint64_t iop_idle_last_field = 0u;
     uint64_t iop_checkpoint_executed = 0u;
     uint64_t iop_quiet_attempts = 0u;
     uint64_t iop_quiet_advances = 0u;
@@ -5748,10 +5775,43 @@ int main(int argc, char** argv)
             {
                 iop_attribution.checkpoint(iop_clock.due() != 0u);
             }
+            bool defer_idle_debt = false;
+            if (iop_idle_quantum > 1u)
+            {
+                const uint64_t field = hardware.scanout().fields_started();
+                const bool field_boundary = field == 0u || field != iop_idle_last_field;
+                iop_idle_last_field = field;
+                if (iop_clock.due() != 0u && iop_clock.due() < iop_idle_quantum)
+                {
+                    const uint32_t sif_channels = hardware.dmac().started_channels() &
+                        ((1u << 5u) | (1u << 6u) | (1u << 7u));
+                    const bool sif_active = sif_channels != 0u &&
+                        (sif_channels != (1u << 5u) ||
+                         !hardware.dmac().sif0_receive_armed_only());
+                    const bool fence = field_boundary || remaining <= 1u ||
+                        callback_active || irq_callback_active || current_thread_id == 0u ||
+                        hle_iop_reboot_bootstrap_pending || runtime.m_timing_observer != nullptr ||
+                        sif_active || iop_rpc == nullptr || iop_rpc->scheduler_barrier() ||
+                        hardware.dmac().pending() != 0u || hardware.intc().pending() != 0u ||
+                        ee::ee_pending_interrupts(&cpu) != 0u ||
+                        (reason != static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_DISPATCH) &&
+                         reason != static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_RETURN));
+                    if (!fence)
+                    {
+                        defer_idle_debt = ee::ee_iop_defer_idle_debt(iop_clock.due(),
+                            iop_idle_quantum, iop_kernel->idle_event_cycles_remaining(), false);
+                    }
+                    if (defer_idle_debt)
+                    {
+                        ++iop_idle_deferred;
+                        iop_idle_max_debt = std::max(iop_idle_max_debt, iop_clock.due());
+                    }
+                }
+            }
             uint32_t turns = 0u;
             // Never drop guest cycles to make a host checkpoint fast.
             // A large translated function may leave a bounded backlog.
-            while (iop_clock.due() != 0u && turns < 64u)
+            while (!defer_idle_debt && iop_clock.due() != 0u && turns < 64u)
             {
                 const bool sample_iop = attribute_iop && iop_attribution.begin_batch();
                 using t_iop_clock = std::chrono::steady_clock;
@@ -10922,6 +10982,20 @@ int main(int argc, char** argv)
         }
     }
 
+    if (iop_idle_quantum > 1u)
+    {
+        std::printf("IOP idle quantum totals: deferred=%llu max_deferred_debt=%llu terminal_debt=%llu\n",
+            static_cast<unsigned long long>(iop_idle_deferred),
+            static_cast<unsigned long long>(iop_idle_max_debt),
+            static_cast<unsigned long long>(iop_clock.due()));
+        // A deliberately deferred interval must not be silently discarded
+        // at a successful dispatch-budget stop.
+        if (remaining == 0u && iop_clock.due() != 0u)
+        {
+            std::fprintf(stderr, "IOP idle quantum left outstanding debt at budget stop\n");
+            return 1;
+        }
+    }
     // Keep service counters available at a deliberate short replay cap,
     // even when strict controller completion validation rejects the run.
     // These are observations, not an assertion of successful playback.
