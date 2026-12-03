@@ -149,6 +149,26 @@ int main()
         fail("host display aspect or viewport fitting is incorrect");
         return 1;
     }
+    using ps2::gs::gpu::display_ratio;
+    using ps2::gs::gpu::aspect_width;
+    using ps2::gs::gpu::aspect_correct_pixels;
+    const std::vector<uint32_t> input{1u, 2u, 3u, 4u};
+    std::vector<uint32_t> output;
+    int output_width = 0;
+    if (aspect_width(720, display_ratio(0, 0, "16:9")) != 1280 ||
+        aspect_width(720, display_ratio(0, 0, "4:3")) != 960 ||
+        aspect_width(720, display_ratio(0, 0, "1:1")) != 720 ||
+        aspect_width(540, display_ratio(512, 448, "native")) != 617 ||
+        aspect_width(720, display_ratio(0, 0, "native")) != 960 ||
+        !aspect_correct_pixels(input, 2, 2, "native", output, output_width) ||
+        output_width != 2 || output != input ||
+        !aspect_correct_pixels(input, 2, 2, "16:9", output, output_width) ||
+        output_width != 4 || output != std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u} ||
+        aspect_correct_pixels(input, 0, 2, "4:3", output, output_width))
+    {
+        fail("shared aspect dimensions or display screenshot resampling is incorrect");
+        return 1;
+    }
     using ps2::gs::gpu::e_deinterlace_mode;
     using ps2::gs::gpu::e_field_method;
     using ps2::gs::gpu::parse_deinterlace_mode;

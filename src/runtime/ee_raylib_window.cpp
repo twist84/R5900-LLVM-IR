@@ -6,6 +6,7 @@
 #include "ee_gs_presentation_probe.h"
 #include "ee_runtime_profile.h"
 #include "ps2_webgpu/gs/gpu/gpu.hpp"
+#include "ps2_webgpu/gs/gpu/native_viewport.hpp"
 
 #include <raylib.h>
 
@@ -73,7 +74,11 @@ bool c_ee_raylib_window::initialize()
         return true;
     }
 
-    if (!m_window.open(960, 720, "PlayStation 2 - native WebGPU",
+    constexpr int initial_height = 720;
+    const auto ratio = ps2::gs::gpu::display_ratio(0, 0,
+        ps2::gs::gpu::current_display_aspect(true));
+    const int initial_width = ps2::gs::gpu::aspect_width(initial_height, ratio);
+    if (!m_window.open(initial_width, initial_height, "PlayStation 2 - native WebGPU",
             std::getenv("PS2_GS_PARENT_HWND")))
     {
         return false;
