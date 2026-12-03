@@ -948,6 +948,22 @@ void c_ee_vu1_aot::write_json(FILE* output) const
             first = false;
         }
     }
-    std::fputs("]}", output);
+    std::fputc(']', output);
+    if (!m_replay_targets.empty() || m_replay_errors != 0u)
+    {
+        std::fprintf(output, ",\"replay_capture\":{\"errors\":%llu,\"targets\":[",
+            static_cast<unsigned long long>(m_replay_errors));
+        bool first_target = true;
+        for (const auto& target : m_replay_targets)
+        {
+            std::fprintf(output, "%s{\"pc\":%u,\"code_fnv1a64\":\"%016llx\",\"seen\":%llu,\"written\":%u}",
+                first_target ? "" : ",", static_cast<unsigned int>(target.m_pc),
+                static_cast<unsigned long long>(target.m_hash),
+                static_cast<unsigned long long>(target.m_seen), static_cast<unsigned int>(target.m_written));
+            first_target = false;
+        }
+        std::fputs("]}", output);
+    }
+    std::fputc('}', output);
 }
 } // namespace ee
