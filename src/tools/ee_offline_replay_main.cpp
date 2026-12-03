@@ -3,6 +3,7 @@
 
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -181,7 +182,8 @@ class c_ee_offline_replay
 
 public:
     static bool run(const std::filesystem::path& folder, t_resolve resolve,
-        t_owner identify, uint32_t entry_pc, uint32_t owner_pc, uint32_t expected_reason)
+        t_owner identify, uint32_t entry_pc, uint32_t owner_pc, uint32_t expected_reason,
+        uint32_t repetitions)
     {
         s_ee_cpu_state cpu{}, expected_cpu{};
         s_ee_vu0_state vu0{}, expected_vu0{};
@@ -233,6 +235,18 @@ public:
         {
             return false;
         }
+        // Preserve the admitted input before the traced correctness run.
+        // Benchmark mode is diagnostic only: restore and check the entire
+        // architectural state outside every measured native interval.
+        const auto initial_cpu = cpu;
+        const auto initial_vu0 = vu0;
+        const auto initial_runtime = runtime;
+        const auto initial_tlb = memory.tlb();
+        std::vector<uint8_t> initial_ram;
+        if (repetitions != 0u)
+        {
+            initial_ram.assign(ram, ram + t_probe::k_ram_size);
+        }
         t_probe::s_observer observed{};
         t_probe::s_callbacks callbacks(runtime, observed, false);
         callbacks.install(runtime);
@@ -257,18 +271,77 @@ public:
             observed.m_callbacks << ',' << cpu_equal << ',' << vu0_equal << ',' <<
             ram_equal << ',' << scratch_equal << ',' << tlb_equal << ',' << runtime_equal <<
             ',' << events_equal << ',' << exit_equal << ',' << exact << '\n';
-        return exact;
+        if (!exact || repetitions == 0u)
+        {
+            return exact;
+        }
+
+        using t_clock = std::chrono::steady_clock;
+        static constexpr uint32_t k_warmup = 8u;
+        std::cout << "iteration,resolve_invoke_ns,empty_clock_ns\n";
+        for (uint32_t i = 0u; i < repetitions + k_warmup; ++i)
+        {
+            std::memcpy(&cpu, &initial_cpu, sizeof(cpu));
+            std::memcpy(&vu0, &initial_vu0, sizeof(vu0));
+            runtime = initial_runtime;
+            memory.tlb() = initial_tlb;
+            std::memcpy(ram, initial_ram.data(), initial_ram.size());
+            for (uint32_t offset = 0u; offset < scratch.size(); ++offset)
+            {
+                memory.write8(ee_memory::k_scratchpad_base + offset, scratch[offset]);
+            }
+            t_probe::s_observer guard{};
+            t_probe::s_callbacks guarded(runtime, guard, false);
+            guarded.install(runtime);
+            // The traced invocation above already checked event equality.
+            // No instruction-observer overhead in the measured invocation.
+            runtime.m_timing_observer = nullptr;
+            const auto empty_start = t_clock::now();
+            const auto empty_end = t_clock::now();
+            const auto start = t_clock::now();
+            const auto resolved = resolve(entry_pc);
+            const uint32_t actual_reason = resolved != nullptr ?
+                resolved(&cpu, &runtime) : 0xffffffffu;
+            const auto end = t_clock::now();
+            guarded.restore(runtime);
+
+            const auto* post_scratch = memory.read_span(
+                ee_memory::k_scratchpad_base, ee_memory::k_scratchpad_size);
+            const bool repeat_exact = resolved == entry &&
+                actual_reason == expected_reason && guard.m_callbacks == 0u &&
+                std::memcmp(&cpu, &expected_cpu, sizeof(cpu)) == 0 &&
+                std::memcmp(&vu0, &expected_vu0, sizeof(vu0)) == 0 &&
+                std::memcmp(ram, expected_ram.data(), expected_ram.size()) == 0 &&
+                post_scratch != nullptr &&
+                std::memcmp(post_scratch, expected_scratch.data(), expected_scratch.size()) == 0 &&
+                t_probe::tlb_words(memory) == tlb_after &&
+                t_probe::scalars(runtime) == after;
+            if (!repeat_exact)
+            {
+                std::cerr << "untraced repeat differed at iteration " << i << '\n';
+                return false;
+            }
+            if (i >= k_warmup)
+            {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    end - start).count();
+                const auto empty = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    empty_end - empty_start).count();
+                std::cout << i - k_warmup << ',' << elapsed << ',' << empty << '\n';
+            }
+        }
+        return true;
     }
 
     static int main(int argc, char** argv)
     {
-        if (argc != 6)
+        if (argc != 6 && argc != 7)
         {
-            std::cerr << "usage: ee_offline_replay library case entry-decimal owner-decimal reason\n";
+            std::cerr << "usage: ee_offline_replay library case entry-decimal owner-decimal reason [repetitions]\n";
             return 2;
         }
-        std::array<uint32_t, 3u> args{};
-        for (size_t i = 0u; i < args.size(); ++i)
+        std::array<uint32_t, 4u> args{};
+        for (size_t i = 0u; i < static_cast<size_t>(argc - 3); ++i)
         {
             const std::string_view s(argv[i + 3u]);
             const auto result = std::from_chars(s.data(), s.data() + s.size(), args[i]);
@@ -276,6 +349,10 @@ public:
             {
                 return 2;
             }
+        }
+        if (args[3] > 4096u || (argc == 7 && args[3] == 0u))
+        {
+            return 2;
         }
 #if defined(_WIN32)
         const auto module = LoadLibraryW(std::filesystem::path(argv[1]).wstring().c_str());
@@ -295,7 +372,7 @@ public:
         const auto owner = reinterpret_cast<t_owner>(dlsym(module, "ee_game_resolve_owner"));
 #endif
         const bool ok = resolve != nullptr && owner != nullptr &&
-            run(argv[2], resolve, owner, args[0], args[1], args[2]);
+            run(argv[2], resolve, owner, args[0], args[1], args[2], args[3]);
 #if defined(_WIN32)
         FreeLibrary(module);
 #else
