@@ -216,6 +216,8 @@ public:
     }
 
 private:
+    friend class c_ee_offline_replay;
+
     struct s_result
     {
         uint32_t m_entry = 0u;
