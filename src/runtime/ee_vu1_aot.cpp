@@ -200,8 +200,10 @@ bool c_ee_vu1_aot::open(const std::string& path, std::string* error)
             reinterpret_cast<t_vu1_aot_entry>(symbol("ee_vu1_program")),
             reinterpret_cast<t_vu1_aot_mul_profile>(symbol("ee_vu1_mul_profile"))
         };
+        const auto shortcut_profile = reinterpret_cast<t_vu1_aot_mul_profile>(
+            symbol("ee_vu1_shortcut_profile"));
         m_symbol_lookup_ns += load_elapsed_ns(lookup_start);
-        registered = register_programs(std::span(&exports, 1u), &reason);
+        registered = register_programs(std::span(&exports, 1u), &reason, shortcut_profile);
     }
     if (!registered)
     {
@@ -226,7 +228,7 @@ bool c_ee_vu1_aot::register_table(const s_vu1_aot_table* table, std::string* err
 }
 
 bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
-    std::string* error)
+    std::string* error, t_vu1_aot_mul_profile shortcut_profile)
 {
     const auto registration_start = t_load_clock::now();
     std::vector<std::pair<uint32_t, s_program>> pending(exports.size());
@@ -239,6 +241,7 @@ bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
             return false;
         }
         program.m_library_index = m_program_count + index;
+        program.m_shortcut_profile = shortcut_profile;
     }
     for (auto& [start, program] : pending)
     {
@@ -724,6 +727,17 @@ void c_ee_vu1_aot::write_json(FILE* output) const
                     static_cast<unsigned long long>(mul_profile[0]),
                     static_cast<unsigned long long>(mul_profile[1]),
                     static_cast<unsigned long long>(mul_profile[2]));
+            }
+            if (program.m_shortcut_profile != nullptr)
+            {
+                uint64_t shortcut[3]{};
+                program.m_shortcut_profile(shortcut);
+                std::fprintf(output,
+                    ",\"vu_shortcut_profile\":{\"vector_mul_calls\":%llu,"
+                    "\"host_mul_calls\":%llu,\"exact_fallback_calls\":%llu}",
+                    static_cast<unsigned long long>(shortcut[0]),
+                    static_cast<unsigned long long>(shortcut[1]),
+                    static_cast<unsigned long long>(shortcut[2]));
             }
             if (program.m_memo)
             {
