@@ -170,20 +170,29 @@ int main()
         return 1;
     }
     // Exercise the same session-file parser used during live presentation.
-    FILE* aspect_file = std::tmpfile();
-    if (aspect_file == nullptr)
+    const char* aspect_path = "ee-webgpu-bridge-test-aspect.mode";
+    const auto write_aspect = [aspect_path](const char* value)
     {
-        fail("could not create aspect session fixture");
-        return 1;
-    }
-    const bool wrote_aspect = std::fputs("16:9", aspect_file) >= 0;
-    std::rewind(aspect_file);
-    const bool read_aspect = std::strcmp(
-        ps2::gs::gpu::read_display_aspect(aspect_file, "4:3"), "16:9") == 0;
-    std::fclose(aspect_file);
-    if (!wrote_aspect || !read_aspect)
+        FILE* file = std::fopen(aspect_path, "wb");
+        if (file == nullptr)
+        {
+            return false;
+        }
+        const bool wrote = std::fputs(value, file) >= 0;
+        return std::fclose(file) == 0 && wrote;
+    };
+    const bool wrote_wide = write_aspect("16:9");
+    const char* live_aspect = ps2::gs::gpu::read_display_aspect(aspect_path, "4:3");
+    const bool wrote_invalid = write_aspect("invalid");
+    const char* retained = ps2::gs::gpu::read_display_aspect(aspect_path, live_aspect);
+    const bool wrote_square = write_aspect("1:1");
+    const char* square_aspect = ps2::gs::gpu::read_display_aspect(aspect_path, retained);
+    std::remove(aspect_path);
+    if (!wrote_wide || !wrote_invalid || !wrote_square ||
+        std::strcmp(live_aspect, "16:9") != 0 || std::strcmp(retained, "16:9") != 0 ||
+        std::strcmp(square_aspect, "1:1") != 0)
     {
-        fail("live aspect file did not select widescreen");
+        fail("live aspect file did not select or retain the expected mode");
         return 1;
     }
     using ps2::gs::gpu::e_deinterlace_mode;
