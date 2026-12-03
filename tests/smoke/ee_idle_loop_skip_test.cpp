@@ -250,6 +250,11 @@ int main()
 {
     using ee::e_idle_iteration;
 
+    static_assert(ee::idle_skip_reaches_event(21u, 20u, true));
+    static_assert(ee::idle_skip_reaches_event(20u, 20u, true));
+    static_assert(!ee::idle_skip_reaches_event(19u, 20u, true));
+    static_assert(!ee::idle_skip_reaches_event(21u, 20u, false));
+
     check(ee::idle_loop_iteration_budget(20u, 7u, 100u) == 3u,
           "event-bounded skip reaches the first loop header past the deadline");
     check(ee::idle_loop_iteration_budget(20u, 7u, 2u) == 2u,

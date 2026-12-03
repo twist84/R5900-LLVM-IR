@@ -71,6 +71,13 @@ constexpr uint32_t idle_loop_iteration_budget(uint64_t slots_to_deadline,
     return static_cast<uint32_t>(iterations < maximum ? iterations : maximum);
 }
 
+// The emitted loop guard tests the event deadline before its watchdog.
+// A host probe's internal yield is not the final architectural exit.
+constexpr bool idle_skip_reaches_event(uint64_t slots, uint64_t deadline, bool enabled)
+{
+    return enabled && slots >= deadline;
+}
+
 namespace idle_loop_detail
 {
 constexpr uint32_t k_max_words = 32u;

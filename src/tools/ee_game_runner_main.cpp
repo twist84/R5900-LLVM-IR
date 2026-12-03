@@ -6715,6 +6715,7 @@ int main(int argc, char** argv)
                 idle_armed = true;
             }
             uint32_t safepoint_budget = runtime.m_loop_safepoint_limit;
+            uint32_t idle_predicted_slots = 0u;
 
             // Give translated EE loops a ps2-web-recomp-style bounded
             // compatibility-clock slice, shortened to the next known EE
@@ -6793,11 +6794,21 @@ int main(int argc, char** argv)
                             // A verified loop can be accelerated only to the
                             // first header at or after this slice deadline.
                             safepoint_budget = event_budget;
+                            idle_predicted_slots = slots_per_iteration;
                         }
                     }
                 }
             }
 
+            if (patch_session && idle_armed && idle_predicted_slots == 0u)
+            {
+                // Do not arm an unbounded or unproved probe. The native
+                // loop must execute normally if its preflight cannot predict
+                // the path and deadline charge.
+                std::memset(runtime.m_idle_probe_pcs, 0, sizeof(runtime.m_idle_probe_pcs));
+                runtime.m_idle_probe_state = 0u;
+                idle_armed = false;
+            }
             // One translated function invocation per native guest boundary.
             runtime.m_loop_safepoint_remaining = safepoint_budget;
             if (sample_ee_phases)
@@ -7023,7 +7034,8 @@ int main(int argc, char** argv)
                         runtime.m_loop_safepoint_remaining ==
                             runtime.m_idle_probe_remaining - 1u &&
                         idle_iteration_loops(shape->second, per_iteration) &&
-                        per_iteration != 0u)
+                        per_iteration != 0u &&
+                        (!patch_session || per_iteration == idle_predicted_slots))
                     {
                         const uint64_t repeats =
                             runtime.m_idle_probe_remaining - 1u;
@@ -7032,6 +7044,21 @@ int main(int argc, char** argv)
                         runtime.m_loop_safepoint_remaining = 0u;
                         ++idle_skip_slices;
                         idle_skip_instructions += repeats * per_iteration;
+                        if (patch_session && ee::idle_skip_reaches_event(
+                                runtime.m_reference_instruction_slots,
+                                runtime.m_event_budget_slot_deadline,
+                                runtime.m_event_budget_yield_enabled != 0u))
+                        {
+                            // The real loop tests the event deadline before
+                            // its watchdog. Publish that same architectural
+                            // exit, not the internal probe HOST_YIELD.
+                            reason = static_cast<uint32_t>(
+                                ee::e_ee_exit_reason::EE_EXIT_EVENT_YIELD);
+                            cpu.m_exit_reason = reason;
+                            runtime.m_loop_safepoint_remaining =
+                                runtime.m_loop_safepoint_limit -
+                                runtime.m_idle_probe_remaining;
+                        }
                     }
                     else
                     {
