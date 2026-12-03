@@ -107,16 +107,28 @@ public:
     // Invoke only after a *real* scanout field drives the window pump.
     // Multiple guest fields may elapse between host polls; one pump is one
     // attempt, not one attempt per elapsed field.
+    void record_policy_skip(uint64_t field_count)
+    {
+        if (field_count == 0u || field_count <= m_last_observed_field)
+        {
+            return;
+        }
+        m_skipped_window_fields += field_count - m_last_observed_field;
+        m_last_observed_field = field_count;
+        ++m_policy_skips;
+    }
+
     void record_present(
         uint64_t field_count, bool supported, bool succeeded,
         const s_ee_gs_display_registers& display, uint32_t crt_mode)
     {
-        if (field_count == 0u || field_count <= m_last_present_field)
+        if (field_count == 0u || field_count <= m_last_observed_field)
         {
             return;
         }
 
-        m_skipped_window_fields += field_count - m_last_present_field - 1u;
+        m_skipped_window_fields += field_count - m_last_observed_field - 1u;
+        m_last_observed_field = field_count;
         m_last_present_field = field_count;
         ++m_present_attempts;
         if (supported)
@@ -243,6 +255,7 @@ public:
             "\n    \"valid_scanout_attempts\": %llu,"
             "\n    \"window_present_succeeded\": %llu,"
             "\n    \"skipped_window_fields\": %llu,"
+            "\n    \"policy_skipped_window_fields\": %llu,"
             "\n    \"last_attempt_field\": %llu,"
             "\n    \"last_attempt_scanout_supported\": %s,"
             "\n    \"last_attempt_present_succeeded\": %s,"
@@ -261,6 +274,7 @@ public:
             static_cast<unsigned long long>(m_valid_scanout_attempts),
             static_cast<unsigned long long>(m_present_succeeded),
             static_cast<unsigned long long>(m_skipped_window_fields),
+            static_cast<unsigned long long>(m_policy_skips),
             static_cast<unsigned long long>(m_last_present_field),
             m_last_present_supported ? "true" : "false",
             m_last_present_succeeded ? "true" : "false",
@@ -329,6 +343,8 @@ private:
     s_ee_gs_display_registers m_last_present_display{};
     uint64_t m_gpu_draws = 0u;
     uint64_t m_last_present_field = 0u;
+    uint64_t m_last_observed_field = 0u;
+    uint64_t m_policy_skips = 0u;
     uint64_t m_present_attempts = 0u;
     uint64_t m_valid_scanout_attempts = 0u;
     uint64_t m_present_succeeded = 0u;

@@ -3132,6 +3132,35 @@ int main(int argc, char** argv)
     }
 #endif
 #ifdef EE_ENABLE_RAYLIB_WINDOW
+    uint32_t present_interval = 1u;
+    uint32_t adaptive_present = 0u;
+    std::string present_interval_environment, adaptive_present_environment, gs_capture_environment;
+    const char* present_interval_value = read_host_environment(
+        "PS2_GS_PRESENT_INTERVAL", &present_interval_environment);
+    const char* adaptive_present_value = read_host_environment(
+        "PS2_GS_ADAPTIVE_PRESENT", &adaptive_present_environment);
+    if ((present_interval_value != nullptr && *present_interval_value != '\0' &&
+         (!parse_u32(present_interval_value, &present_interval) ||
+          present_interval < 1u || present_interval > 4u)) ||
+        (adaptive_present_value != nullptr && *adaptive_present_value != '\0' &&
+         (!parse_u32(adaptive_present_value, &adaptive_present) || adaptive_present > 1u)) ||
+        (adaptive_present != 0u && (present_interval != 1u || speed_percent == 0u)))
+    {
+        std::fprintf(stderr, "invalid presentation policy (interval 1..4; adaptive requires interval 1 and locked speed)\n");
+        return 2;
+    }
+    if (present_interval > 1u || adaptive_present != 0u)
+    {
+        const char* capture = read_host_environment("PS2_GS_CAPTURE", &gs_capture_environment);
+        if (!gs_webgpu_window || (capture != nullptr && *capture != '\0'))
+        {
+            std::fprintf(stderr, "presentation skipping requires a window and no GS capture\n");
+            return 2;
+        }
+        std::printf("GS host presentation policy: interval=%u adaptive=%u\n",
+            present_interval, adaptive_present);
+    }
+    raylib_window.configure_presentation(present_interval, adaptive_present != 0u);
     if (gs_webgpu_window && !raylib_window.initialize())
     {
         std::fprintf(stderr, "native raylib window initialization failed\n");
@@ -5119,6 +5148,7 @@ int main(int argc, char** argv)
     }
     ee::c_ee_frame_pacer frame_pacer(gs_webgpu_window && speed_percent != 0u);
     uint64_t paced_field = 0u;
+    bool presentation_behind = false;
     uint64_t pace_cycle = 0u;
     uint64_t sample_cycle = 0u;
     auto pace_time = std::chrono::steady_clock::now();
@@ -5368,6 +5398,7 @@ int main(int argc, char** argv)
                 const uint64_t cycle = runtime.m_ee_cycle_scheduler.current_cycle();
                 constexpr double clock_hz = ee::c_ee_scanout_clock::k_ee_clock_hz;
                 auto now = t_clock::now();
+                presentation_behind = false;
                 if (paced_field == 0u || cycle < pace_cycle)
                 {
                     pace_cycle = sample_cycle = cycle;
@@ -5386,6 +5417,10 @@ int main(int argc, char** argv)
                         }
                         now = t_clock::now();
                     }
+                    // This affects only the optional host presentation policy.
+                    // Never advance guest cycles or omit guest execution to catch up.
+                    presentation_behind = adaptive_present != 0u &&
+                        now - target >= std::chrono::milliseconds(16);
                     // Re-anchor after a stall or a large guest clock jump.
                     if (now - target > std::chrono::milliseconds(100) ||
                         target - now > std::chrono::milliseconds(500))
@@ -5440,7 +5475,7 @@ int main(int argc, char** argv)
                     hardware.gs_crt_mode(),
                     hardware.scanout().fields_started(), &graphics_probe,
                     iop_kernel != nullptr ? &iop_kernel->hardware() : nullptr,
-                    counters);
+                    counters, presentation_behind);
                 if (raylib_window.consume_pc_profile_toggle())
                 {
                     profile_pcs = !profile_pcs;
