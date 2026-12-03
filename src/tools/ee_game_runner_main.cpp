@@ -4551,6 +4551,29 @@ int main(int argc, char** argv)
         vu1_background_poll_stride = 1u;
     }
     hardware.set_vif1_background_poll_stride(vu1_background_poll_stride);
+    uint32_t vu1_poll_backoff = 1u;
+    std::string vu1_poll_backoff_environment;
+    const char* vu1_poll_backoff_value = read_host_environment(
+        "PS2_VU1_BACKGROUND_POLL_BACKOFF", &vu1_poll_backoff_environment);
+    if (vu1_poll_backoff_value != nullptr && *vu1_poll_backoff_value != '\0' &&
+        (!parse_u32(vu1_poll_backoff_value, &vu1_poll_backoff) ||
+         vu1_poll_backoff == 0u || vu1_poll_backoff > 64u))
+    {
+        std::fprintf(stderr, "invalid PS2_VU1_BACKGROUND_POLL_BACKOFF (expected 1..64)\n");
+        return 2;
+    }
+    if (vu1_poll_backoff > 1u &&
+        (!async_vu1 || vu1_deterministic_join || vu1_observation_join ||
+         vu1_background_poll_stride != 1u))
+    {
+        std::fprintf(stderr, "VU1 poll backoff requires unrestricted async VU1 and stride 1\n");
+        return 2;
+    }
+    hardware.set_vif1_background_poll_backoff(vu1_poll_backoff);
+    if (vu1_poll_backoff > 1u)
+    {
+        std::printf("VU1 background poll backoff limit: %u\n", vu1_poll_backoff);
+    }
     if (async_vu1)
     {
         std::printf("VU1 background poll stride: %u\n", vu1_background_poll_stride);

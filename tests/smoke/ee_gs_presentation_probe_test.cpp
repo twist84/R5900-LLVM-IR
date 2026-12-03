@@ -1,5 +1,6 @@
 #include "ee_gs_presentation_probe.h"
 #include "ee_window_pump_gate.h"
+#include "ee_vif1_poll_backoff.h"
 
 #include <cstdio>
 #include <cstring>
@@ -43,6 +44,33 @@ int main()
         CHECK(!sampled.should_pump(0u));
     }
     CHECK(sampled.should_pump(0u));
+    ee::c_ee_vif1_poll_backoff backoff;
+    backoff.configure(8u);
+    CHECK(!backoff.should_poll(false, false));
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, true));
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        CHECK(!backoff.should_poll(false, true));
+    }
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, true));
+    CHECK(backoff.should_poll(true, true));
+    backoff.observed(false);
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, false));
+    CHECK(backoff.should_poll(false, true));
+    backoff.configure(1u);
+    for (uint32_t i = 0u; i < 32u; ++i)
+    {
+        CHECK(backoff.should_poll(false, true));
+        backoff.observed(true);
+    }
     ee::c_ee_gs_presentation_probe probe{};
     ee::s_ee_gs_display_registers display{};
     display.m_pmode = 1u;
