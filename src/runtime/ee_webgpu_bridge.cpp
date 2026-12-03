@@ -1028,6 +1028,20 @@ bool c_ee_webgpu_bridge::read_clut(void* user, uint32_t* entries, size_t count)
     return ok;
 }
 
+bool c_ee_webgpu_bridge::display_dimensions(
+    const s_ee_gs_display_registers& registers, uint32_t crt_mode,
+    int& width, int& height)
+{
+    ps2::gs::gpu::DisplaySource src{};
+    if (!make_display_source(registers, crt_mode, src))
+    {
+        return false;
+    }
+    width = static_cast<int>(src.width);
+    height = static_cast<int>(src.height);
+    return true;
+}
+
 bool c_ee_webgpu_bridge::supports_display(
     const s_ee_gs_display_registers& registers, uint32_t crt_mode) const
 {

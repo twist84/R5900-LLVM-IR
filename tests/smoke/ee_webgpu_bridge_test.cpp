@@ -149,6 +149,66 @@ int main()
         fail("host display aspect or viewport fitting is incorrect");
         return 1;
     }
+    using ps2::gs::gpu::display_ratio;
+    using ps2::gs::gpu::aspect_width;
+    using ps2::gs::gpu::aspect_correct_pixels;
+    const std::vector<uint32_t> aspect_input{1u, 2u, 3u, 4u};
+    std::vector<uint32_t> aspect_output;
+    int aspect_output_width = 0;
+    if (aspect_width(720, display_ratio(0, 0, "16:9")) != 1280 ||
+        aspect_width(720, display_ratio(0, 0, "4:3")) != 960 ||
+        aspect_width(720, display_ratio(0, 0, "1:1")) != 720 ||
+        aspect_width(540, display_ratio(512, 448, "native")) != 617 ||
+        aspect_width(720, display_ratio(0, 0, "native")) != 960 ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "native", aspect_output, aspect_output_width) ||
+        aspect_output_width != 2 || aspect_output != aspect_input ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "16:9", aspect_output, aspect_output_width) ||
+        aspect_output_width != 4 || aspect_output != std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u} ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_output_width != 3 || aspect_output != std::vector<uint32_t>{1u, 2u, 2u, 3u, 4u, 4u} ||
+        !aspect_correct_pixels(aspect_input, 2, 2, "1:1", aspect_output, aspect_output_width) ||
+        aspect_output_width != 2 || aspect_output != aspect_input ||
+        aspect_input != std::vector<uint32_t>{1u, 2u, 3u, 4u} ||
+        aspect_correct_pixels(aspect_input, 0, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_correct_pixels(aspect_input, -1, 2, "4:3", aspect_output, aspect_output_width) ||
+        aspect_correct_pixels(aspect_input, 2, 3, "4:3", aspect_output, aspect_output_width) ||
+        aspect_width(720, {0, 0}) != 960)
+    {
+        fail("shared aspect dimensions or display screenshot resampling is incorrect");
+        return 1;
+    }
+    const auto odd = window_viewport(1001, 701, 512, 448, "16:9");
+    if (odd.x != 0 || odd.y != 69 || odd.width != 1001 || odd.height != 563)
+    {
+        fail("odd-sized window viewport did not round and centre correctly");
+        return 1;
+    }
+    // Exercise the same session-file parser used during live presentation.
+    const char* aspect_path = "ee-webgpu-bridge-test-aspect.mode";
+    const auto write_aspect = [aspect_path](const char* value)
+    {
+        FILE* file = std::fopen(aspect_path, "wb");
+        if (file == nullptr)
+        {
+            return false;
+        }
+        const bool wrote = std::fputs(value, file) >= 0;
+        return std::fclose(file) == 0 && wrote;
+    };
+    const bool wrote_wide = write_aspect("16:9");
+    const char* live_aspect = ps2::gs::gpu::read_display_aspect(aspect_path, "4:3");
+    const bool wrote_invalid = write_aspect("invalid");
+    const char* retained = ps2::gs::gpu::read_display_aspect(aspect_path, live_aspect);
+    const bool wrote_square = write_aspect("1:1");
+    const char* square_aspect = ps2::gs::gpu::read_display_aspect(aspect_path, retained);
+    std::remove(aspect_path);
+    if (!wrote_wide || !wrote_invalid || !wrote_square ||
+        std::strcmp(live_aspect, "16:9") != 0 || std::strcmp(retained, "16:9") != 0 ||
+        std::strcmp(square_aspect, "1:1") != 0)
+    {
+        fail("live aspect file did not select or retain the expected mode");
+        return 1;
+    }
     using ps2::gs::gpu::e_deinterlace_mode;
     using ps2::gs::gpu::e_field_method;
     using ps2::gs::gpu::parse_deinterlace_mode;
@@ -298,6 +358,15 @@ int main()
     display.m_pmode = 1u;
     display.m_dispfb[0] = 1ull << 9u;
     display.m_display[0] = (63ull << 32u) | (31ull << 44u);
+    int display_width = 0, display_height = 0;
+    if (!ee::c_ee_webgpu_bridge::display_dimensions(display, 2u,
+            display_width, display_height) || display_width != 64 || display_height != 32 ||
+        ee::c_ee_webgpu_bridge::display_dimensions(display, 0u,
+            display_width, display_height) || display_width != 64 || display_height != 32)
+    {
+        fail("active native aspect dimensions did not match the scanout decoder");
+        return 1;
+    }
     std::vector<uint32_t> output;
     uint32_t width = 0u, height = 0u;
     if (!bridge.readback(display, 2u, output, width, height) ||

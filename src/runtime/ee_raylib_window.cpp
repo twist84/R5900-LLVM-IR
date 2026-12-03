@@ -6,6 +6,7 @@
 #include "ee_gs_presentation_probe.h"
 #include "ee_runtime_profile.h"
 #include "ps2_webgpu/gs/gpu/gpu.hpp"
+#include "ps2_webgpu/gs/gpu/native_viewport.hpp"
 
 #include <raylib.h>
 
@@ -14,11 +15,19 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <numeric>
 
 namespace ee
 {
 namespace
 {
+mips::s_framebuffer_size fit_window(int width, int height, int ratio_width, int ratio_height)
+{
+    const auto viewport = ps2::gs::gpu::window_viewport(width, height,
+        ratio_width, ratio_height, "native");
+    return {viewport.width, viewport.height};
+}
+
 void poll_controller(iop::c_hw& hardware)
 {
     int pad = 0;
@@ -73,7 +82,12 @@ bool c_ee_raylib_window::initialize()
         return true;
     }
 
-    if (!m_window.open(960, 720, "PlayStation 2 - native WebGPU",
+    constexpr int initial_height = 720;
+    const auto ratio = ps2::gs::gpu::display_ratio(0, 0,
+        ps2::gs::gpu::current_display_aspect(true));
+    const int initial_width = ps2::gs::gpu::aspect_width(initial_height, ratio);
+    m_window.set_display_aspect(ratio.width, ratio.height, &fit_window);
+    if (!m_window.open(initial_width, initial_height, "PlayStation 2 - native WebGPU",
             std::getenv("PS2_GS_PARENT_HWND")))
     {
         return false;
@@ -122,6 +136,18 @@ void c_ee_raylib_window::pump(c_ee_webgpu_bridge& bridge,
     }
 
     m_last_host_poll = now;
+    // Decode the same active display circuit as the renderer, without
+    // submitting GPU work or changing guest state. Retain the last valid
+    // native dimensions when the GS temporarily disables scanout.
+    const char* aspect = ps2::gs::gpu::current_display_aspect();
+    if (advanced)
+    {
+        (void)c_ee_webgpu_bridge::display_dimensions(registers, crt_mode,
+            m_display_width, m_display_height);
+    }
+    const auto ratio = ps2::gs::gpu::display_ratio(m_display_width, m_display_height, aspect);
+    const int divisor = std::gcd(ratio.width, ratio.height);
+    m_window.set_display_aspect(ratio.width / divisor, ratio.height / divisor, &fit_window);
     if (!m_window.sync_embedded_size())
     {
         m_closed = true;

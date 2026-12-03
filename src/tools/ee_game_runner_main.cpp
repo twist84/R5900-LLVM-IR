@@ -39,6 +39,7 @@
 #ifdef EE_ENABLE_WEBGPU
 #include "ee_webgpu_bridge.h"
 #include "ps2_webgpu/gs/gpu/gpu.hpp"
+#include "ps2_webgpu/gs/gpu/native_viewport.hpp"
 #endif
 #ifdef EE_ENABLE_RAYLIB_WINDOW
 #include "ee_raylib_window.h"
@@ -11578,6 +11579,10 @@ int main(int argc, char** argv)
         uint32_t width = 0u;
         uint32_t height = 0u;
         std::remove(gs_webgpu_snapshot_path);
+        const std::filesystem::path raw_path(gs_webgpu_snapshot_path);
+        const std::string display_path = (raw_path.parent_path() /
+            (raw_path.stem().string() + "-display" + raw_path.extension().string())).string();
+        std::remove(display_path.c_str());
         const bool readback_succeeded = webgpu_bridge.readback(
             hardware.gs_display_registers(), hardware.gs_crt_mode(),
             pixels, width, height);
@@ -11593,6 +11598,18 @@ int main(int argc, char** argv)
         {
             graphics_probe.record_file_written(
                 ee::e_ee_gs_capture_kind::gpu_display, true);
+            std::vector<uint32_t> display_pixels;
+            int display_width = 0;
+            const char* aspect = ps2::gs::gpu::current_display_aspect(true);
+            if (!ps2::gs::gpu::aspect_correct_pixels(pixels,
+                    static_cast<int>(width), static_cast<int>(height), aspect,
+                    display_pixels, display_width) ||
+                !write_gs_ppm(display_path.c_str(), display_pixels,
+                    static_cast<uint32_t>(display_width), height))
+            {
+                std::fprintf(stderr, "GS aspect-corrected snapshot unavailable: %s\n",
+                    display_path.c_str());
+            }
             std::printf(
                 "GS native WebGPU raster readback: %ux%u path=%s "
                 "draws=%llu (GPU-processed GS VRAM; not a present event)\n",
