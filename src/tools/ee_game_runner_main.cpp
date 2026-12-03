@@ -2889,6 +2889,61 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
         return 2;
     }
+    // Experimental independent entry overlay: only substitute the eight
+    // authenticated entry/owner pairs in the active patched library.
+    // Keep the canonical lookup, admission and all host service boundaries.
+    std::string independent_environment;
+    const char* independent_path = read_host_environment(
+        "PS2_EE_INDEPENDENT_LIBRARY", &independent_environment);
+    const bool independent_enabled = independent_path != nullptr &&
+        *independent_path != '\0';
+    c_native_module independent_module;
+    struct s_independent_entry
+    {
+        uint32_t m_pc;
+        uint32_t m_owner;
+        ee::t_ee_translated_entry m_original = nullptr;
+        ee::t_ee_translated_entry m_candidate = nullptr;
+        uint64_t m_invocations = 0u;
+    };
+    std::array<s_independent_entry, 8u> independent_entries{{
+        {0x00102d70u, 0x00102d70u},
+        {0x00102e24u, 0x00102d70u},
+        {0x00102e5cu, 0x00102d70u},
+        {0x00178de8u, 0x00178de8u},
+        {0x0019b1f0u, 0x0019b1f0u},
+        {0x0019b45cu, 0x0019b1f0u},
+        {0x001bd58cu, 0x001bcee0u},
+        {0x001c059cu, 0x001bfe50u}
+    }};
+    if (independent_enabled)
+    {
+        if (!patch_vsync.enabled() || !direct_dispatch || hot_expand_dir != nullptr ||
+            patch_resolve == nullptr || patch_owner_resolve == nullptr ||
+            !independent_module.open(independent_path) ||
+            independent_module.resolver() == nullptr ||
+            independent_module.owner_resolver() == nullptr)
+        {
+            std::fprintf(stderr, "EE independent entries require a patched direct-dispatch library and no live expansion\n");
+            return 2;
+        }
+        for (auto& selected : independent_entries)
+        {
+            selected.m_original = patch_resolve(selected.m_pc);
+            selected.m_candidate = independent_module.resolver()(selected.m_pc);
+            if (selected.m_original == nullptr || selected.m_candidate == nullptr ||
+                selected.m_original == selected.m_candidate ||
+                patch_owner_resolve(selected.m_pc, selected.m_original) != selected.m_owner ||
+                independent_module.owner_resolver()(selected.m_pc,
+                    selected.m_candidate) != selected.m_owner)
+            {
+                std::fprintf(stderr, "EE independent entry owner mismatch at %08x\n",
+                    selected.m_pc);
+                return 2;
+            }
+        }
+        std::printf("EE independent entries: 8 validated patched entry/owner pairs\n");
+    }
     ee::c_native_target_cache native_targets(direct_dispatch);
     uint64_t direct_dispatches = 0u;
     std::string successor_links_environment;
@@ -3790,6 +3845,11 @@ int main(int argc, char** argv)
             return 2;
         }
         runtime.m_timing_observer_user = &transfer_capture;
+    }
+    if (independent_enabled && (isolated_replay_enabled || transfer_capture_enabled))
+    {
+        std::fprintf(stderr, "EE independent entries cannot be combined with isolated replay or transfer capture\n");
+        return 2;
     }
     if (isolated_replay_enabled &&
         (transfer_capture_enabled || !direct_dispatch || native_resolve == nullptr ||
@@ -7133,7 +7193,38 @@ int main(int argc, char** argv)
             {
                 transfer_capture.begin(dispatched + 1u, runtime.m_guest_instruction_attempts);
             }
-            if (resolved != nullptr && isolated_replay_enabled &&
+            s_independent_entry* selected_entry = nullptr;
+            if (independent_enabled && patch_vsync.active() &&
+                native_resolve == patch_resolve && resolved != nullptr &&
+                cpu.m_pc == from_pc && !idle_armed && horizon_alu_slots == 0u &&
+                runtime.m_timing_observer == nullptr)
+            {
+                for (auto& selected : independent_entries)
+                {
+                    if (selected.m_pc == from_pc && selected.m_original == resolved)
+                    {
+                        selected_entry = &selected;
+                        break;
+                    }
+                }
+            }
+            if (selected_entry != nullptr)
+            {
+                // Count only an actual admitted invocation; a rejected
+                // interrupt admission must never appear as native coverage.
+                const auto result = ee::ee_dispatch_run_owned_with_invoke_inline(
+                    cpu, &runtime, [&](ee::s_ee_cpu_state* state, ee::s_ee_runtime* context)
+                    {
+                        ++selected_entry->m_invocations;
+                        return selected_entry->m_candidate(state, context);
+                    });
+                reason = result.exit_reason;
+                count = result.dispatch_count;
+                out_pc = result.guest_pc;
+                status = static_cast<uint32_t>(result.status);
+                direct_dispatches += count;
+            }
+            else if (resolved != nullptr && isolated_replay_enabled &&
                 patch_vsync.active() && cpu.m_pc == from_pc && !idle_armed &&
                 isolated_replay.wants(from_pc, native_owner_resolve(from_pc, resolved)))
             {
@@ -11666,6 +11757,15 @@ int main(int argc, char** argv)
         }
     }
 
+    if (independent_enabled)
+    {
+        for (const auto& selected : independent_entries)
+        {
+            std::printf("EE independent entry: pc=%08x owner=%08x invocations=%llu\n",
+                selected.m_pc, selected.m_owner,
+                static_cast<unsigned long long>(selected.m_invocations));
+        }
+    }
     if (successor_links)
     {
         std::printf("EE successor link hits: %llu\n",
