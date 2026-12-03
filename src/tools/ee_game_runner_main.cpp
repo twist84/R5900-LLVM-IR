@@ -3683,9 +3683,20 @@ int main(int argc, char** argv)
         "PS2_SPU2_CLOCK_FAST_PATH", &spu2_clock_fast_path_environment);
     const bool spu2_clock_fast_path = spu2_clock_fast_path_value != nullptr &&
         std::strcmp(spu2_clock_fast_path_value, "1") == 0;
+    std::string spu2_phase_clock_environment;
+    const char* spu2_phase_clock_value = read_host_environment(
+        "PS2_SPU2_PHASE_CLOCK", &spu2_phase_clock_environment);
+    const bool spu2_phase_clock = spu2_phase_clock_value != nullptr &&
+        std::strcmp(spu2_phase_clock_value, "1") == 0;
+    if (spu2_phase_clock && spu2_clock_fast_path)
+    {
+        std::fprintf(stderr, "SPU2 phase clock and block clock experiments are mutually exclusive\n");
+        return 1;
+    }
     if (iop_kernel != nullptr)
     {
         iop_kernel->hardware().enable_spu2_clock_fast_path(spu2_clock_fast_path);
+        iop_kernel->hardware().enable_spu2_phase_clock(spu2_phase_clock);
         iop_kernel->hardware().enable_spu2_audio_profile(audio_profile_enabled);
         iop_kernel->hardware().enable_spu2_effect_fast_path(effect_fast_path_enabled);
         std::printf("IOP SPU2 effect fast path: %s\n",
@@ -12003,6 +12014,11 @@ int main(int argc, char** argv)
     {
         const auto& spu2 = iop_kernel->hardware().spu2();
         spu2.report_audio_profile();
+        if (spu2.phase_clock_enabled())
+        {
+            std::printf("IOP SPU2 phase clock: enabled=1 advances=%llu\n",
+                static_cast<unsigned long long>(spu2.phase_clock_advances()));
+        }
         std::printf("IOP SPU2 clock fast path: enabled=%u advances=%llu\n",
             spu2.clock_fast_path_enabled() ? 1u : 0u,
             static_cast<unsigned long long>(spu2.clock_fast_advances()));

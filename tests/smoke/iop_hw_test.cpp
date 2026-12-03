@@ -218,24 +218,30 @@ bool test_timer5_free_running_clock()
     return true;
 }
 
-bool test_spu2_clock_fast_path()
+bool test_spu2_clock_fast_path(bool phase_clock = false)
 {
     constexpr uint32_t base = iop::c_spu2::k_base;
     constexpr uint32_t period = iop::c_spu2::k_cycles_per_sample;
     iop::c_spu2 reference;
     iop::c_spu2 fast;
-    fast.enable_clock_fast_path(true);
+    fast.enable_clock_fast_path(!phase_clock);
+    fast.enable_phase_clock(phase_clock);
     const auto advance = [&](uint32_t cycles)
     {
         const uint64_t before = reference.clock_cycles();
         const uint64_t old_fast = fast.clock_fast_advances();
+        const uint64_t old_phase = fast.phase_clock_advances();
+        const uint32_t before_phase = reference.sample_phase();
         const uint32_t expected_irq = reference.advance_cycles(cycles);
         const uint32_t actual_irq = fast.advance_cycles(cycles);
         const uint64_t after = reference.clock_cycles();
         const bool eligible = reference.clock_active() &&
             ((before ^ after) >> 8u) == 0u;
         return actual_irq == expected_irq &&
-            fast.clock_fast_advances() == old_fast + (eligible ? 1u : 0u) &&
+            fast.clock_fast_advances() == old_fast + (!phase_clock && eligible ? 1u : 0u) &&
+            fast.phase_clock_advances() == old_phase +
+                (phase_clock && reference.clock_active() &&
+                    static_cast<uint64_t>(before_phase) + cycles < period ? 1u : 0u) &&
             fast.clock_cycles() == after &&
             fast.sample_phase() == reference.sample_phase() &&
             fast.elapsed_samples() == reference.elapsed_samples() &&
@@ -268,9 +274,24 @@ bool test_spu2_clock_fast_path()
             }
         }
     }
-    if (fast.clock_fast_advances() == 0u)
+    if ((phase_clock ? fast.phase_clock_advances() : fast.clock_fast_advances()) == 0u)
     {
         return false;
+    }
+    if (phase_clock)
+    {
+        // Disabling/re-enabling after a nonzero phase reconstructs the
+        // cache from the actual clock. No stale phase survives reset.
+        fast.enable_phase_clock(false);
+        if (fast.advance_cycles(37u) != reference.advance_cycles(37u))
+        {
+            return false;
+        }
+        fast.enable_phase_clock(true);
+        if (!advance(17u) || !advance(period))
+        {
+            return false;
+        }
     }
     reference.reset();
     fast.reset();
@@ -2307,6 +2328,7 @@ bool test_spu2_playback_irq()
         iop::c_spu2 reference;
         iop::c_spu2 cached;
         reference.enable_irq_deadline_cache(false);
+        cached.enable_phase_clock(true);
         constexpr uint32_t base = iop::c_spu2::k_base;
         constexpr uint32_t period = iop::c_spu2::k_cycles_per_sample;
         iop::c_spu2* models[] = {&reference, &cached};
@@ -3348,7 +3370,7 @@ int main()
     {
         return fail("SPU2 guest sample clock or IOP cycle ownership");
     }
-    if (!test_spu2_clock_fast_path())
+    if (!test_spu2_clock_fast_path() || !test_spu2_clock_fast_path(true))
     {
         return fail("SPU2 clock fast path changed sample or IRQ state");
     }
