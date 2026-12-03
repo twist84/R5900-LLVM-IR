@@ -153,6 +153,7 @@ public:
         result.m_pc = cpu.m_pc;
         result.m_callbacks = actual.m_callbacks;
         result.m_events = actual.m_count;
+        result.m_callback_log_saved = save_callbacks(result, actual);
         result.m_trace_complete = actual.complete(
             isolated_runtime.m_guest_instruction_attempts,
             runtime.m_guest_instruction_attempts);
@@ -194,19 +195,21 @@ public:
     bool finish() const
     {
         std::ofstream out(m_directory / "receipt.csv", std::ios::binary);
-        out << "entry,owner,dispatch,setup,events,callbacks,trace_complete,eligible,saved,"
+        out << "entry,owner,dispatch,setup,events,callbacks,callback_log_saved,trace_complete,eligible,saved,"
                "reason,pc,replay_callbacks,cpu,vu0,ram,scratch,tlb,runtime,trace,exit,exact\n";
         bool ok = true;
         for (const auto& r : m_results)
         {
             out << r.m_entry << ',' << r.m_owner << ',' << r.m_dispatch << ','
                 << r.m_setup << ',' << r.m_events << ',' << r.m_callbacks << ','
-                << r.m_trace_complete << ',' << r.m_eligible << ',' << r.m_saved << ','
+                << r.m_callback_log_saved << ',' << r.m_trace_complete << ','
+                << r.m_eligible << ',' << r.m_saved << ','
                 << r.m_reason << ',' << r.m_pc << ',' << r.m_replay_callbacks << ','
                 << r.m_cpu_equal << ',' << r.m_vu0_equal << ',' << r.m_ram_equal << ','
                 << r.m_scratch_equal << ',' << r.m_tlb_equal << ',' << r.m_runtime_equal << ','
                 << r.m_trace_equal << ',' << r.m_exit_equal << ',' << r.m_exact << '\n';
-            ok = ok && (!r.m_eligible || (r.m_saved && r.m_exact));
+            ok = ok && (!r.m_setup || r.m_callback_log_saved) &&
+                (!r.m_eligible || (r.m_saved && r.m_exact));
         }
         out.flush();
         return ok && out.good() && !m_results.empty();
@@ -225,6 +228,7 @@ private:
         uint32_t m_replay_callbacks = 0u;
         bool m_setup = false;
         bool m_trace_complete = false;
+        bool m_callback_log_saved = false;
         bool m_eligible = false;
         bool m_saved = false;
         bool m_cpu_equal = false;
@@ -249,12 +253,33 @@ private:
         bool operator==(const s_event&) const = default;
     };
 
+    struct s_callback_record
+    {
+        uint32_t m_kind;
+        uint32_t m_a;
+        uint32_t m_b;
+        uint32_t m_c;
+        uint64_t m_lo;
+        uint64_t m_hi;
+        uint32_t m_result;
+    };
+
     struct s_observer
     {
         std::array<s_event, k_trace_capacity> m_events{};
         uint32_t m_count = 0u;
         uint32_t m_callbacks = 0u;
+        std::array<s_callback_record, 1024u> m_callback_records{};
         bool m_overflow = false;
+
+        void record(s_callback_record record)
+        {
+            if (m_callbacks < m_callback_records.size())
+            {
+                m_callback_records[m_callbacks] = record;
+            }
+            ++m_callbacks;
+        }
 
         bool complete(uint64_t start, uint64_t end) const
         {
@@ -367,40 +392,53 @@ private:
         static bool read(void* user, uint32_t address, uint32_t width, s_ee_u128* value)
         {
             auto& self = *static_cast<s_callbacks*>(user);
-            ++self.m_observer.m_callbacks;
-            return self.m_forward && self.m_read(self.m_mmio_user, address, width, value);
+            const bool handled = self.m_forward &&
+                self.m_read(self.m_mmio_user, address, width, value);
+            const s_ee_u128 data = value != nullptr ? *value : s_ee_u128{};
+            self.m_observer.record({0u, address, width, 0u,
+                data.m_lo, data.m_hi, static_cast<uint32_t>(handled)});
+            return handled;
         }
 
         static bool write(void* user, uint32_t address, uint32_t width, const s_ee_u128* value)
         {
             auto& self = *static_cast<s_callbacks*>(user);
-            ++self.m_observer.m_callbacks;
-            return self.m_forward && self.m_write(self.m_mmio_user, address, width, value);
+            const s_ee_u128 data = value != nullptr ? *value : s_ee_u128{};
+            const bool handled = self.m_forward &&
+                self.m_write(self.m_mmio_user, address, width, value);
+            self.m_observer.record({1u, address, width, 0u,
+                data.m_lo, data.m_hi, static_cast<uint32_t>(handled)});
+            return handled;
         }
 
         static uint32_t sync(void* user, s_ee_cpu_state* cpu, s_ee_vu0_state* vu0,
             uint32_t mode, uint32_t pc)
         {
             auto& self = *static_cast<s_callbacks*>(user);
-            ++self.m_observer.m_callbacks;
-            return self.m_forward ? self.m_sync(self.m_vu0_user, cpu, vu0, mode, pc) : 1u;
+            const uint32_t result = self.m_forward ?
+                self.m_sync(self.m_vu0_user, cpu, vu0, mode, pc) : 1u;
+            self.m_observer.record({2u, mode, pc, 0u, 0u, 0u, result});
+            return result;
         }
 
         static uint32_t start(void* user, s_ee_cpu_state* cpu, s_ee_vu0_state* vu0,
             uint32_t mode, uint32_t pc)
         {
             auto& self = *static_cast<s_callbacks*>(user);
-            ++self.m_observer.m_callbacks;
-            return self.m_forward ? self.m_start(self.m_vu0_user, cpu, vu0, mode, pc) : 1u;
+            const uint32_t result = self.m_forward ?
+                self.m_start(self.m_vu0_user, cpu, vu0, mode, pc) : 1u;
+            self.m_observer.record({3u, mode, pc, 0u, 0u, 0u, result});
+            return result;
         }
 
         static uint32_t control(void* user, s_ee_cpu_state* cpu, s_ee_vu0_state* vu0,
             uint32_t reg, uint32_t value, uint32_t pc)
         {
             auto& self = *static_cast<s_callbacks*>(user);
-            ++self.m_observer.m_callbacks;
-            return self.m_forward ?
+            const uint32_t result = self.m_forward ?
                 self.m_control(self.m_control_user, cpu, vu0, reg, value, pc) : 1u;
+            self.m_observer.record({4u, reg, value, pc, 0u, 0u, result});
+            return result;
         }
     };
 
@@ -511,6 +549,24 @@ private:
         out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
         out.flush();
         return out.good();
+    }
+
+    bool save_callbacks(const s_result& r, const s_observer& observer) const
+    {
+        char name[40]{};
+        std::snprintf(name, sizeof(name), "callbacks-%08x.csv", r.m_entry);
+        std::ofstream out(m_directory / name, std::ios::binary);
+        out << "kind,a,b,c,lo,hi,result\n";
+        for (size_t i = 0u; i < observer.m_callbacks &&
+             i < observer.m_callback_records.size(); ++i)
+        {
+            const auto& record = observer.m_callback_records[i];
+            out << record.m_kind << ',' << record.m_a << ',' << record.m_b << ',' <<
+                record.m_c << ',' << record.m_lo << ',' << record.m_hi << ',' <<
+                record.m_result << '\n';
+        }
+        out.flush();
+        return out.good() && observer.m_callbacks <= observer.m_callback_records.size();
     }
 
     bool save_case(const s_result& r, const t_scalar_snapshot& before,
