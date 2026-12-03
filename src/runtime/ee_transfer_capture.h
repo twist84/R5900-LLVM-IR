@@ -19,8 +19,13 @@ class c_ee_transfer_capture
 public:
     static constexpr std::size_t k_max_rows = 262144u;
 
-    void begin(uint64_t attempts)
+    void begin(uint64_t dispatch, uint64_t attempts)
     {
+        if (m_first_seen == 0u)
+        {
+            m_first_seen = dispatch;
+        }
+        m_last_seen = dispatch;
         m_classifier.reset(false);
         m_start = attempts;
         m_last = attempts;
@@ -57,10 +62,20 @@ public:
     {
         m_armed = false;
         ++m_boundaries;
-        if (count != 1u || pc != out_pc || !m_observation_valid ||
-            attempts < m_start || attempts != m_last ||
-            m_native_events != attempts - m_start)
+        if (count == 0u)
         {
+            ++m_no_dispatch;
+            ++m_unverified;
+        }
+        else if (count != 1u || pc != out_pc)
+        {
+            ++m_boundary_mismatch;
+            ++m_unverified;
+        }
+        else if (!m_observation_valid || attempts < m_start || attempts != m_last ||
+            m_native_events != attempts - m_start || m_native_events == 0u)
+        {
+            ++m_observation_gap;
             ++m_unverified;
         }
         else if (const auto transfer = m_classifier.finish(pc, reason, status, count))
@@ -95,21 +110,26 @@ public:
         }
     }
 
-    bool write(FILE* file, uint64_t first, uint64_t last) const
+    bool write(FILE* file, uint64_t first, uint64_t last, uint32_t stride) const
     {
         bool ok = file != nullptr;
         if (ok)
         {
             ok = std::fprintf(file,
-                "ee_transfer_feedback_v1,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%zu\n"
+                "ee_transfer_feedback_v1,%llu,%llu,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%zu\n"
                 "entry,source_library,source_owner,source_pc,opcode,destination,target_library,target_owner,type,rs,rt,annulled,reason,status,count\n",
                 static_cast<unsigned long long>(first),
-                static_cast<unsigned long long>(last),
+                static_cast<unsigned long long>(last), stride,
+                static_cast<unsigned long long>(m_first_seen),
+                static_cast<unsigned long long>(m_last_seen),
                 static_cast<unsigned long long>(m_boundaries),
                 static_cast<unsigned long long>(m_classified),
                 static_cast<unsigned long long>(m_unclassified),
                 static_cast<unsigned long long>(m_unverified),
-                static_cast<unsigned long long>(m_overflow), m_rows.size()) >= 0;
+                static_cast<unsigned long long>(m_overflow),
+                static_cast<unsigned long long>(m_no_dispatch),
+                static_cast<unsigned long long>(m_boundary_mismatch),
+                static_cast<unsigned long long>(m_observation_gap), m_rows.size()) >= 0;
             for (const auto& [key, count] : m_rows)
             {
                 const auto& [entry, library, owner, pc, opcode, target,
@@ -136,6 +156,11 @@ private:
         uint32_t, uint32_t>;
     c_ee_terminal_transfer_feedback m_classifier;
     std::map<t_key, uint64_t> m_rows;
+    uint64_t m_first_seen = 0u;
+    uint64_t m_last_seen = 0u;
+    uint64_t m_no_dispatch = 0u;
+    uint64_t m_boundary_mismatch = 0u;
+    uint64_t m_observation_gap = 0u;
     uint64_t m_start = 0u;
     uint64_t m_last = 0u;
     uint64_t m_native_events = 0u;
