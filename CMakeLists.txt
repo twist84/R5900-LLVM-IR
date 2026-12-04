@@ -922,6 +922,14 @@ if(BUILD_TESTING)
         set_tests_properties(ee_webgpu_native_smoke_texture_upscale
             PROPERTIES SKIP_RETURN_CODE 77
             ENVIRONMENT "PS2_TEXTURE_UPSCALE=2")
+        add_test(NAME ee_webgpu_native_smoke_sprite_edges_1x COMMAND ee_webgpu_native_smoke 1)
+        set_tests_properties(ee_webgpu_native_smoke_sprite_edges_1x
+            PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "PS2_SCALE=1;PS2_TEXTURE_UPSCALE=0")
+        add_test(NAME ee_webgpu_native_smoke_sprite_edges_2x COMMAND ee_webgpu_native_smoke 2)
+        set_tests_properties(ee_webgpu_native_smoke_sprite_edges_2x
+            PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "PS2_SCALE=2;PS2_TEXTURE_UPSCALE=0")
         add_test(NAME ee_webgpu_native_smoke_tile8 COMMAND ee_webgpu_native_smoke)
         set_tests_properties(ee_webgpu_native_smoke_tile8
             PROPERTIES SKIP_RETURN_CODE 77

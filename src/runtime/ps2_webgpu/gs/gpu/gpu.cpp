@@ -3323,9 +3323,15 @@ void draw(const State &st, const Vertex *v, int count) {
     }
     case 6: {
         const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]);
-        minx = std::max(scax0, static_cast<int>(std::ceil(std::min(x0, x1))));
+        // Textured sprites can cover a leading fractional pixel at higher
+        // scales. Bin conservatively; the shader retains integer coverage
+        // for pixel-snapped axes and clips the other axes per sample.
+        const bool fractional = g_scale > 1u && (flags & 2u);
+        minx = std::max(scax0, fractional ? first(std::min(x0, x1)) :
+            static_cast<int>(std::ceil(std::min(x0, x1))));
         maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) - 1);
-        miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
+        miny = std::max(scay0, fractional ? first(std::min(y0, y1)) :
+            static_cast<int>(std::ceil(std::min(y0, y1))));
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
         rec[1] = 1;
         rec[4] = f2u(x0);
