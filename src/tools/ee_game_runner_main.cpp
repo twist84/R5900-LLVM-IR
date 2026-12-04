@@ -2902,6 +2902,7 @@ int main(int argc, char** argv)
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     ee::c_ee_live_jit live_jit;
     ee::c_ee_live_jit patch_jit;
+    ee::c_ee_live_jit original_patch_jit;
     std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
@@ -2921,13 +2922,15 @@ int main(int argc, char** argv)
         std::string magic, trailing;
         uint32_t count = 0u;
         if (!(inventory >> magic >> count) ||
-            (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2") ||
+            (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2" &&
+             magic != "EE_PATCH_JIT_V3") ||
             count == 0u || count > 128u)
         {
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
             return 2;
         }
-        const bool expanded_inventory = magic == "EE_PATCH_JIT_V2";
+        const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
+        const bool expanded_inventory = magic == "EE_PATCH_JIT_V2" || paired_inventory;
         std::set<uint32_t> covered;
         uint32_t previous = 0u;
         for (uint32_t i = 0u; i < count; ++i)
@@ -2941,12 +2944,13 @@ int main(int argc, char** argv)
             previous = entry;
             uint32_t original_owner = entry;
             std::set<uint32_t> new_blocks;
+            uint32_t paired = 0u;
             if (expanded_inventory)
             {
                 uint32_t new_count = 0u;
                 if (!(inventory >> original_owner >> new_count) ||
                     (original_owner != 0u && original_owner != entry) ||
-                    new_count > 128u || (original_owner == 0u && new_count != 1u))
+                    new_count > 128u || (original_owner == 0u && new_count == 0u))
                 {
                     std::fprintf(stderr, "EE patch JIT expansion inventory rejected\n");
                     return 2;
@@ -2961,7 +2965,14 @@ int main(int argc, char** argv)
                         return 2;
                     }
                 }
-                if ((original_owner == 0u && !new_blocks.contains(entry)) ||
+                if (paired_inventory && (!(inventory >> paired) || paired > 1u))
+                {
+                    std::fprintf(stderr, "EE patch JIT paired inventory rejected\n");
+                    return 2;
+                }
+                if ((paired && original_owner != 0u) ||
+                    (original_owner == 0u && (!new_blocks.contains(entry) ||
+                                             (!paired && new_blocks.size() != 1u))) ||
                     (original_owner != 0u && new_blocks.contains(entry)))
                 {
                     std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
@@ -2971,6 +2982,46 @@ int main(int argc, char** argv)
             char name[32]{};
             std::snprintf(name, sizeof(name), "owner-%08x", entry);
             bool changed = false;
+            std::set<uint32_t> original_words, projected_words;
+            if (paired)
+            {
+                if (!original_patch_jit.active() && !original_patch_jit.open(jit_library, failure))
+                {
+                    std::fprintf(stderr, "EE patch JIT original session refused: %s\n", failure.c_str());
+                    return 2;
+                }
+                std::set<uint32_t> seen_original_blocks;
+                const auto read_original = [&](uint32_t pc, uint32_t& word)
+                {
+                    if (!image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                        memory->read32(pc) != word)
+                    {
+                        return false;
+                    }
+                    original_words.insert(pc);
+                    return true;
+                };
+                const auto refused_original = [&](uint32_t pc)
+                {
+                    if (!new_blocks.contains(pc) || native_resolve(pc) != nullptr)
+                    {
+                        return true;
+                    }
+                    seen_original_blocks.insert(pc);
+                    return false;
+                };
+                char original_name[32]{};
+                std::snprintf(original_name, sizeof(original_name), "original-%08x", entry);
+                if (!original_patch_jit.admit(folder / original_name / "plan.txt", entry,
+                        read_original, refused_original, failure) ||
+                    seen_original_blocks != new_blocks)
+                {
+                    std::fprintf(stderr, "EE patch JIT original owner %08x refused: %s\n",
+                                 entry, failure.c_str());
+                    return 2;
+                }
+            }
             const auto projected_word = [&](uint32_t pc, uint32_t& word)
             {
                 if (!image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
@@ -2978,6 +3029,10 @@ int main(int argc, char** argv)
                     memory->read32(pc) != word)
                 {
                     return false;
+                }
+                if (paired)
+                {
+                    projected_words.insert(pc);
                 }
                 const uint32_t old = word;
                 if (!patch_vsync.project_replacement_instruction(pc, word))
@@ -3016,8 +3071,8 @@ int main(int argc, char** argv)
                 return false;
             };
             if (!patch_jit.admit(folder / name / "plan.txt", entry,
-                    projected_word, refused_owner, failure) || !changed ||
-                seen_new_blocks != new_blocks)
+                    projected_word, refused_owner, failure) || (!changed && !paired) ||
+                seen_new_blocks != new_blocks || (paired && original_words != projected_words))
             {
                 std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
                 return 2;
@@ -7402,6 +7457,26 @@ int main(int argc, char** argv)
                 else if (resolved != nullptr && patch_jit_replaced_targets.contains(resolved))
                 {
                     std::fprintf(stderr, "EE patch JIT missing replacement block at 0x%08x\n", from_pc);
+                    return 1;
+                }
+            }
+            if (resolved == nullptr && patch_jit_enabled && !patch_vsync.active() &&
+                original_patch_jit.active())
+            {
+                const auto read_original_word = [&](uint32_t pc, uint32_t& word)
+                {
+                    uint32_t expected = 0u;
+                    if (!read_active_instruction(pc, &expected) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+                    {
+                        return false;
+                    }
+                    word = memory->read32(pc);
+                    return word == expected;
+                };
+                if (!original_patch_jit.resolve(from_pc, read_original_word, resolved))
+                {
+                    std::fprintf(stderr, "EE patch JIT original code identity changed at 0x%08x\n", from_pc);
                     return 1;
                 }
             }
