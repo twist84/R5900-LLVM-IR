@@ -3242,6 +3242,22 @@ int main(int argc, char** argv)
         std::printf("GS host presentation policy: interval=%u adaptive=%u\n",
             present_interval, adaptive_present);
     }
+    // Host-only 250 ms performance intervals, using the exact counters
+    // and cadence of the F5 overlay. No additional clock polls.
+    std::unique_ptr<FILE, decltype(&std::fclose)> performance_report(nullptr, &std::fclose);
+    if (gs_webgpu_window && report_path != nullptr)
+    {
+        const std::string path = std::string(report_path) + ".performance.csv";
+        performance_report.reset(open_host_file(path.c_str(), "wb"));
+        if (!performance_report || !raylib_window.set_performance_report(performance_report.get()))
+        {
+            std::fprintf(stderr, "EE performance sample report unavailable: %s\n", path.c_str());
+        }
+        else
+        {
+            std::printf("EE performance sample report: %s (250 ms minimum interval)\n", path.c_str());
+        }
+    }
     raylib_window.configure_presentation(present_interval, adaptive_present != 0u);
     if (gs_webgpu_window && !raylib_window.initialize())
     {

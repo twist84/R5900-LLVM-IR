@@ -210,13 +210,13 @@ void c_ee_raylib_window::pump(c_ee_webgpu_bridge& bridge,
         return;
     }
 
-    if (m_performance_overlay.visible())
+    if (m_performance_overlay.visible() || m_performance_overlay.recording())
     {
         auto current = counters;
         current.m_crt_mode = crt_mode;
         current.m_fields = field_count;
         current.m_presentations = m_presentations;
-        if (m_performance_overlay.sample(now, current))
+        if (m_performance_overlay.sample(now, current) && m_performance_overlay.visible())
         {
             ps2::gs::gpu::set_performance_overlay(&m_performance_overlay.text());
         }

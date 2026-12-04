@@ -30,6 +30,10 @@ public:
         m_present_policy.configure(interval, adaptive);
     }
     bool closed() const { return m_closed; }
+    bool set_performance_report(std::FILE* report)
+    {
+        return m_performance_overlay.set_report(report);
+    }
     void pump(c_ee_webgpu_bridge& bridge,
         const s_ee_gs_display_registers& registers,
         uint32_t crt_mode, uint64_t field_count,

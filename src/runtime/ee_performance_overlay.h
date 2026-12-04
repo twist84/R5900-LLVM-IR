@@ -107,10 +107,38 @@ public:
     bool visible() const { return m_visible; }
     const s_ee_overlay_text& text() const { return m_text; }
 
+    // The caller owns the report file for the duration of the window.
+    // Collection continues even when the performance overlay is hidden.
+    bool set_report(std::FILE* report)
+    {
+        m_report = nullptr;
+        m_have_baseline = false;
+        m_have_origin = false;
+        if (report == nullptr)
+        {
+            return false;
+        }
+        if (std::fputs("start_s,end_s,interval_s,start_dispatch,end_dispatch,start_field,end_field,"
+                       "guest_hz,present_fps,nominal_hz,speed_percent,target_speed_percent,"
+                       "ee_instructions_per_s,dispatches_per_s,gs_draws_per_s,"
+                       "clock_available,cpu_profile_enabled,ee_host_percent,iop_host_percent,crt_mode\n",
+                       report) < 0 || std::fflush(report) != 0)
+        {
+            return false;
+        }
+        m_report = report;
+        return true;
+    }
+
+    bool recording() const { return m_report != nullptr; }
+
     void toggle()
     {
         m_visible = !m_visible;
-        m_have_baseline = false;
+        if (!recording())
+        {
+            m_have_baseline = false;
+        }
         m_text = {};
         if (m_visible)
         {
@@ -123,9 +151,14 @@ public:
     // nonmonotonic host time, establish a new baseline rather than wrap.
     bool sample(double now, const s_ee_performance_counters& current)
     {
-        if (!m_visible || !std::isfinite(now))
+        if ((!m_visible && !recording()) || !std::isfinite(now))
         {
             return false;
+        }
+        if (!m_have_origin)
+        {
+            m_origin = now;
+            m_have_origin = true;
         }
         const auto& old = m_previous;
         if (!m_have_baseline || now < m_time ||
@@ -151,11 +184,51 @@ public:
             return false;
         }
 
+        const double speed = current.m_clock_available ?
+            (current.m_cycles - old.m_cycles) * 100.0 / (294912000.0 * dt) : 0.0;
+        const double nominal_hz = current.m_crt_mode == 2u ? 60000.0 / 1001.0 :
+            (current.m_crt_mode == 3u ? 50.0 : 0.0);
+        const double presents = (current.m_presentations - old.m_presentations) / dt;
+        const double fields = (current.m_fields - old.m_fields) / dt;
+        const double instructions = (current.m_instructions - old.m_instructions) / dt;
+        const double dispatches = (current.m_dispatches - old.m_dispatches) / dt;
+        const double draws = (current.m_draws - old.m_draws) / dt;
+        const double ee_host = current.m_profile_enabled ?
+            (current.m_ee_host_ns - old.m_ee_host_ns) / (dt * 1e7) : 0.0;
+        const double iop_host = current.m_profile_enabled ?
+            (current.m_iop_host_ns - old.m_iop_host_ns) / (dt * 1e7) : 0.0;
+
+        if (recording())
+        {
+            if (std::fprintf(m_report,
+                    "%.6f,%.6f,%.6f,%llu,%llu,%llu,%llu,"
+                    "%.6f,%.6f,%.6f,%.6f,%u,%.6f,%.6f,%.6f,%u,%u,%.6f,%.6f,%u\n",
+                    m_time - m_origin, now - m_origin, dt,
+                    static_cast<unsigned long long>(old.m_dispatches),
+                    static_cast<unsigned long long>(current.m_dispatches),
+                    static_cast<unsigned long long>(old.m_fields),
+                    static_cast<unsigned long long>(current.m_fields),
+                    fields, presents, nominal_hz, speed, current.m_target_speed,
+                    instructions, dispatches, draws,
+                    current.m_clock_available ? 1u : 0u,
+                    current.m_profile_enabled ? 1u : 0u,
+                    ee_host, iop_host, current.m_crt_mode) < 0 ||
+                std::fflush(m_report) != 0)
+            {
+                std::fprintf(stderr, "EE performance sample write failed; recording disabled\n");
+                m_report = nullptr;
+            }
+        }
+        if (!m_visible)
+        {
+            m_previous = current;
+            m_time = now;
+            return false;
+        }
+
         char line[64]{};
         if (current.m_clock_available)
         {
-            const double speed = (current.m_cycles - old.m_cycles) * 100.0 /
-                (294912000.0 * dt);
             if (current.m_target_speed == 0u)
             {
                 std::snprintf(line, sizeof(line), "SPEED    %8.1f%% / UNLIMITED", speed);
@@ -171,10 +244,6 @@ public:
             std::snprintf(line, sizeof(line), "SPEED    UNAVAILABLE");
         }
         m_text.set_line(1u, line);
-        const double nominal_hz = current.m_crt_mode == 2u ? 60000.0 / 1001.0 :
-            (current.m_crt_mode == 3u ? 50.0 : 0.0);
-        const double presents = (current.m_presentations - old.m_presentations) / dt;
-        const double fields = (current.m_fields - old.m_fields) / dt;
         if (nominal_hz > 0.0)
         {
             std::snprintf(line, sizeof(line), "PRESENT  %8.1f / %5.2f FPS", presents, nominal_hz);
@@ -189,20 +258,19 @@ public:
         }
         m_text.set_line(3u, line);
         std::snprintf(line, sizeof(line), "EE       %8.1f M INST/S",
-            (current.m_instructions - old.m_instructions) / (dt * 1e6));
+            instructions / 1e6);
         m_text.set_line(4u, line);
         std::snprintf(line, sizeof(line), "DISPATCH %8.1f K/S",
-            (current.m_dispatches - old.m_dispatches) / (dt * 1e3));
+            dispatches / 1e3);
         m_text.set_line(5u, line);
         std::snprintf(line, sizeof(line), "GS       %8.1f K DRAWS/S",
-            (current.m_draws - old.m_draws) / (dt * 1e3));
+            draws / 1e3);
         m_text.set_line(6u, line);
         if (current.m_profile_enabled)
         {
             // Completed exclusive runner-thread scopes, not total CPU/GPU usage.
             std::snprintf(line, sizeof(line), "EE HOST  %8.1f%% IOP %5.1f%%",
-                (current.m_ee_host_ns - old.m_ee_host_ns) / (dt * 1e7),
-                (current.m_iop_host_ns - old.m_iop_host_ns) / (dt * 1e7));
+                ee_host, iop_host);
         }
         else
         {
@@ -215,6 +283,9 @@ public:
     }
 
 private:
+    std::FILE* m_report = nullptr;
+    bool m_have_origin = false;
+    double m_origin = 0.0;
     bool m_visible = false;
     bool m_have_baseline = false;
     double m_time = 0.0;
