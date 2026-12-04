@@ -20,6 +20,7 @@
 #include "ee_execution_horizon.h"
 #include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
+#include "ee_live_jit.h"
 #include "ee_patch_vsync.h"
 #include "ee_data_patch_vsync.h"
 #include "ee_kernel_thread_status.h"
@@ -73,6 +74,8 @@
 #include <cerrno>
 #include <cctype>
 #include <chrono>
+#include <charconv>
+#include <map>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -564,19 +567,23 @@ struct c_native_module
 // A response of "overlay=<path>" names a small library holding ONLY the newly
 // translated functions. The runner keeps the current module loaded and adds
 // the overlay behind it, instead of swapping in a full relinked library.
+template<typename t_poll>
 bool request_hot_expand(
     const std::filesystem::path& directory,
     uint32_t sequence,
     uint32_t pc,
     std::filesystem::path* library,
     bool* overlay,
-    std::string* failure)
+    bool* jit,
+    std::string* failure,
+    t_poll&& poll_host)
 {
-    if (library == nullptr || overlay == nullptr || failure == nullptr)
+    if (library == nullptr || overlay == nullptr || jit == nullptr || failure == nullptr)
     {
         return false;
     }
     *overlay = false;
+    *jit = false;
     const std::string key = std::to_string(sequence);
     const std::filesystem::path request = directory / ("request-" + key + ".txt");
     const std::filesystem::path pending = directory / ("request-" + key + ".tmp");
@@ -619,6 +626,9 @@ bool request_hot_expand(
         std::chrono::minutes(30);
     while (std::chrono::steady_clock::now() < deadline)
     {
+        // The embedded HWND must keep servicing its Win32 event queue
+        // while the guest is stopped at this atomic dispatch boundary.
+        poll_host();
         std::ifstream input(response, std::ios::binary);
         if (input)
         {
@@ -642,6 +652,12 @@ bool request_hot_expand(
             {
                 *overlay = true;
                 result.erase(0, overlay_prefix.size());
+            }
+            static const std::string jit_prefix = "jit=";
+            if (result.compare(0, jit_prefix.size(), jit_prefix) == 0)
+            {
+                *jit = true;
+                result.erase(0, jit_prefix.size());
             }
             *library = std::filesystem::path(result);
             if (!library->is_absolute() ||
@@ -1148,6 +1164,9 @@ void usage(const char* program)
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
         "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
         "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
+        "  --patch-vsync-jit=DIR  Authenticated session-local patch JIT plans\n"
+        "  --patch-aot-overlay=DIR  Authenticated private sparse AOT libraries\n"
+        "  --patch-jit-toggle-field=N  Toggle reversible immediate patches at VBlank N (N >= 2)\n"
         "  --patch-data-vsync-plan=FILE  Experimental timing-1 RAM-only PNACH plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
         "  --memcard-discard-writes Keep card writes in memory for this replay\n"
@@ -1966,6 +1985,13 @@ int main(int argc, char** argv)
     const char* hot_expand_dir = nullptr;
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
+    const char* patch_vsync_jit_path = nullptr;
+    const char* patch_aot_overlay_path = nullptr;
+    const char* live_patch_control_path = nullptr;
+    bool live_patch_control_ram = false;
+    bool live_group_control = false;
+    std::vector<uint32_t> patch_toggle_fields;
+    std::vector<uint32_t> data_patch_toggle_fields;
     const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
@@ -2177,6 +2203,71 @@ int main(int argc, char** argv)
                 return 2;
             }
             patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-live-code-control=") ||
+            argument.starts_with("--patch-live-ram-control=") ||
+            argument.starts_with("--patch-live-group-control="))
+        {
+            const size_t prefix = argument.find('=') + 1u;
+            if (argument.size() == prefix || live_patch_control_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate live patch control\n");
+                return 2;
+            }
+            live_patch_control_ram = argument.starts_with("--patch-live-ram-control=");
+            live_group_control = argument.starts_with("--patch-live-group-control=");
+            live_patch_control_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-jit-toggle-field="))
+        {
+            constexpr size_t prefix = sizeof("--patch-jit-toggle-field=") - 1u;
+            uint32_t field = 0u;
+            if (!parse_u32(argv[i] + prefix, &field) || field < 2u ||
+                patch_toggle_fields.size() >= 64u ||
+                (!patch_toggle_fields.empty() && field <= patch_toggle_fields.back()))
+            {
+                std::fprintf(stderr, "invalid or unordered patch JIT toggle field\n");
+                return 2;
+            }
+            patch_toggle_fields.push_back(field);
+            continue;
+        }
+        if (argument.starts_with("--patch-data-toggle-field="))
+        {
+            constexpr size_t prefix = sizeof("--patch-data-toggle-field=") - 1u;
+            uint32_t field = 0u;
+            if (!parse_u32(argv[i] + prefix, &field) || field < 2u ||
+                data_patch_toggle_fields.size() >= 64u ||
+                (!data_patch_toggle_fields.empty() && field <= data_patch_toggle_fields.back()))
+            {
+                std::fprintf(stderr, "invalid or unordered RAM patch toggle field\n");
+                return 2;
+            }
+            data_patch_toggle_fields.push_back(field);
+            continue;
+        }
+        if (argument.starts_with("--patch-aot-overlay="))
+        {
+            constexpr size_t prefix = sizeof("--patch-aot-overlay=") - 1u;
+            if (argument.size() == prefix || patch_aot_overlay_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate sparse AOT overlay directory\n");
+                return 2;
+            }
+            patch_aot_overlay_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-jit="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-jit=") - 1u;
+            if (argument.size() == prefix || patch_vsync_jit_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync JIT directory\n");
+                return 2;
+            }
+            patch_vsync_jit_path = argv[i] + prefix;
             continue;
         }
         if (argument.starts_with("--patch-vsync-library="))
@@ -2438,22 +2529,63 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
+    const bool patch_aot_enabled = patch_aot_overlay_path != nullptr;
+    if (patch_aot_enabled && (!patch_jit_enabled || hot_expand_dir != nullptr ||
+                              patch_data_vsync_plan_path != nullptr))
+    {
+        std::fprintf(stderr, "sparse AOT requires isolated executable patch plans\n");
+        return 2;
+    }
+    const bool live_code_control = live_patch_control_path != nullptr && !live_patch_control_ram && !live_group_control;
+    const bool live_ram_control = live_patch_control_path != nullptr && live_patch_control_ram;
+    if (live_patch_control_path != nullptr)
+    {
+        const std::filesystem::path folder(live_patch_control_path);
+        std::error_code error;
+        if (!folder.is_absolute() || !std::filesystem::is_directory(folder, error) || error ||
+            std::filesystem::exists(folder / "ack-0.txt", error) || error ||
+            !patch_toggle_fields.empty() || !data_patch_toggle_fields.empty() ||
+            hot_expand_dir != nullptr || !patch_jit_enabled ||
+            (live_code_control && patch_data_vsync_plan_path != nullptr) ||
+            (live_ram_control && patch_data_vsync_plan_path == nullptr))
+        {
+            std::fprintf(stderr, "live patch control requires a fresh isolated session and compatible patch plan\n");
+            return 2;
+        }
+    }
+    if (!patch_toggle_fields.empty() && (!patch_jit_enabled ||
+        patch_data_vsync_plan_path != nullptr || hot_expand_dir != nullptr))
+    {
+        std::fprintf(stderr, "EE patch JIT toggling requires executable-only isolated JIT\n");
+        return 2;
+    }
+    if (!data_patch_toggle_fields.empty() &&
+        (patch_data_vsync_plan_path == nullptr || !patch_toggle_fields.empty() ||
+         hot_expand_dir != nullptr))
+    {
+        std::fprintf(stderr, "RAM patch toggling requires a data plan, fixed executable generation and no hot expansion\n");
+        return 2;
+    }
     if (patch_data_vsync_plan_path != nullptr &&
-        (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr ||
-         override_entry))
+        (!hle_startup || !compatibility_clock ||
+         (hot_expand_dir != nullptr && !patch_jit_enabled) || override_entry))
     {
         std::fprintf(stderr, "EE data patch VSync requires HLE compatibility clock, original entry, "
             "no hot expansion\n");
         return 2;
     }
 
-    if ((patch_vsync_plan_path == nullptr) != (patch_vsync_library_path == nullptr) ||
+    if ((patch_vsync_plan_path == nullptr) !=
+            (patch_vsync_library_path == nullptr && !patch_jit_enabled) ||
+        (patch_jit_enabled && patch_vsync_library_path != nullptr) ||
         (patch_vsync_plan_path != nullptr &&
-            (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
+            (!hle_startup || !compatibility_clock ||
+             (hot_expand_dir != nullptr && !patch_jit_enabled) || override_entry)))
     {
         std::fprintf(stderr,
             "EE patch VSync pilot requires both plan/library, HLE compatibility clock, "
-            "original ELF entry and no hot expansion\n");
+            "original ELF entry and native JIT-only hot expansion\n");
         return 2;
     }
 
@@ -2817,7 +2949,8 @@ int main(int argc, char** argv)
     if (patch_vsync_plan_path != nullptr)
     {
         std::error_code path_error;
-        if (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error)
+        if (!patch_jit_enabled &&
+            (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error))
         {
             std::fprintf(stderr, "EE patch VSync requires distinct original and patched libraries\n");
             return 2;
@@ -2838,13 +2971,55 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch VSync plan rejected (format or original ELF/RAM mismatch)\n");
             return 2;
         }
-        if (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr)
+        if (!patch_jit_enabled &&
+            (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr))
         {
             std::fprintf(stderr, "EE patch VSync candidate library load/entry failed\n");
             return 2;
         }
         std::printf("EE patch VSync: %zu executable words prepared (original active)\n",
                     patch_vsync.word_count());
+    }
+
+    uint32_t live_group_allowed = 0u;
+    uint32_t live_group_enabled = 0u;
+    if (live_group_control)
+    {
+        const std::filesystem::path folder(live_patch_control_path);
+        std::error_code error;
+        const auto path = folder / "group-plan.txt";
+        const auto size = std::filesystem::file_size(path, error);
+        std::ifstream input(path, std::ios::binary);
+        std::string magic, trailing;
+        std::map<uint32_t, uint32_t> code_groups, ram_groups;
+        uint32_t seen_bits = 0u;
+        const auto read_groups = [&](std::map<uint32_t, uint32_t>& groups)
+        {
+            uint32_t count = 0u;
+            if (!(input >> count) || count > 4096u)
+            {
+                return false;
+            }
+            for (uint32_t index = 0u; index < count; ++index)
+            {
+                uint32_t pc = 0u, bit = 0u;
+                if (!(input >> pc >> bit) || bit == 0u || (bit & (bit - 1u)) != 0u ||
+                    (bit & ~live_group_allowed) != 0u || !groups.emplace(pc, bit).second)
+                {
+                    return false;
+                }
+                seen_bits |= bit;
+            }
+            return true;
+        };
+        if (error || size > 262144u || !(input >> magic >> live_group_allowed) ||
+            magic != "EE_PATCH_GROUPS_V1" || !read_groups(code_groups) ||
+            !read_groups(ram_groups) || (input >> trailing) || seen_bits != live_group_allowed ||
+            !patch_vsync.configure_groups(code_groups) || !data_patch_vsync.configure_groups(ram_groups))
+        {
+            std::fprintf(stderr, "EE live patch group plan rejected\n");
+            return 2;
+        }
     }
 
     c_native_module module;
@@ -2873,6 +3048,281 @@ int main(int argc, char** argv)
     const bool direct_dispatch = direct_dispatch_setting != nullptr &&
         std::strcmp(direct_dispatch_setting, "1") == 0;
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
+    ee::c_ee_live_jit live_jit;
+    ee::c_ee_live_jit patch_jit;
+    ee::c_ee_live_jit original_patch_jit;
+    std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
+    std::unordered_set<uint32_t> patch_jit_reserved_words;
+    std::unordered_map<uint32_t, uint32_t> patch_dispatch_groups;
+    std::string jit_library_environment;
+    const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
+    if (patch_jit_enabled)
+    {
+        std::string failure;
+        const auto admission_started = std::chrono::steady_clock::now();
+        const auto open_patch_arm = [&](ee::c_ee_live_jit& arm, const char* name)
+        {
+            if (!patch_aot_enabled)
+            {
+                return jit_library != nullptr && *jit_library != '\0' &&
+                    arm.open(jit_library, failure);
+            }
+#if defined(_WIN32)
+            constexpr const char* suffix = ".dll";
+#elif defined(__APPLE__)
+            constexpr const char* suffix = ".dylib";
+#else
+            constexpr const char* suffix = ".so";
+#endif
+            return arm.open_overlay(std::filesystem::path(patch_aot_overlay_path) /
+                (std::string(name) + suffix), failure);
+        };
+        if (native_resolve == nullptr || module.owner_resolver() == nullptr ||
+            !open_patch_arm(patch_jit, "projected"))
+        {
+            std::fprintf(stderr, "EE patch JIT initialization refused: %s\n", failure.c_str());
+            return 2;
+        }
+        // All replacements are materialized before the first guest instruction.
+        // No patched RAM or dispatch target is visible until VBlank activation.
+        const std::filesystem::path folder(patch_vsync_jit_path);
+        std::ifstream inventory(folder / "inventory.txt", std::ios::binary);
+        std::string magic, trailing;
+        uint32_t count = 0u;
+        if (!(inventory >> magic >> count) ||
+            (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2" &&
+             magic != "EE_PATCH_JIT_V3") ||
+            count == 0u || count > 128u)
+        {
+            std::fprintf(stderr, "EE patch JIT inventory rejected\n");
+            return 2;
+        }
+        if ((!patch_toggle_fields.empty() || live_code_control) &&
+            ((magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V3") ||
+             !patch_vsync.reversible_immediates()))
+        {
+            std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 or paired V3 ownership\n");
+            return 2;
+        }
+        const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
+        const bool expanded_inventory = magic == "EE_PATCH_JIT_V2" || paired_inventory;
+        std::set<uint32_t> covered;
+        uint32_t previous = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            uint32_t entry = 0u;
+            if (!(inventory >> entry) || entry <= previous || (entry & 3u))
+            {
+                std::fprintf(stderr, "EE patch JIT owner inventory rejected\n");
+                return 2;
+            }
+            previous = entry;
+            uint32_t original_owner = entry;
+            std::set<uint32_t> new_blocks;
+            uint32_t paired = 0u;
+            if (expanded_inventory)
+            {
+                uint32_t new_count = 0u;
+                if (!(inventory >> original_owner >> new_count) ||
+                    (original_owner != 0u && original_owner != entry) ||
+                    new_count > 128u || (original_owner == 0u && new_count == 0u))
+                {
+                    std::fprintf(stderr, "EE patch JIT expansion inventory rejected\n");
+                    return 2;
+                }
+                for (uint32_t n = 0u; n < new_count; ++n)
+                {
+                    uint32_t block = 0u;
+                    if (!(inventory >> block) || block == 0u || (block & 3u) ||
+                        native_resolve(block) != nullptr || !new_blocks.insert(block).second)
+                    {
+                        std::fprintf(stderr, "EE patch JIT new dispatch inventory rejected\n");
+                        return 2;
+                    }
+                }
+                if (paired_inventory && (!(inventory >> paired) || paired > 1u))
+                {
+                    std::fprintf(stderr, "EE patch JIT paired inventory rejected\n");
+                    return 2;
+                }
+                if ((paired && original_owner != 0u) ||
+                    (original_owner == 0u && (!new_blocks.contains(entry) ||
+                                             (!paired && new_blocks.size() != 1u))) ||
+                    (original_owner != 0u && new_blocks.contains(entry)))
+                {
+                    std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
+                    return 2;
+                }
+            }
+            if ((!patch_toggle_fields.empty() || live_code_control || patch_aot_enabled) && !paired &&
+                (original_owner != entry || !new_blocks.empty()))
+            {
+                std::fprintf(stderr, "EE patch JIT toggling refuses unpaired dispatch additions\n");
+                return 2;
+            }
+            char name[32]{};
+            std::snprintf(name, sizeof(name), "owner-%08x", entry);
+            bool changed = false;
+            std::optional<uint32_t> record_group;
+            std::set<uint32_t> record_blocks;
+            std::set<uint32_t> original_words, projected_words;
+            if (paired)
+            {
+                if (!original_patch_jit.active() && !open_patch_arm(original_patch_jit, "original"))
+                {
+                    std::fprintf(stderr, "EE patch JIT original session refused: %s\n", failure.c_str());
+                    return 2;
+                }
+                std::set<uint32_t> seen_original_blocks;
+                const auto read_original = [&](uint32_t pc, uint32_t& word)
+                {
+                    if (!image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                        memory->read32(pc) != word)
+                    {
+                        return false;
+                    }
+                    original_words.insert(pc);
+                    return true;
+                };
+                const auto refused_original = [&](uint32_t pc)
+                {
+                    if (!new_blocks.contains(pc) || native_resolve(pc) != nullptr)
+                    {
+                        return true;
+                    }
+                    seen_original_blocks.insert(pc);
+                    return false;
+                };
+                char original_name[32]{};
+                std::snprintf(original_name, sizeof(original_name), "original-%08x", entry);
+                if (!original_patch_jit.admit(folder / original_name / "plan.txt", entry,
+                        read_original, refused_original, failure) ||
+                    seen_original_blocks != new_blocks)
+                {
+                    std::fprintf(stderr, "EE patch JIT original owner %08x refused: %s\n",
+                                 entry, failure.c_str());
+                    return 2;
+                }
+            }
+            const auto projected_word = [&](uint32_t pc, uint32_t& word)
+            {
+                if (!image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
+                    !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                    memory->read32(pc) != word)
+                {
+                    return false;
+                }
+                if (paired)
+                {
+                    projected_words.insert(pc);
+                }
+                patch_jit_reserved_words.insert(pc);
+                const uint32_t old = word;
+                if (!patch_vsync.project_replacement_instruction(pc, word))
+                {
+                    return false;
+                }
+                if (old != word)
+                {
+                    covered.insert(pc);
+                    changed = true;
+                    if (live_group_control)
+                    {
+                        const uint32_t group = patch_vsync.group_for_word(pc);
+                        if (record_group.has_value() && *record_group != group)
+                        {
+                            return false;
+                        }
+                        record_group = group;
+                    }
+                }
+                return true;
+            };
+            // V1 retains strict replacement-only admission. V2 may publish
+            // explicitly declared new blocks, never an existing AOT target
+            // from an unrelated owner. The supervisor proves the CFG delta.
+            std::set<uint32_t> seen_new_blocks;
+            const auto refused_owner = [&](uint32_t pc)
+            {
+                if (live_group_control)
+                {
+                    record_blocks.insert(pc);
+                }
+                const auto target = native_resolve(pc);
+                if (target == nullptr)
+                {
+                    if (!new_blocks.contains(pc))
+                    {
+                        return true;
+                    }
+                    seen_new_blocks.insert(pc);
+                    return false;
+                }
+                if (original_owner == 0u ||
+                    module.owner_resolver()(pc, target) != original_owner)
+                {
+                    return true;
+                }
+                patch_jit_replaced_targets.insert(target);
+                return false;
+            };
+            if (!patch_jit.admit(folder / name / "plan.txt", entry,
+                    projected_word, refused_owner, failure) || (!changed && !paired) ||
+                seen_new_blocks != new_blocks || (paired && original_words != projected_words) ||
+                (live_group_control && record_group.value_or(0u) != 0u && !paired &&
+                 (original_owner != entry || !new_blocks.empty())))
+            {
+                std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
+                return 2;
+            }
+            if (live_group_control && record_group.value_or(0u) != 0u)
+            {
+                for (const uint32_t pc : record_blocks)
+                {
+                    if (!patch_dispatch_groups.emplace(pc, *record_group).second)
+                    {
+                        std::fprintf(stderr, "EE live patch group dispatch overlap\n");
+                        return 2;
+                    }
+                }
+            }
+        }
+        if (inventory >> trailing || !patch_vsync.covers_changed_words(covered))
+        {
+            std::fprintf(stderr, "EE patch JIT replacement coverage differs\n");
+            return 2;
+        }
+        std::printf("EE patch JIT: %u replacement owners prepared (original active)\n", count);
+        if (patch_aot_enabled)
+        {
+            const double seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - admission_started).count();
+            std::printf("EE sparse AOT: %u projected owners admitted, paired=%u admission_seconds=%.6f\n",
+                count, original_patch_jit.active() ? 1u : 0u, seconds);
+        }
+        if (hot_expand_dir != nullptr)
+        {
+            if (!live_jit.open(jit_library, failure))
+            {
+                std::fprintf(stderr, "EE patch JIT ordinary discovery refused: %s\n", failure.c_str());
+                return 2;
+            }
+            std::printf("EE patch JIT: isolated ordinary discovery enabled\n");
+        }
+    }
+    else if (jit_library != nullptr && *jit_library != '\0')
+    {
+        std::string failure;
+        if (hot_expand_dir == nullptr || native_resolve == nullptr ||
+            patch_vsync.enabled() || data_patch_vsync.enabled() ||
+            !live_jit.open(jit_library, failure))
+        {
+            std::fprintf(stderr, "EE JIT initialization refused: %s\n", failure.c_str());
+            return 2;
+        }
+        std::printf("EE JIT: session-local O0 enabled\n");
+    }
     t_game_resolve_owner native_owner_resolve = module.owner_resolver();
     t_game_alu_words native_alu_certificate = module.alu_certificate();
     // Resolve the candidate exports before guest execution. Activation must
@@ -2884,7 +3334,7 @@ int main(int argc, char** argv)
         patch_module.owner_resolver() : nullptr;
     const t_game_alu_words patch_alu_certificate = patch_vsync.enabled() ?
         patch_module.alu_certificate() : nullptr;
-    if (patch_vsync.enabled() && direct_dispatch &&
+    if (patch_vsync.enabled() && !patch_jit_enabled && direct_dispatch &&
         (native_resolve == nullptr || patch_resolve == nullptr))
     {
         std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
@@ -3217,6 +3667,22 @@ int main(int argc, char** argv)
         }
         std::printf("GS host presentation policy: interval=%u adaptive=%u\n",
             present_interval, adaptive_present);
+    }
+    // Host-only 250 ms performance intervals, using the exact counters
+    // and cadence of the F5 overlay. No additional clock polls.
+    std::unique_ptr<FILE, decltype(&std::fclose)> performance_report(nullptr, &std::fclose);
+    if (gs_webgpu_window && report_path != nullptr)
+    {
+        const std::string path = std::string(report_path) + ".performance.csv";
+        performance_report.reset(open_host_file(path.c_str(), "wb"));
+        if (!performance_report || !raylib_window.set_performance_report(performance_report.get()))
+        {
+            std::fprintf(stderr, "EE performance sample report unavailable: %s\n", path.c_str());
+        }
+        else
+        {
+            std::printf("EE performance sample report: %s (250 ms minimum interval)\n", path.c_str());
+        }
     }
     raylib_window.configure_presentation(present_interval, adaptive_present != 0u);
     if (gs_webgpu_window && !raylib_window.initialize())
@@ -3861,6 +4327,12 @@ int main(int argc, char** argv)
         }
         runtime.m_timing_observer_user = &transfer_capture;
     }
+    if (patch_jit_enabled &&
+        (independent_enabled || isolated_replay_enabled || transfer_capture_enabled))
+    {
+        std::fprintf(stderr, "EE patch JIT excludes independent entries and transfer/isolated capture\n");
+        return 2;
+    }
     if (independent_enabled && (isolated_replay_enabled || transfer_capture_enabled))
     {
         std::fprintf(stderr, "EE independent entries cannot be combined with isolated replay or transfer capture\n");
@@ -4355,6 +4827,13 @@ int main(int argc, char** argv)
 
     uint32_t remaining = budget;
     uint64_t dispatched = 0;
+    uint64_t patch_field_ordinal = 0u;
+    size_t next_patch_toggle = 0u;
+    bool patch_requested_active = true;
+    size_t next_data_patch_toggle = 0u;
+    bool data_patch_requested_active = true;
+    uint64_t live_patch_sequence = 0u;
+    uint32_t requested_group_mask = live_group_allowed;
     uint64_t event_yield_count = 0u;
     uint64_t host_yield_count = 0u;
     uint32_t hot_expand_sequence = 0u;
@@ -5239,6 +5718,36 @@ int main(int argc, char** argv)
         return image.is_executable_address(pc) && image.read32_at(pc, word) &&
             patch_vsync.project_instruction(pc, *word);
     };
+    const auto read_jit_word = [&](uint32_t pc, uint32_t& word)
+    {
+        uint32_t expected = 0;
+        if (patch_jit_reserved_words.contains(pc) ||
+            !image.is_executable_address(pc) || !image.read32_at(pc, &expected) ||
+            !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+        {
+            return false;
+        }
+        word = memory->read32(pc);
+        return word == expected;
+    };
+    if (patch_jit_enabled && profile_horizon)
+    {
+        std::fprintf(stderr, "EE patch JIT pilot requires horizon disabled\n");
+        return 2;
+    }
+    if (live_jit.active() && profile_horizon)
+    {
+        std::fprintf(stderr, "EE JIT pilot requires horizon profiling disabled\n");
+        return 2;
+    }
+    if (live_jit.active() && idle_skip)
+    {
+        std::printf("EE JIT: idle skip enabled for permanent AOT entries only\n");
+    }
+    if (patch_jit_enabled && idle_skip)
+    {
+        std::printf("EE patch JIT: idle skip enabled for unaffected permanent AOT entries only\n");
+    }
     if (patch_session)
     {
         std::printf("EE patch VSync optimization policy: idle_skip=%u horizon=%u\n",
@@ -5459,14 +5968,110 @@ int main(int argc, char** argv)
                 {
                     continue;
                 }
-                const bool activating = patch_vsync.enabled() && !patch_vsync.active();
-                const bool data_activating = data_patch_vsync.enabled() && data_patch_vsync.fields_applied() == 0u;
-                if (!ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory))
+                ++patch_field_ordinal;
+                if (next_patch_toggle < patch_toggle_fields.size() &&
+                    patch_field_ordinal == patch_toggle_fields[next_patch_toggle])
+                {
+                    patch_requested_active = !patch_requested_active;
+                    ++next_patch_toggle;
+                }
+                const bool data_toggling = next_data_patch_toggle < data_patch_toggle_fields.size() &&
+                    patch_field_ordinal == data_patch_toggle_fields[next_data_patch_toggle];
+                if (data_toggling)
+                {
+                    data_patch_requested_active = !data_patch_requested_active;
+                    ++next_data_patch_toggle;
+                }
+                bool live_request = false;
+                if (live_patch_control_path != nullptr && patch_field_ordinal > 1u)
+                {
+                    const std::filesystem::path folder(live_patch_control_path);
+                    const auto request = folder / ("request-" + std::to_string(live_patch_sequence) + ".txt");
+                    std::error_code error;
+                    if (std::filesystem::exists(request, error))
+                    {
+                        std::ifstream input(request, std::ios::binary);
+                        if (live_group_control)
+                        {
+                            char bytes[12]{};
+                            input.read(bytes, static_cast<std::streamsize>(sizeof(bytes)));
+                            const auto count = input.gcount();
+                            uint32_t mask = 0u;
+                            if (count < 2 || count > 11 || !input.eof() ||
+                                bytes[count - 1] != '\n')
+                            {
+                                std::fprintf(stderr, "invalid live patch group request size\n");
+                                return e_device_service::failed;
+                            }
+                            const auto parsed = std::from_chars(bytes, bytes + count - 1, mask);
+                            if (parsed.ec != std::errc{} || parsed.ptr != bytes + count - 1 ||
+                                (mask & ~live_group_allowed) != 0u)
+                            {
+                                std::fprintf(stderr, "invalid live patch group mask\n");
+                                return e_device_service::failed;
+                            }
+                            requested_group_mask = mask;
+                            live_request = true;
+                        }
+                        else
+                        {
+                            char value = '\0', newline = '\0', trailing = '\0';
+                            if (!input.get(value) || !input.get(newline) ||
+                                (value != '0' && value != '1') || newline != '\n' ||
+                                input.get(trailing) || !input.eof())
+                            {
+                                std::fprintf(stderr, "invalid live patch control request\n");
+                                return e_device_service::failed;
+                            }
+                            if (live_ram_control)
+                            {
+                                data_patch_requested_active = value == '1';
+                            }
+                            else
+                            {
+                                patch_requested_active = value == '1';
+                            }
+                            live_request = true;
+                        }
+                    }
+                    else if (error)
+                    {
+                        std::fprintf(stderr, "live patch control request lookup failed\n");
+                        return e_device_service::failed;
+                    }
+                }
+                const bool activating = patch_vsync.enabled() && !patch_vsync.active() &&
+                    patch_requested_active;
+                const bool deactivating = patch_vsync.active() && !patch_requested_active;
+                const bool data_activating = data_patch_vsync.enabled() &&
+                    data_patch_requested_active && data_patch_vsync.fields_applied() == 0u;
+                const bool group_changed = live_group_control && requested_group_mask != live_group_enabled;
+                bool applied = false;
+                if (live_group_control)
+                {
+                    applied = patch_vsync.can_apply_group_field(*memory) &&
+                        (!data_patch_vsync.enabled() || data_patch_vsync.can_apply_field(*memory)) &&
+                        patch_vsync.apply_group_field(*memory, requested_group_mask) &&
+                        (!data_patch_vsync.enabled() ||
+                         data_patch_vsync.apply_group_field(*memory, requested_group_mask));
+                    if (applied)
+                    {
+                        live_group_enabled = requested_group_mask;
+                    }
+                }
+                else
+                {
+                    applied = patch_requested_active ?
+                        ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory,
+                            data_patch_requested_active) :
+                        (deactivating ? patch_vsync.restore_original(*memory) : patch_vsync.matches(*memory));
+                }
+                if (!applied)
                 {
                     std::fprintf(stderr, "EE patch VSync field transaction rejected\n");
                     return e_device_service::failed;
                 }
-                if (activating)
+                if (activating || deactivating || group_changed)
                 {
                     // No native frame is live here. The candidate was loaded
                     // before guest execution; replace all cached native targets
@@ -5486,20 +6091,67 @@ int main(int argc, char** argv)
                     runtime.m_idle_probe_remaining = 0u;
                     // Both handles remain owned until process shutdown. The
                     // original ELF and library are selected again on restart.
-                    module.swap(patch_module);
-                    native_run = patch_run;
-                    native_resolve = patch_resolve;
-                    native_owner_resolve = patch_owner_resolve;
-                    native_alu_certificate = patch_alu_certificate;
-                    std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                    if (!patch_jit_enabled)
+                    {
+                        module.swap(patch_module);
+                        native_run = patch_run;
+                        native_resolve = patch_resolve;
+                        native_owner_resolve = patch_owner_resolve;
+                        native_alu_certificate = patch_alu_certificate;
+                    }
+                    // For JIT replacements, keep the original library. The
+                    // active patch flag now permits overriding its owned PCs.
+                    std::printf("EE patch VSync: %s at dispatch=%llu cycle=%llu\n",
+                        activating ? "activated" : deactivating ? "deactivated" : "group state updated",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                    if (!patch_toggle_fields.empty())
+                    {
+                        std::printf("EE patch JIT toggle: field=%llu active=%u\n",
+                            static_cast<unsigned long long>(patch_field_ordinal),
+                            patch_vsync.active() ? 1u : 0u);
+                    }
                 }
                 if (data_activating)
                 {
                     std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+                if (live_patch_control_path != nullptr && (patch_field_ordinal == 1u || live_request))
+                {
+                    const std::filesystem::path folder(live_patch_control_path);
+                    const auto name = "ack-" + std::to_string(live_patch_sequence);
+                    const auto pending = folder / (name + ".tmp");
+                    const auto receipt = folder / (name + ".txt");
+                    const bool active = live_ram_control ? data_patch_requested_active : patch_vsync.active();
+                    std::ofstream output(pending, std::ios::binary | std::ios::trunc);
+                    output << (live_group_control ? live_group_enabled : (active ? 1u : 0u)) << '\n';
+                    output.close();
+                    std::error_code error;
+                    if (!output || std::filesystem::exists(receipt, error) || error)
+                    {
+                        std::fprintf(stderr, "live patch control acknowledgement failed\n");
+                        return e_device_service::failed;
+                    }
+                    std::filesystem::rename(pending, receipt, error);
+                    if (error)
+                    {
+                        std::fprintf(stderr, "live patch control acknowledgement publication failed\n");
+                        return e_device_service::failed;
+                    }
+                    std::printf("EE live patch control: sequence=%llu field=%llu active=%u\n",
+                        static_cast<unsigned long long>(live_patch_sequence),
+                        static_cast<unsigned long long>(patch_field_ordinal),
+                        live_group_control ? live_group_enabled : (active ? 1u : 0u));
+                    std::fflush(stdout);
+                    ++live_patch_sequence;
+                }
+                if (data_toggling)
+                {
+                    std::printf("EE data patch toggle: field=%llu active=%u\n",
+                        static_cast<unsigned long long>(patch_field_ordinal),
+                        data_patch_requested_active ? 1u : 0u);
                 }
             }
         }
@@ -6973,6 +7625,24 @@ int main(int argc, char** argv)
                 idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
                 skip_ineligible_idle_lookup);
             bool arm_idle_probe = idle_probe_eligible && (!event_timed_entry || idle_candidate_entry);
+            if (arm_idle_probe && live_jit.active())
+            {
+                // The permanent AOT resolver retains priority. An unowned PC
+                // (including a cached or newly admitted JIT entry) must
+                // execute without an idle probe or its reduced slice budget.
+                // Only consult the resolver when an idle probe could arm.
+                arm_idle_probe = native_resolve != nullptr &&
+                    native_resolve(from_pc) != nullptr;
+            }
+            if (arm_idle_probe && patch_jit_enabled)
+            {
+                // A replaced owner is excluded in BOTH arms. A new paired
+                // case, injected entry or trampoline continuation has no AOT
+                // target and is also excluded. The active RAM/shape checks
+                // below remain mandatory for all remaining AOT loops.
+                const auto target = native_resolve != nullptr ? native_resolve(from_pc) : nullptr;
+                arm_idle_probe = target != nullptr && !patch_jit_replaced_targets.contains(target);
+            }
             if (arm_idle_probe && patch_session)
             {
                 const auto shape = idle_loop_shapes.find(from_pc);
@@ -7143,9 +7813,73 @@ int main(int argc, char** argv)
                     return target;
                 });
             };
-            const auto resolved = slice == 1u && native_resolve != nullptr ?
+            auto resolved = slice == 1u && native_resolve != nullptr ?
                 (successor_links ? native_links.resolve(from_pc, lookup_native) :
                     lookup_native(from_pc)) : nullptr;
+            bool projected_active = patch_vsync.active();
+            if (live_group_control && projected_active)
+            {
+                const auto group = patch_dispatch_groups.find(from_pc);
+                if (group != patch_dispatch_groups.end())
+                {
+                    projected_active = (live_group_enabled & group->second) != 0u;
+                }
+            }
+            if (patch_jit_enabled && projected_active)
+            {
+                ee::t_ee_translated_entry replacement = nullptr;
+                const auto read_patched_word = [&](uint32_t pc, uint32_t& word)
+                {
+                    uint32_t expected = 0u;
+                    if (!read_active_instruction(pc, &expected) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+                    {
+                        return false;
+                    }
+                    word = memory->read32(pc);
+                    return word == expected;
+                };
+                if (!patch_jit.resolve(from_pc, read_patched_word, replacement))
+                {
+                    std::fprintf(stderr, "EE patch JIT code identity changed at 0x%08x\n", from_pc);
+                    return 1;
+                }
+                if (replacement != nullptr)
+                {
+                    resolved = replacement;
+                }
+                else if (resolved != nullptr && patch_jit_replaced_targets.contains(resolved))
+                {
+                    std::fprintf(stderr, "EE patch JIT missing replacement block at 0x%08x\n", from_pc);
+                    return 1;
+                }
+            }
+            if (resolved == nullptr && patch_jit_enabled && !projected_active &&
+                original_patch_jit.active())
+            {
+                const auto read_original_word = [&](uint32_t pc, uint32_t& word)
+                {
+                    uint32_t expected = 0u;
+                    if (!read_active_instruction(pc, &expected) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+                    {
+                        return false;
+                    }
+                    word = memory->read32(pc);
+                    return word == expected;
+                };
+                if (!original_patch_jit.resolve(from_pc, read_original_word, resolved))
+                {
+                    std::fprintf(stderr, "EE patch JIT original code identity changed at 0x%08x\n", from_pc);
+                    return 1;
+                }
+            }
+            if (resolved == nullptr && live_jit.active() &&
+                !live_jit.resolve(from_pc, read_jit_word, resolved))
+            {
+                std::fprintf(stderr, "EE JIT cached code identity changed at 0x%08x\n", from_pc);
+                return 1;
+            }
             if (horizon_alu_slots != 0u)
             {
                 // Exact cached identity is valid only while its native
@@ -7484,13 +8218,23 @@ int main(int argc, char** argv)
             }
             std::filesystem::path replacement;
             bool replacement_is_overlay = false;
+            bool replacement_is_jit = false;
             std::string failure;
             const auto compile_start = std::chrono::steady_clock::now();
             ee::c_runtime_profile_scope compile_profile_scope(ee::e_runtime_profile_id::compile_wait);
             host_audio.pause();
             const bool expanded = request_hot_expand(
                 hot_expand_dir, ++hot_expand_sequence, from_pc,
-                &replacement, &replacement_is_overlay, &failure);
+                &replacement, &replacement_is_overlay, &replacement_is_jit, &failure,
+                [&]()
+                {
+#ifdef EE_ENABLE_RAYLIB_WINDOW
+                    if (gs_webgpu_window)
+                    {
+                        raylib_window.poll_compile_wait();
+                    }
+#endif
+                });
             host_audio.resume();
             compile_profile_scope.stop();
             compile_wait_ms += std::chrono::duration<double, std::milli>(
@@ -7508,6 +8252,47 @@ int main(int argc, char** argv)
                     from_pc);
                 hot_expand_budget_reached = true;
                 break;
+            }
+            if (replacement_is_jit)
+            {
+                std::fprintf(stderr, "EE JIT admission begin: request=%u pc=0x%08x\n",
+                    hot_expand_sequence, from_pc);
+                std::fflush(stderr);
+                host_audio.pause();
+                const auto jit_start = std::chrono::steady_clock::now();
+                std::function<void()> poll_materialization;
+#ifdef EE_ENABLE_RAYLIB_WINDOW
+                if (gs_webgpu_window)
+                {
+                    poll_materialization = [&]() { raylib_window.poll_compile_wait(); };
+                }
+#endif
+                const bool admitted = live_jit.admit(replacement, from_pc, read_jit_word,
+                    [&](uint32_t pc)
+                    {
+                        return native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc);
+                    }, failure, true, poll_materialization);
+                std::fprintf(stderr, "EE JIT admission end: request=%u pc=0x%08x success=%u\n",
+                    hot_expand_sequence, from_pc, admitted ? 1u : 0u);
+                std::fflush(stderr);
+                host_audio.resume();
+                compile_wait_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - jit_start).count();
+                if (!admitted || !cpu_before_dispatch.has_value())
+                {
+                    std::fprintf(stderr, "EE JIT admission refused: %s\n", failure.c_str());
+                    return 1;
+                }
+                cpu = *cpu_before_dispatch;
+                cpu.m_exit_reason = static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_DISPATCH);
+                std::printf("EE JIT: resumed guest pc=0x%08x (no replay)\n", from_pc);
+                std::fflush(stdout);
+                continue;
+            }
+            if (live_jit.active())
+            {
+                std::fprintf(stderr, "EE JIT pilot refuses mixed live overlay publication\n");
+                return 1;
             }
             auto candidate = std::make_unique<c_native_module>();
             if (!candidate->open(replacement.string().c_str()))
@@ -11510,6 +12295,19 @@ int main(int argc, char** argv)
             iop_kernel->hardware().sio2_pad0_poll_count(),
             iop_kernel->hardware().sio2_pad0_script_pressed_polls(),
             pad0_script.size());
+    }
+    if (!patch_toggle_fields.empty())
+    {
+        std::printf("EE patch JIT toggle summary: completed=%zu requested=%zu fields=%llu\n",
+            next_patch_toggle, patch_toggle_fields.size(),
+            static_cast<unsigned long long>(patch_field_ordinal));
+    }
+    if (!data_patch_toggle_fields.empty())
+    {
+        std::printf("EE data patch toggle summary: completed=%zu requested=%zu fields=%llu active=%u\n",
+            next_data_patch_toggle, data_patch_toggle_fields.size(),
+            static_cast<unsigned long long>(patch_field_ordinal),
+            data_patch_requested_active ? 1u : 0u);
     }
     if (data_patch_vsync.enabled())
     {

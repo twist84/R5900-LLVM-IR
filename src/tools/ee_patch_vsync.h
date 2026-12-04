@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstdint>
 #include <set>
+#include <map>
 #include <string_view>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
         uint32_t m_old = 0u;
         uint32_t m_new = 0u;
         uint32_t m_mask = 0xffffffffu;
+        uint32_t m_group = 0u;
     };
 
     bool parse(std::string_view text)
@@ -101,11 +103,42 @@ public:
                 {
                     return false;
                 }
-                word = m_active ? patch.m_new : patch.m_old;
+                word = word_active(patch) ? patch.m_new : patch.m_old;
                 break;
             }
         }
         return true;
+    }
+
+    // Preview the authenticated replacement before activation, without
+    // changing the live RAM or the current patch state.
+    bool project_replacement_instruction(uint32_t pc, uint32_t& word) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_address == pc)
+            {
+                if (word != patch.m_old)
+                {
+                    return false;
+                }
+                word = patch.m_new;
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool covers_changed_words(const std::set<uint32_t>& covered) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_old != patch.m_new && !covered.contains(patch.m_address))
+            {
+                return false;
+            }
+        }
+        return !covered.empty();
     }
 
     bool touches_word(uint32_t pc) const
@@ -171,11 +204,59 @@ public:
                 (uint32_t(bytes[1]) << 8u) |
                 (uint32_t(bytes[2]) << 16u) |
                 (uint32_t(bytes[3]) << 24u);
-            if (live != (m_active ? word.m_new : word.m_old))
+            if (live != (word_active(word) ? word.m_new : word.m_old))
             {
                 return false;
             }
         }
+        return true;
+    }
+
+    // The reversible pilot deliberately excludes control-flow changes and
+    // new code ownership. The supervisor additionally certifies identical
+    // original and projected CFGs and complete AOT replacement ownership.
+    bool reversible_immediates() const
+    {
+        if (!enabled())
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            if (word.m_old == word.m_new)
+            {
+                continue;
+            }
+            const uint32_t opcode = word.m_old >> 26u;
+            if ((word.m_old >> 16u) != (word.m_new >> 16u) ||
+                (opcode != 9u && opcode != 13u && opcode != 15u))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Disable only an exactly matching active generation. Never overwrite
+    // a guest-modified instruction or restore unrelated bytes.
+    bool restore_original(ee_memory& memory)
+    {
+        if (!m_active || !reversible_immediates() || !matches(memory))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            for (uint32_t byte = 0u; byte < 4u; ++byte)
+            {
+                const uint32_t shift = byte * 8u;
+                if ((word.m_mask & (0xffu << shift)) != 0u)
+                {
+                    memory.write8(word.m_address + byte, static_cast<uint8_t>(word.m_old >> shift));
+                }
+            }
+        }
+        m_active = false;
         return true;
     }
 
@@ -225,7 +306,91 @@ public:
         return true;
     }
 
+    bool configure_groups(const std::map<uint32_t, uint32_t>& groups)
+    {
+        if (m_active)
+        {
+            return false;
+        }
+        size_t matched = 0u;
+        for (s_word& word : m_words)
+        {
+            const auto it = groups.find(word.m_address);
+            if (it == groups.end())
+            {
+                continue;
+            }
+            const uint32_t opcode = word.m_old >> 26u;
+            if (word.m_old == word.m_new || (word.m_old >> 16u) != (word.m_new >> 16u) ||
+                (opcode != 9u && opcode != 13u && opcode != 15u))
+            {
+                return false;
+            }
+            word.m_group = it->second;
+            ++matched;
+        }
+        return matched == groups.size();
+    }
+
+    uint32_t group_for_word(uint32_t pc) const
+    {
+        for (const s_word& word : m_words)
+        {
+            if (word.m_address == pc)
+            {
+                return word.m_group;
+            }
+        }
+        return 0u;
+    }
+
+    bool can_apply_group_field(ee_memory& memory) const
+    {
+        if (!enabled() || m_fields_applied == UINT64_MAX || !matches(memory))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            if (!memory.contains(word.m_address, 4u))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool apply_group_field(ee_memory& memory, uint32_t enabled_groups)
+    {
+        if (!can_apply_group_field(memory))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            const uint32_t value = (word.m_group == 0u || (enabled_groups & word.m_group) != 0u) ?
+                word.m_new : word.m_old;
+            for (uint32_t byte = 0u; byte < 4u; ++byte)
+            {
+                const uint32_t shift = byte * 8u;
+                if ((word.m_mask & (0xffu << shift)) != 0u)
+                {
+                    memory.write8(word.m_address + byte, static_cast<uint8_t>(value >> shift));
+                }
+            }
+        }
+        m_enabled_groups = enabled_groups;
+        m_active = true;
+        ++m_fields_applied;
+        return true;
+    }
+
 private:
+    bool word_active(const s_word& word) const
+    {
+        return m_active && (word.m_group == 0u || (m_enabled_groups & word.m_group) != 0u);
+    }
+
     static bool next_line(std::string_view& text, std::string_view& line)
     {
         const size_t end = text.find('\n');
@@ -268,6 +433,7 @@ private:
 
     std::vector<s_word> m_words;
     uint32_t m_guard_end = 0u;
+    uint32_t m_enabled_groups = 0u;
     bool m_active = false;
     uint64_t m_fields_applied = 0u;
 };

@@ -26,6 +26,7 @@ public:
         uint32_t m_address = 0u;
         uint32_t m_width = 0u;
         uint32_t m_value = 0u;
+        uint32_t m_group = 0u;
     };
 
     bool parse(std::string_view text)
@@ -147,6 +148,47 @@ public:
         return true;
     }
 
+    bool configure_groups(const std::map<uint32_t, uint32_t>& groups)
+    {
+        if (m_fields_applied != 0u)
+        {
+            return false;
+        }
+        size_t matched = 0u;
+        for (s_write& write : m_writes)
+        {
+            const auto it = groups.find(write.m_address);
+            if (it != groups.end())
+            {
+                write.m_group = it->second;
+                ++matched;
+            }
+        }
+        return matched == groups.size();
+    }
+
+    bool apply_group_field(ee_memory& memory, uint32_t enabled_groups)
+    {
+        if (!can_apply_field(memory))
+        {
+            return false;
+        }
+        for (const s_write& write : m_writes)
+        {
+            if (write.m_group != 0u && (enabled_groups & write.m_group) == 0u)
+            {
+                continue;
+            }
+            for (uint32_t byte = 0u; byte < write.m_width; ++byte)
+            {
+                memory.write8(write.m_address + byte,
+                    static_cast<uint8_t>(write.m_value >> (8u * byte)));
+            }
+        }
+        ++m_fields_applied;
+        return true;
+    }
+
 private:
     static bool next_line(std::string_view& text, std::string_view& line)
     {
@@ -177,16 +219,19 @@ private:
 // words are entirely file-backed, data spans entirely BSS/unmapped. They
 // cannot overlap. Called at the existing quiescent host dispatch boundary.
 inline bool apply_patch_vsync_field(c_ee_patch_vsync& executable,
-    c_ee_data_patch_vsync& data, ee_memory& memory)
+    c_ee_data_patch_vsync& data, ee_memory& memory, bool data_writes_enabled = true)
 {
+    // Disabling a RAM plan stops future writes only. Guest state is never
+    // rolled back; a later enable reapplies the plan at that VBlank.
+    const bool apply_data = data.enabled() && data_writes_enabled;
     if ((!executable.enabled() && !data.enabled()) ||
         (executable.enabled() && !executable.can_apply_field(memory)) ||
-        (data.enabled() && !data.can_apply_field(memory)))
+        (apply_data && !data.can_apply_field(memory)))
     {
         return false;
     }
     // No guest execution or device callback between validation and writes.
     return (!executable.enabled() || executable.apply_field(memory)) &&
-        (!data.enabled() || data.apply_field(memory));
+        (!apply_data || data.apply_field(memory));
 }
 } // namespace ee

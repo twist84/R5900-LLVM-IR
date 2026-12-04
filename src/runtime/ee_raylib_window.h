@@ -25,11 +25,17 @@ public:
     c_ee_raylib_window& operator=(const c_ee_raylib_window&) = delete;
 
     bool initialize();
+    // Service host window messages while guest execution is suspended.
+    void poll_compile_wait();
     void configure_presentation(uint32_t interval, bool adaptive)
     {
         m_present_policy.configure(interval, adaptive);
     }
     bool closed() const { return m_closed; }
+    bool set_performance_report(std::FILE* report)
+    {
+        return m_performance_overlay.set_report(report);
+    }
     void pump(c_ee_webgpu_bridge& bridge,
         const s_ee_gs_display_registers& registers,
         uint32_t crt_mode, uint64_t field_count,
