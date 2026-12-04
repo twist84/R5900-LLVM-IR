@@ -3998,7 +3998,9 @@ bool present(const DisplaySource &src) {
     // FFMD line repetition in kDisplay is GS scanout geometry, not a
     // deinterlacer; changing it would sample outside the guest field.
     static int reported_mode = -1;
-    if (reported_mode != static_cast<int>(mode))
+    if (reported_mode != static_cast<int>(mode) ||
+        !g_have_previous || g_last_interlaced != src.interlaced ||
+        g_last_halved != src.halved)
     {
         reported_mode = static_cast<int>(mode);
         std::fprintf(stderr, "[gpu] deinterlace mode=%d method=%u interlaced=%u halved=%u\n",

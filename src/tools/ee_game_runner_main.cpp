@@ -9065,7 +9065,7 @@ int main(int argc, char** argv)
                             interlace, mode, ffmd);
                         break;
                     }
-                    if (trace)
+                    if (trace || mode == 0x50u)
                     {
                         std::printf(
                             "HLE SetGsCrt: interlace=%u mode=%u ffmd=%u "
