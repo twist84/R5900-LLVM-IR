@@ -1158,6 +1158,7 @@ void usage(const char* program)
         "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
         "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
         "  --patch-vsync-jit=DIR  Authenticated session-local patch JIT plans\n"
+        "  --patch-aot-overlay=DIR  Authenticated private sparse AOT libraries\n"
         "  --patch-jit-toggle-field=N  Toggle reversible immediate patches at VBlank N (N >= 2)\n"
         "  --patch-data-vsync-plan=FILE  Experimental timing-1 RAM-only PNACH plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
@@ -1978,6 +1979,7 @@ int main(int argc, char** argv)
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
     const char* patch_vsync_jit_path = nullptr;
+    const char* patch_aot_overlay_path = nullptr;
     std::vector<uint32_t> patch_toggle_fields;
     std::vector<uint32_t> data_patch_toggle_fields;
     const char* patch_data_vsync_plan_path = nullptr;
@@ -2219,6 +2221,17 @@ int main(int argc, char** argv)
                 return 2;
             }
             data_patch_toggle_fields.push_back(field);
+            continue;
+        }
+        if (argument.starts_with("--patch-aot-overlay="))
+        {
+            constexpr size_t prefix = sizeof("--patch-aot-overlay=") - 1u;
+            if (argument.size() == prefix || patch_aot_overlay_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate sparse AOT overlay directory\n");
+                return 2;
+            }
+            patch_aot_overlay_path = argv[i] + prefix;
             continue;
         }
         if (argument.starts_with("--patch-vsync-jit="))
@@ -2492,6 +2505,13 @@ int main(int argc, char** argv)
     }
 
     const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
+    const bool patch_aot_enabled = patch_aot_overlay_path != nullptr;
+    if (patch_aot_enabled && (!patch_jit_enabled || hot_expand_dir != nullptr ||
+                              patch_data_vsync_plan_path != nullptr))
+    {
+        std::fprintf(stderr, "sparse AOT requires isolated executable patch plans\n");
+        return 2;
+    }
     if (!patch_toggle_fields.empty() && (!patch_jit_enabled ||
         patch_data_vsync_plan_path != nullptr || hot_expand_dir != nullptr))
     {
@@ -2955,8 +2975,26 @@ int main(int argc, char** argv)
     if (patch_jit_enabled)
     {
         std::string failure;
-        if (jit_library == nullptr || *jit_library == '\0' || native_resolve == nullptr ||
-            module.owner_resolver() == nullptr || !patch_jit.open(jit_library, failure))
+        const auto admission_started = std::chrono::steady_clock::now();
+        const auto open_patch_arm = [&](ee::c_ee_live_jit& arm, const char* name)
+        {
+            if (!patch_aot_enabled)
+            {
+                return jit_library != nullptr && *jit_library != '\0' &&
+                    arm.open(jit_library, failure);
+            }
+#if defined(_WIN32)
+            constexpr const char* suffix = ".dll";
+#elif defined(__APPLE__)
+            constexpr const char* suffix = ".dylib";
+#else
+            constexpr const char* suffix = ".so";
+#endif
+            return arm.open_overlay(std::filesystem::path(patch_aot_overlay_path) /
+                (std::string(name) + suffix), failure);
+        };
+        if (native_resolve == nullptr || module.owner_resolver() == nullptr ||
+            !open_patch_arm(patch_jit, "projected"))
         {
             std::fprintf(stderr, "EE patch JIT initialization refused: %s\n", failure.c_str());
             return 2;
@@ -3032,7 +3070,7 @@ int main(int argc, char** argv)
                     return 2;
                 }
             }
-            if (!patch_toggle_fields.empty() && !paired &&
+            if ((!patch_toggle_fields.empty() || patch_aot_enabled) && !paired &&
                 (original_owner != entry || !new_blocks.empty()))
             {
                 std::fprintf(stderr, "EE patch JIT toggling refuses unpaired dispatch additions\n");
@@ -3044,7 +3082,7 @@ int main(int argc, char** argv)
             std::set<uint32_t> original_words, projected_words;
             if (paired)
             {
-                if (!original_patch_jit.active() && !original_patch_jit.open(jit_library, failure))
+                if (!original_patch_jit.active() && !open_patch_arm(original_patch_jit, "original"))
                 {
                     std::fprintf(stderr, "EE patch JIT original session refused: %s\n", failure.c_str());
                     return 2;
@@ -3144,6 +3182,13 @@ int main(int argc, char** argv)
             return 2;
         }
         std::printf("EE patch JIT: %u replacement owners prepared (original active)\n", count);
+        if (patch_aot_enabled)
+        {
+            const double seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - admission_started).count();
+            std::printf("EE sparse AOT: %u projected owners admitted, paired=%u admission_seconds=%.6f\n",
+                count, original_patch_jit.active() ? 1u : 0u, seconds);
+        }
         if (hot_expand_dir != nullptr)
         {
             if (!live_jit.open(jit_library, failure))

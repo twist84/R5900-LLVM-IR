@@ -52,6 +52,10 @@ class c_ee_live_jit
     void* m_session = nullptr;
     t_compile m_compile = nullptr;
     t_destroy m_destroy = nullptr;
+    using t_overlay_resolve = t_ee_translated_entry (*)(uint32_t);
+    using t_overlay_owner = uint32_t (*)(uint32_t, t_ee_translated_entry);
+    t_overlay_resolve m_overlay_resolve = nullptr;
+    t_overlay_owner m_overlay_owner = nullptr;
     std::unordered_map<uint32_t, std::shared_ptr<s_entry>> m_entries;
 
     template<typename T>
@@ -153,7 +157,37 @@ public:
         return m_session != nullptr;
     }
 
-    bool active() const { return m_session != nullptr; }
+    // The supervisor authenticates the private native file against the same
+    // staged IR and plan. Use the existing data-dispatch ABI; never invoke
+    // the overlay's whole-game dispatcher or publish unlisted targets.
+    bool open_overlay(const std::filesystem::path& path, std::string& error)
+    {
+        if (m_library != nullptr || !path.is_absolute())
+        {
+            error = "invalid sparse AOT library path";
+            return false;
+        }
+#if defined(_WIN32)
+        m_library = LoadLibraryW(path.c_str());
+#else
+        m_library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
+        if (m_library == nullptr)
+        {
+            error = "cannot load sparse AOT library";
+            return false;
+        }
+        m_overlay_resolve = symbol<t_overlay_resolve>("ee_game_resolve_entry");
+        m_overlay_owner = symbol<t_overlay_owner>("ee_game_resolve_owner");
+        if (m_overlay_resolve == nullptr || m_overlay_owner == nullptr)
+        {
+            error = "incomplete sparse AOT dispatch ABI";
+            return false;
+        }
+        return true;
+    }
+
+    bool active() const { return m_session != nullptr || m_overlay_resolve != nullptr; }
 
     template<typename Read>
     bool resolve(uint32_t pc, Read&& read, t_ee_translated_entry& target) const
@@ -238,30 +272,56 @@ public:
             error = "JIT plan or live code identity differs";
             return false;
         }
-        const auto path = plan.parent_path() / "module.ll";
         std::error_code ec;
-        const auto size = std::filesystem::file_size(path, ec);
-        if (ec || size == 0 || size > 16u * 1024u * 1024u)
+        if (m_overlay_resolve != nullptr)
         {
-            error = "invalid JIT IR size";
-            return false;
+            entry->m_target = m_overlay_resolve(pc);
+            if (entry->m_target == nullptr)
+            {
+                error = "sparse AOT entry missing";
+                return false;
+            }
+            for (const uint32_t target : targets)
+            {
+                if (m_overlay_resolve(target) != entry->m_target ||
+                    m_overlay_owner(target, entry->m_target) != pc)
+                {
+                    error = "sparse AOT dispatch ownership differs";
+                    return false;
+                }
+            }
+            if (!matches(*entry, read))
+            {
+                error = "sparse AOT live code identity differs";
+                return false;
+            }
         }
-        std::ifstream source(path, std::ios::binary);
-        const std::string ir((std::istreambuf_iterator<char>(source)), {});
-        if (ir.size() != size)
+        else
         {
-            error = "JIT IR read failed";
-            return false;
+            const auto path = plan.parent_path() / "module.ll";
+            const auto size = std::filesystem::file_size(path, ec);
+            if (ec || size == 0 || size > 16u * 1024u * 1024u)
+            {
+                error = "invalid JIT IR size";
+                return false;
+            }
+            std::ifstream source(path, std::ios::binary);
+            const std::string ir((std::istreambuf_iterator<char>(source)), {});
+            if (ir.size() != size)
+            {
+                error = "JIT IR read failed";
+                return false;
+            }
+            char message[2048]{};
+            const auto address = m_compile(m_session, pc, name.c_str(), ir.data(), ir.size(),
+                                           message, sizeof(message));
+            if (!address || !matches(*entry, read))
+            {
+                error = address ? "JIT code changed during compile" : message;
+                return false;
+            }
+            entry->m_target = reinterpret_cast<t_ee_translated_entry>(address);
         }
-        char message[2048]{};
-        const auto address = m_compile(m_session, pc, name.c_str(), ir.data(), ir.size(),
-                                       message, sizeof(message));
-        if (!address || !matches(*entry, read))
-        {
-            error = address ? "JIT code changed during compile" : message;
-            return false;
-        }
-        entry->m_target = reinterpret_cast<t_ee_translated_entry>(address);
         for (const uint32_t target : targets)
         {
             m_entries.emplace(target, entry);
