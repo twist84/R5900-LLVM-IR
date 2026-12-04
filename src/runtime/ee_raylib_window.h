@@ -25,6 +25,8 @@ public:
     c_ee_raylib_window& operator=(const c_ee_raylib_window&) = delete;
 
     bool initialize();
+    // Service host window messages while guest execution is suspended.
+    void poll_compile_wait();
     void configure_presentation(uint32_t interval, bool adaptive)
     {
         m_present_policy.configure(interval, adaptive);

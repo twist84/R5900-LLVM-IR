@@ -567,6 +567,7 @@ struct c_native_module
 // A response of "overlay=<path>" names a small library holding ONLY the newly
 // translated functions. The runner keeps the current module loaded and adds
 // the overlay behind it, instead of swapping in a full relinked library.
+template<typename t_poll>
 bool request_hot_expand(
     const std::filesystem::path& directory,
     uint32_t sequence,
@@ -574,7 +575,8 @@ bool request_hot_expand(
     std::filesystem::path* library,
     bool* overlay,
     bool* jit,
-    std::string* failure)
+    std::string* failure,
+    t_poll&& poll_host)
 {
     if (library == nullptr || overlay == nullptr || jit == nullptr || failure == nullptr)
     {
@@ -624,6 +626,9 @@ bool request_hot_expand(
         std::chrono::minutes(30);
     while (std::chrono::steady_clock::now() < deadline)
     {
+        // The embedded HWND must keep servicing its Win32 event queue
+        // while the guest is stopped at this atomic dispatch boundary.
+        poll_host();
         std::ifstream input(response, std::ios::binary);
         if (input)
         {
@@ -8220,7 +8225,16 @@ int main(int argc, char** argv)
             host_audio.pause();
             const bool expanded = request_hot_expand(
                 hot_expand_dir, ++hot_expand_sequence, from_pc,
-                &replacement, &replacement_is_overlay, &replacement_is_jit, &failure);
+                &replacement, &replacement_is_overlay, &replacement_is_jit, &failure,
+                [&]()
+                {
+#ifdef EE_ENABLE_RAYLIB_WINDOW
+                    if (gs_webgpu_window)
+                    {
+                        raylib_window.poll_compile_wait();
+                    }
+#endif
+                });
             host_audio.resume();
             compile_profile_scope.stop();
             compile_wait_ms += std::chrono::duration<double, std::milli>(

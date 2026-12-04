@@ -116,6 +116,16 @@ bool c_ee_raylib_window::initialize()
     return true;
 }
 
+void c_ee_raylib_window::poll_compile_wait()
+{
+    if (m_ready && !m_closed)
+    {
+        // Do not resize/present, service GS/IOP or sample guest input here.
+        // The normal pump handles close and presentation after resumption.
+        m_window.poll_events();
+    }
+}
+
 void c_ee_raylib_window::pump(c_ee_webgpu_bridge& bridge,
     const s_ee_gs_display_registers& registers,
     uint32_t crt_mode, uint64_t field_count,
