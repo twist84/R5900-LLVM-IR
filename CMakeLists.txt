@@ -918,6 +918,10 @@ if(BUILD_TESTING)
         add_test(NAME ee_webgpu_native_smoke COMMAND ee_webgpu_native_smoke)
         set_tests_properties(ee_webgpu_native_smoke
             PROPERTIES SKIP_RETURN_CODE 77)
+        add_test(NAME ee_webgpu_native_smoke_texture_upscale COMMAND ee_webgpu_native_smoke)
+        set_tests_properties(ee_webgpu_native_smoke_texture_upscale
+            PROPERTIES SKIP_RETURN_CODE 77
+            ENVIRONMENT "PS2_TEXTURE_UPSCALE=2")
         add_test(NAME ee_webgpu_native_smoke_tile8 COMMAND ee_webgpu_native_smoke)
         set_tests_properties(ee_webgpu_native_smoke_tile8
             PROPERTIES SKIP_RETURN_CODE 77

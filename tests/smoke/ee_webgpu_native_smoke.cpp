@@ -307,6 +307,61 @@ bool test_gpu_only_transactions(ee::c_ee_webgpu_bridge& bridge)
     return true;
 }
 
+// Sample a 4x4 uploaded texture over an 8x8 sprite. The diagonal
+// corner at (2,2) changes only with Scale2x enabled. Nearest sampling
+// must preserve exact colours (including an opaque GS alpha).
+bool test_texture_upscale()
+{
+    using namespace ps2::gs;
+    constexpr uint32_t black = 0x80000000u, red = 0x800000ffu;
+    const std::array<uint32_t, 16> pixels{
+        black, red, black, black,
+        red, black, black, black,
+        black, black, black, black,
+        black, black, black, black,
+    };
+    State state{};
+    state.bitbltbuf = (uint64_t{128} << 32u) | (uint64_t{1} << 48u);
+    state.trxreg = 4u | (uint64_t{4} << 32u);
+    state.trxdir = 0u;
+    gpu::image_begin(state);
+    gpu::image_data(reinterpret_cast<const uint8_t*>(pixels.data()), sizeof(pixels));
+    state.prim = 6u | 0x10u | 0x100u;
+    state.prmodecont = 1u;
+    state.ctx[0].frame = uint64_t{1} << 16u;
+    state.ctx[0].zbuf = uint64_t{1} << 32u;
+    state.ctx[0].scissor = (uint64_t{63} << 16u) | (uint64_t{63} << 48u);
+    state.ctx[0].tex0 = 128u | (uint64_t{1} << 14u) |
+        (uint64_t{2} << 26u) | (uint64_t{2} << 30u) |
+        (uint64_t{1} << 34u) | (uint64_t{1} << 35u);
+    state.ctx[0].clamp = 5u;
+    // In the standalone GPU entry point, register-change notifications
+    // are supplied explicitly before using the next GS state.
+    gpu::texflush();
+    std::array<Vertex, 2> vertices{};
+    vertices[0].q = vertices[1].q = 1.0f;
+    vertices[1].x = vertices[1].y = 128u;
+    vertices[1].u = vertices[1].v = 64u;
+    vertices[1].a = 128u;
+    gpu::draw(state, vertices.data(), 2);
+    gpu::flush();
+    std::vector<uint32_t> rgba;
+    uint32_t width = 0u, height = 0u;
+    const char* scale = std::getenv("PS2_TEXTURE_UPSCALE");
+    const bool enabled = scale != nullptr && scale[0] == '2';
+    if (!gpu::display({0u, 1u, PSMCT32, 0u, 0u, 8u, 8u, false}, rgba, width, height) ||
+        width != 8u || height != 8u || rgba.size() != 64u ||
+        (rgba[18] & 0xffffffu) != ((enabled ? red : black) & 0xffffffu) ||
+        (rgba[19] & 0xffffffu) != 0u)
+    {
+        std::fprintf(stderr, "texture upscale corner mismatch: %08x %08x (enabled=%u)\n",
+            rgba.size() > 19u ? rgba[18] : 0u, rgba.size() > 19u ? rgba[19] : 0u,
+            enabled ? 1u : 0u);
+        return false;
+    }
+    return true;
+}
+
 int main()
 {
     using ps2::gs::gpu::DisplaySource;
@@ -411,7 +466,7 @@ int main()
         std::puts("GPU raster -> guest reverse DMA: PASS");
     }
 
-    if (!compare_transfer_formats(bridge) ||
+    if (!test_texture_upscale() || !compare_transfer_formats(bridge) ||
         !compare_transfer_formats(bridge, true) || !compare_clut(bridge) ||
         !compare_clut(bridge, true) || !test_gpu_only_transactions(bridge))
     {
