@@ -24,6 +24,9 @@ public:
     static constexpr uint32_t k_ram_size = 32u * 1024u * 1024u;
     static constexpr uint32_t k_page_size = 4096u;
     static constexpr size_t k_trace_capacity = 4096u;
+    static constexpr size_t k_late_trace_capacity = 32768u;
+    static constexpr uint64_t k_late_first = 35000000u;
+    static constexpr uint64_t k_late_last = 39500000u;
 
     struct s_target
     {
@@ -32,15 +35,33 @@ public:
         bool m_attempted = false;
     };
 
-    bool open(const char* path)
+    bool open(const char* path, bool late = false)
     {
+        m_late = late;
+        if (m_late)
+        {
+            m_targets = {{
+                {0x00110304u, 0x001102b0u},
+                {0x001102b0u, 0x001102b0u},
+                {0x00110568u, 0x001102b0u},
+                {0x001106a0u, 0x001106a0u},
+                {0x001106f4u, 0x001106a0u},
+                {0x00185830u, 0x00185830u},
+                {0x00185cb0u, 0x00185cb0u},
+                {0x0010aff8u, 0x0010a940u}
+            }};
+        }
         std::error_code error;
         m_directory = std::filesystem::path(path);
         return std::filesystem::create_directory(m_directory, error) && !error;
     }
 
-    bool wants(uint32_t entry, uint32_t owner) const
+    bool wants(uint32_t entry, uint32_t owner, uint64_t dispatch = 0u) const
     {
+        if (m_late && (dispatch < k_late_first || dispatch > k_late_last))
+        {
+            return false;
+        }
         for (const auto& target : m_targets)
         {
             if (!target.m_attempted && target.m_entry == entry && target.m_owner == owner)
@@ -56,6 +77,10 @@ public:
         ee_memory& memory, s_ee_vu0_state& vu0, bool kseg_ram,
         uint32_t owner, uint64_t dispatch, t_entry entry)
     {
+        if (m_late && (dispatch < k_late_first || dispatch > k_late_last))
+        {
+            return entry(&cpu, &runtime);
+        }
         s_target* target = nullptr;
         for (auto& candidate : m_targets)
         {
@@ -145,7 +170,7 @@ public:
         // Forward the real callbacks exactly once. They are never forwarded
         // by the isolated copy. Any such callback makes the first replay
         // subset ineligible: the device state itself is not cloned.
-        s_observer actual{};
+        s_observer actual{m_late ? k_late_trace_capacity : k_trace_capacity};
         s_callbacks live(runtime, actual, true);
         live.install(runtime);
         result.m_reason = entry(&cpu, &runtime);
@@ -165,7 +190,7 @@ public:
             const auto after = scalars(runtime);
             result.m_saved = save_case(result, before, after, actual,
                 isolated_cpu, cpu, isolated_vu0, vu0, isolated, memory);
-            s_observer replay{};
+            s_observer replay{m_late ? k_late_trace_capacity : k_trace_capacity};
             s_callbacks guarded(runtime, replay, false);
             guarded.install(isolated_runtime);
             const uint32_t replay_reason = entry(&isolated_cpu, &isolated_runtime);
@@ -268,7 +293,13 @@ private:
 
     struct s_observer
     {
-        std::array<s_event, k_trace_capacity> m_events{};
+        // Bound the capture, but keep long combat traces off the host stack.
+        explicit s_observer(size_t capacity = k_trace_capacity)
+            : m_events(capacity)
+        {
+        }
+
+        std::vector<s_event> m_events;
         uint32_t m_count = 0u;
         uint32_t m_callbacks = 0u;
         std::array<s_callback_record, 1024u> m_callback_records{};
@@ -380,7 +411,7 @@ private:
         {
             auto& self = *static_cast<s_callbacks*>(user);
             auto& obs = self.m_observer;
-            if (obs.m_count < k_trace_capacity)
+            if (obs.m_count < obs.m_events.size())
             {
                 obs.m_events[obs.m_count++] = {attempt, slot, pc, opcode, kind, service};
             }
@@ -628,6 +659,7 @@ private:
     }
 
     std::filesystem::path m_directory;
+    bool m_late = false;
     std::array<s_target, 8u> m_targets{{
         {0x00178de8u, 0x00178de8u},
         {0x001bd58cu, 0x001bcee0u},

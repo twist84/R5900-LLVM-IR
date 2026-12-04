@@ -3801,6 +3801,17 @@ int main(int argc, char** argv)
         "PS2_EE_ISOLATED_REPLAY", &isolated_replay_environment);
     const bool isolated_replay_enabled = isolated_replay_path != nullptr &&
         *isolated_replay_path != '\0';
+    std::string isolated_replay_late_environment;
+    const char* isolated_replay_late_value = read_host_environment(
+        "PS2_EE_ISOLATED_REPLAY_LATE", &isolated_replay_late_environment);
+    const bool isolated_replay_late = isolated_replay_late_value != nullptr &&
+        std::strcmp(isolated_replay_late_value, "1") == 0;
+    if (isolated_replay_late_value != nullptr &&
+        (!isolated_replay_late || !isolated_replay_enabled))
+    {
+        std::fprintf(stderr, "EE late isolated replay requires PS2_EE_ISOLATED_REPLAY and mode 1\n");
+        return 2;
+    }
     std::string transfer_capture_environment;
     std::string transfer_window_environment;
     std::string transfer_stride_environment;
@@ -3856,11 +3867,15 @@ int main(int argc, char** argv)
         (transfer_capture_enabled || !direct_dispatch || native_resolve == nullptr ||
             native_owner_resolve == nullptr || hot_expand_dir != nullptr ||
             !patch_vsync.enabled() || patch_owner_resolve == nullptr ||
-            !isolated_replay.open(isolated_replay_path)))
+            !isolated_replay.open(isolated_replay_path, isolated_replay_late)))
     {
         std::fprintf(stderr, "EE isolated replay requires direct dispatch, patch owner exports, "
             "no other observer or live expansion, and a fresh output directory\n");
         return 2;
+    }
+    if (isolated_replay_late)
+    {
+        std::printf("EE isolated replay late window: first=35000000 last=39500000 capacity=32768\n");
     }
     if (hle_startup && compatibility_clock)
     {
@@ -7227,7 +7242,7 @@ int main(int argc, char** argv)
             }
             else if (resolved != nullptr && isolated_replay_enabled &&
                 patch_vsync.active() && cpu.m_pc == from_pc && !idle_armed &&
-                isolated_replay.wants(from_pc, native_owner_resolve(from_pc, resolved)))
+                isolated_replay.wants(from_pc, native_owner_resolve(from_pc, resolved), dispatched + 1u))
             {
                 const uint32_t owner = native_owner_resolve(from_pc, resolved);
                 // Wrap only the admitted native call. Interrupt admission

@@ -249,7 +249,7 @@ public:
         {
             initial_ram.assign(ram, ram + t_probe::k_ram_size);
         }
-        t_probe::s_observer observed{};
+        t_probe::s_observer observed{t_probe::k_late_trace_capacity};
         t_probe::s_callbacks callbacks(runtime, observed, false);
         callbacks.install(runtime);
         const uint32_t reason = entry(&cpu, &runtime);
@@ -292,7 +292,7 @@ public:
             {
                 memory.write8(ee_memory::k_scratchpad_base + offset, scratch[offset]);
             }
-            t_probe::s_observer guard{};
+            t_probe::s_observer guard{t_probe::k_late_trace_capacity};
             t_probe::s_callbacks guarded(runtime, guard, false);
             guarded.install(runtime);
             // The traced invocation above already checked event equality.
