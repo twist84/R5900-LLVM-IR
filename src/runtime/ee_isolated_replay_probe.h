@@ -35,9 +35,14 @@ public:
         bool m_attempted = false;
     };
 
-    bool open(const char* path, bool late = false)
+    bool open(const char* path, bool late = false, bool event_yield = false)
     {
+        if (event_yield && !late)
+        {
+            return false;
+        }
         m_late = late;
+        m_event_yield = event_yield;
         if (m_late)
         {
             m_targets = {{
@@ -182,12 +187,21 @@ public:
         result.m_trace_complete = actual.complete(
             isolated_runtime.m_guest_instruction_attempts,
             runtime.m_guest_instruction_attempts);
+        const auto after = scalars(runtime);
+        // EVENT_YIELD is a committed return from the native entry, before
+        // the outer runner services devices. Replay only this invocation.
+        // Never emulate device service or a subsequent scheduler resume.
+        const auto event_reason = static_cast<uint32_t>(
+            e_ee_exit_reason::EE_EXIT_EVENT_YIELD);
+        const bool event_eligible = m_event_yield &&
+            result.m_reason == event_reason && cpu.m_exit_reason == event_reason &&
+            (cpu.m_pc & 3u) == 0u && valid_event_boundary(before, after);
         if (result.m_trace_complete && actual.m_callbacks == 0u &&
             runtime.m_timing_observer_failed == 0u &&
-            (result.m_reason == 0u || result.m_reason == 2u || result.m_reason == 3u))
+            (result.m_reason == 0u || result.m_reason == 2u ||
+                result.m_reason == 3u || event_eligible))
         {
             result.m_eligible = true;
-            const auto after = scalars(runtime);
             result.m_saved = save_case(result, before, after, actual,
                 isolated_cpu, cpu, isolated_vu0, vu0, isolated, memory);
             s_observer replay{m_late ? k_late_trace_capacity : k_trace_capacity};
@@ -517,6 +531,26 @@ private:
 
     using t_scalar_snapshot = std::array<uint64_t, 35u>;
 
+    static bool valid_event_boundary(const t_scalar_snapshot& before,
+        const t_scalar_snapshot& after)
+    {
+        // Snapshot indices match scalars() and the offline fixture. A
+        // compatibility-clock deadline is immutable within this call.
+        return before[26u] == 1u && after[26u] == 1u &&
+            before[27u] != 0u && before[27u] == after[27u] &&
+            before[4u] < before[27u] && after[4u] >= after[27u] &&
+            before[30u] == 2u && after[30u] == 2u &&
+            before[31u] == after[31u] &&
+            before[32u] == 0u && after[32u] == 0u &&
+            before[33u] == 0u && after[33u] == 0u &&
+            before[34u] == 0u && after[34u] == 0u &&
+            before[6u] == 0u && after[6u] == 0u &&
+            before[7u] == 0u && after[7u] == 0u &&
+            before[20u] == 0u && after[20u] == 0u &&
+            before[21u] == 0u && after[21u] == 0u &&
+            before[22u] == 0u && after[22u] == 0u;
+    }
+
     static t_scalar_snapshot scalars(const s_ee_runtime& runtime)
     {
         return {
@@ -660,6 +694,7 @@ private:
 
     std::filesystem::path m_directory;
     bool m_late = false;
+    bool m_event_yield = false;
     std::array<s_target, 8u> m_targets{{
         {0x00178de8u, 0x00178de8u},
         {0x001bd58cu, 0x001bcee0u},

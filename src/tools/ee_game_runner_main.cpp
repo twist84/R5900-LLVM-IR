@@ -3804,12 +3804,15 @@ int main(int argc, char** argv)
     std::string isolated_replay_late_environment;
     const char* isolated_replay_late_value = read_host_environment(
         "PS2_EE_ISOLATED_REPLAY_LATE", &isolated_replay_late_environment);
+    const bool isolated_replay_event_yield = isolated_replay_late_value != nullptr &&
+        std::strcmp(isolated_replay_late_value, "2") == 0;
     const bool isolated_replay_late = isolated_replay_late_value != nullptr &&
-        std::strcmp(isolated_replay_late_value, "1") == 0;
+        (std::strcmp(isolated_replay_late_value, "1") == 0 ||
+            isolated_replay_event_yield);
     if (isolated_replay_late_value != nullptr &&
         (!isolated_replay_late || !isolated_replay_enabled))
     {
-        std::fprintf(stderr, "EE late isolated replay requires PS2_EE_ISOLATED_REPLAY and mode 1\n");
+        std::fprintf(stderr, "EE late isolated replay requires PS2_EE_ISOLATED_REPLAY and mode 1 or 2\n");
         return 2;
     }
     std::string transfer_capture_environment;
@@ -3867,7 +3870,8 @@ int main(int argc, char** argv)
         (transfer_capture_enabled || !direct_dispatch || native_resolve == nullptr ||
             native_owner_resolve == nullptr || hot_expand_dir != nullptr ||
             !patch_vsync.enabled() || patch_owner_resolve == nullptr ||
-            !isolated_replay.open(isolated_replay_path, isolated_replay_late)))
+            !isolated_replay.open(isolated_replay_path, isolated_replay_late,
+                isolated_replay_event_yield)))
     {
         std::fprintf(stderr, "EE isolated replay requires direct dispatch, patch owner exports, "
             "no other observer or live expansion, and a fresh output directory\n");
@@ -3876,6 +3880,10 @@ int main(int argc, char** argv)
     if (isolated_replay_late)
     {
         std::printf("EE isolated replay late window: first=35000000 last=39500000 capacity=32768\n");
+        if (isolated_replay_event_yield)
+        {
+            std::printf("EE isolated replay event-yield boundaries: enabled\n");
+        }
     }
     if (hle_startup && compatibility_clock)
     {
