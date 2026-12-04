@@ -1979,6 +1979,7 @@ int main(int argc, char** argv)
     const char* patch_vsync_library_path = nullptr;
     const char* patch_vsync_jit_path = nullptr;
     std::vector<uint32_t> patch_toggle_fields;
+    std::vector<uint32_t> data_patch_toggle_fields;
     const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
@@ -2204,6 +2205,20 @@ int main(int argc, char** argv)
                 return 2;
             }
             patch_toggle_fields.push_back(field);
+            continue;
+        }
+        if (argument.starts_with("--patch-data-toggle-field="))
+        {
+            constexpr size_t prefix = sizeof("--patch-data-toggle-field=") - 1u;
+            uint32_t field = 0u;
+            if (!parse_u32(argv[i] + prefix, &field) || field < 2u ||
+                data_patch_toggle_fields.size() >= 64u ||
+                (!data_patch_toggle_fields.empty() && field <= data_patch_toggle_fields.back()))
+            {
+                std::fprintf(stderr, "invalid or unordered RAM patch toggle field\n");
+                return 2;
+            }
+            data_patch_toggle_fields.push_back(field);
             continue;
         }
         if (argument.starts_with("--patch-vsync-jit="))
@@ -2481,6 +2496,13 @@ int main(int argc, char** argv)
         patch_data_vsync_plan_path != nullptr || hot_expand_dir != nullptr))
     {
         std::fprintf(stderr, "EE patch JIT toggling requires executable-only isolated JIT\n");
+        return 2;
+    }
+    if (!data_patch_toggle_fields.empty() &&
+        (patch_data_vsync_plan_path == nullptr || !patch_toggle_fields.empty() ||
+         hot_expand_dir != nullptr))
+    {
+        std::fprintf(stderr, "RAM patch toggling requires a data plan, fixed executable generation and no hot expansion\n");
         return 2;
     }
     if (patch_data_vsync_plan_path != nullptr &&
@@ -4651,6 +4673,8 @@ int main(int argc, char** argv)
     uint64_t patch_field_ordinal = 0u;
     size_t next_patch_toggle = 0u;
     bool patch_requested_active = true;
+    size_t next_data_patch_toggle = 0u;
+    bool data_patch_requested_active = true;
     uint64_t event_yield_count = 0u;
     uint64_t host_yield_count = 0u;
     uint32_t hot_expand_sequence = 0u;
@@ -5792,12 +5816,21 @@ int main(int argc, char** argv)
                     patch_requested_active = !patch_requested_active;
                     ++next_patch_toggle;
                 }
+                const bool data_toggling = next_data_patch_toggle < data_patch_toggle_fields.size() &&
+                    patch_field_ordinal == data_patch_toggle_fields[next_data_patch_toggle];
+                if (data_toggling)
+                {
+                    data_patch_requested_active = !data_patch_requested_active;
+                    ++next_data_patch_toggle;
+                }
                 const bool activating = patch_vsync.enabled() && !patch_vsync.active() &&
                     patch_requested_active;
                 const bool deactivating = patch_vsync.active() && !patch_requested_active;
-                const bool data_activating = data_patch_vsync.enabled() && data_patch_vsync.fields_applied() == 0u;
+                const bool data_activating = data_patch_vsync.enabled() &&
+                    data_patch_requested_active && data_patch_vsync.fields_applied() == 0u;
                 const bool applied = patch_requested_active ?
-                    ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory) :
+                    ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory,
+                        data_patch_requested_active) :
                     (deactivating ? patch_vsync.restore_original(*memory) : patch_vsync.matches(*memory));
                 if (!applied)
                 {
@@ -5850,6 +5883,12 @@ int main(int argc, char** argv)
                     std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+                if (data_toggling)
+                {
+                    std::printf("EE data patch toggle: field=%llu active=%u\n",
+                        static_cast<unsigned long long>(patch_field_ordinal),
+                        data_patch_requested_active ? 1u : 0u);
                 }
             }
         }
@@ -11968,6 +12007,13 @@ int main(int argc, char** argv)
         std::printf("EE patch JIT toggle summary: completed=%zu requested=%zu fields=%llu\n",
             next_patch_toggle, patch_toggle_fields.size(),
             static_cast<unsigned long long>(patch_field_ordinal));
+    }
+    if (!data_patch_toggle_fields.empty())
+    {
+        std::printf("EE data patch toggle summary: completed=%zu requested=%zu fields=%llu active=%u\n",
+            next_data_patch_toggle, data_patch_toggle_fields.size(),
+            static_cast<unsigned long long>(patch_field_ordinal),
+            data_patch_requested_active ? 1u : 0u);
     }
     if (data_patch_vsync.enabled())
     {

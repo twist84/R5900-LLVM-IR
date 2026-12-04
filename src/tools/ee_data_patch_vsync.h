@@ -177,16 +177,19 @@ private:
 // words are entirely file-backed, data spans entirely BSS/unmapped. They
 // cannot overlap. Called at the existing quiescent host dispatch boundary.
 inline bool apply_patch_vsync_field(c_ee_patch_vsync& executable,
-    c_ee_data_patch_vsync& data, ee_memory& memory)
+    c_ee_data_patch_vsync& data, ee_memory& memory, bool data_writes_enabled = true)
 {
+    // Disabling a RAM plan stops future writes only. Guest state is never
+    // rolled back; a later enable reapplies the plan at that VBlank.
+    const bool apply_data = data.enabled() && data_writes_enabled;
     if ((!executable.enabled() && !data.enabled()) ||
         (executable.enabled() && !executable.can_apply_field(memory)) ||
-        (data.enabled() && !data.can_apply_field(memory)))
+        (apply_data && !data.can_apply_field(memory)))
     {
         return false;
     }
     // No guest execution or device callback between validation and writes.
     return (!executable.enabled() || executable.apply_field(memory)) &&
-        (!data.enabled() || data.apply_field(memory));
+        (!apply_data || data.apply_field(memory));
 }
 } // namespace ee
