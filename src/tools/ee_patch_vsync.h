@@ -210,6 +210,54 @@ public:
         return true;
     }
 
+    // The reversible pilot deliberately excludes control-flow changes and
+    // new code ownership. The supervisor additionally certifies identical
+    // original and projected CFGs and complete AOT replacement ownership.
+    bool reversible_immediates() const
+    {
+        if (!enabled())
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            if (word.m_old == word.m_new)
+            {
+                continue;
+            }
+            const uint32_t opcode = word.m_old >> 26u;
+            if ((word.m_old >> 16u) != (word.m_new >> 16u) ||
+                (opcode != 9u && opcode != 13u && opcode != 15u))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Disable only an exactly matching active generation. Never overwrite
+    // a guest-modified instruction or restore unrelated bytes.
+    bool restore_original(ee_memory& memory)
+    {
+        if (!m_active || !reversible_immediates() || !matches(memory))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            for (uint32_t byte = 0u; byte < 4u; ++byte)
+            {
+                const uint32_t shift = byte * 8u;
+                if ((word.m_mask & (0xffu << shift)) != 0u)
+                {
+                    memory.write8(word.m_address + byte, static_cast<uint8_t>(word.m_old >> shift));
+                }
+            }
+        }
+        m_active = false;
+        return true;
+    }
+
     // Called only at a delivered guest VBlank-start edge outside native code.
     // Validate the entire transaction before changing any byte; a partial
     // word may not restore unrelated bytes to the compiled ELF's contents.

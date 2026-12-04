@@ -1157,6 +1157,8 @@ void usage(const char* program)
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
         "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
         "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
+        "  --patch-vsync-jit=DIR  Authenticated session-local patch JIT plans\n"
+        "  --patch-jit-toggle-field=N  Toggle reversible immediate patches at VBlank N (N >= 2)\n"
         "  --patch-data-vsync-plan=FILE  Experimental timing-1 RAM-only PNACH plan\n"
         "  --trace-entry=0xPC   Print arguments and pointed-to words at a guest entry\n"
         "  --memcard-discard-writes Keep card writes in memory for this replay\n"
@@ -1976,6 +1978,7 @@ int main(int argc, char** argv)
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
     const char* patch_vsync_jit_path = nullptr;
+    std::vector<uint32_t> patch_toggle_fields;
     const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
@@ -2187,6 +2190,20 @@ int main(int argc, char** argv)
                 return 2;
             }
             patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-jit-toggle-field="))
+        {
+            constexpr size_t prefix = sizeof("--patch-jit-toggle-field=") - 1u;
+            uint32_t field = 0u;
+            if (!parse_u32(argv[i] + prefix, &field) || field < 2u ||
+                patch_toggle_fields.size() >= 64u ||
+                (!patch_toggle_fields.empty() && field <= patch_toggle_fields.back()))
+            {
+                std::fprintf(stderr, "invalid or unordered patch JIT toggle field\n");
+                return 2;
+            }
+            patch_toggle_fields.push_back(field);
             continue;
         }
         if (argument.starts_with("--patch-vsync-jit="))
@@ -2460,6 +2477,12 @@ int main(int argc, char** argv)
     }
 
     const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
+    if (!patch_toggle_fields.empty() && (!patch_jit_enabled ||
+        patch_data_vsync_plan_path != nullptr || hot_expand_dir != nullptr))
+    {
+        std::fprintf(stderr, "EE patch JIT toggling requires executable-only isolated JIT\n");
+        return 2;
+    }
     if (patch_data_vsync_plan_path != nullptr &&
         (!hle_startup || !compatibility_clock ||
          (hot_expand_dir != nullptr && !patch_jit_enabled) || override_entry))
@@ -2928,6 +2951,12 @@ int main(int argc, char** argv)
             count == 0u || count > 128u)
         {
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
+            return 2;
+        }
+        if (!patch_toggle_fields.empty() &&
+            (magic != "EE_PATCH_JIT_V1" || !patch_vsync.reversible_immediates()))
+        {
+            std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 ownership\n");
             return 2;
         }
         const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
@@ -4612,6 +4641,9 @@ int main(int argc, char** argv)
 
     uint32_t remaining = budget;
     uint64_t dispatched = 0;
+    uint64_t patch_field_ordinal = 0u;
+    size_t next_patch_toggle = 0u;
+    bool patch_requested_active = true;
     uint64_t event_yield_count = 0u;
     uint64_t host_yield_count = 0u;
     uint32_t hot_expand_sequence = 0u;
@@ -5746,14 +5778,26 @@ int main(int argc, char** argv)
                 {
                     continue;
                 }
-                const bool activating = patch_vsync.enabled() && !patch_vsync.active();
+                ++patch_field_ordinal;
+                if (next_patch_toggle < patch_toggle_fields.size() &&
+                    patch_field_ordinal == patch_toggle_fields[next_patch_toggle])
+                {
+                    patch_requested_active = !patch_requested_active;
+                    ++next_patch_toggle;
+                }
+                const bool activating = patch_vsync.enabled() && !patch_vsync.active() &&
+                    patch_requested_active;
+                const bool deactivating = patch_vsync.active() && !patch_requested_active;
                 const bool data_activating = data_patch_vsync.enabled() && data_patch_vsync.fields_applied() == 0u;
-                if (!ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory))
+                const bool applied = patch_requested_active ?
+                    ee::apply_patch_vsync_field(patch_vsync, data_patch_vsync, *memory) :
+                    (deactivating ? patch_vsync.restore_original(*memory) : patch_vsync.matches(*memory));
+                if (!applied)
                 {
                     std::fprintf(stderr, "EE patch VSync field transaction rejected\n");
                     return e_device_service::failed;
                 }
-                if (activating)
+                if (activating || deactivating)
                 {
                     // No native frame is live here. The candidate was loaded
                     // before guest execution; replace all cached native targets
@@ -5783,9 +5827,16 @@ int main(int argc, char** argv)
                     }
                     // For JIT replacements, keep the original library. The
                     // active patch flag now permits overriding its owned PCs.
-                    std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
+                    std::printf("EE patch VSync: %s at dispatch=%llu cycle=%llu\n",
+                        activating ? "activated" : "deactivated",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                    if (!patch_toggle_fields.empty())
+                    {
+                        std::printf("EE patch JIT toggle: field=%llu active=%u\n",
+                            static_cast<unsigned long long>(patch_field_ordinal),
+                            patch_vsync.active() ? 1u : 0u);
+                    }
                 }
                 if (data_activating)
                 {
@@ -11904,6 +11955,12 @@ int main(int argc, char** argv)
             iop_kernel->hardware().sio2_pad0_poll_count(),
             iop_kernel->hardware().sio2_pad0_script_pressed_polls(),
             pad0_script.size());
+    }
+    if (!patch_toggle_fields.empty())
+    {
+        std::printf("EE patch JIT toggle summary: completed=%zu requested=%zu fields=%llu\n",
+            next_patch_toggle, patch_toggle_fields.size(),
+            static_cast<unsigned long long>(patch_field_ordinal));
     }
     if (data_patch_vsync.enabled())
     {
