@@ -2920,12 +2920,14 @@ int main(int argc, char** argv)
         std::ifstream inventory(folder / "inventory.txt", std::ios::binary);
         std::string magic, trailing;
         uint32_t count = 0u;
-        if (!(inventory >> magic >> count) || magic != "EE_PATCH_JIT_V1" ||
+        if (!(inventory >> magic >> count) ||
+            (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2") ||
             count == 0u || count > 128u)
         {
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
             return 2;
         }
+        const bool expanded_inventory = magic == "EE_PATCH_JIT_V2";
         std::set<uint32_t> covered;
         uint32_t previous = 0u;
         for (uint32_t i = 0u; i < count; ++i)
@@ -2937,6 +2939,35 @@ int main(int argc, char** argv)
                 return 2;
             }
             previous = entry;
+            uint32_t original_owner = entry;
+            std::set<uint32_t> new_blocks;
+            if (expanded_inventory)
+            {
+                uint32_t new_count = 0u;
+                if (!(inventory >> original_owner >> new_count) ||
+                    (original_owner != 0u && original_owner != entry) ||
+                    new_count > 128u || (original_owner == 0u && new_count != 1u))
+                {
+                    std::fprintf(stderr, "EE patch JIT expansion inventory rejected\n");
+                    return 2;
+                }
+                for (uint32_t n = 0u; n < new_count; ++n)
+                {
+                    uint32_t block = 0u;
+                    if (!(inventory >> block) || block == 0u || (block & 3u) ||
+                        native_resolve(block) != nullptr || !new_blocks.insert(block).second)
+                    {
+                        std::fprintf(stderr, "EE patch JIT new dispatch inventory rejected\n");
+                        return 2;
+                    }
+                }
+                if ((original_owner == 0u && !new_blocks.contains(entry)) ||
+                    (original_owner != 0u && new_blocks.contains(entry)))
+                {
+                    std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
+                    return 2;
+                }
+            }
             char name[32]{};
             std::snprintf(name, sizeof(name), "owner-%08x", entry);
             bool changed = false;
@@ -2960,12 +2991,24 @@ int main(int argc, char** argv)
                 }
                 return true;
             };
-            // A patch may replace only entries owned by this original AOT
-            // function. Missing/ambiguous/injected owners are refused.
+            // V1 retains strict replacement-only admission. V2 may publish
+            // explicitly declared new blocks, never an existing AOT target
+            // from an unrelated owner. The supervisor proves the CFG delta.
+            std::set<uint32_t> seen_new_blocks;
             const auto refused_owner = [&](uint32_t pc)
             {
                 const auto target = native_resolve(pc);
-                if (target == nullptr || module.owner_resolver()(pc, target) != entry)
+                if (target == nullptr)
+                {
+                    if (!new_blocks.contains(pc))
+                    {
+                        return true;
+                    }
+                    seen_new_blocks.insert(pc);
+                    return false;
+                }
+                if (original_owner == 0u ||
+                    module.owner_resolver()(pc, target) != original_owner)
                 {
                     return true;
                 }
@@ -2973,7 +3016,8 @@ int main(int argc, char** argv)
                 return false;
             };
             if (!patch_jit.admit(folder / name / "plan.txt", entry,
-                    projected_word, refused_owner, failure) || !changed)
+                    projected_word, refused_owner, failure) || !changed ||
+                seen_new_blocks != new_blocks)
             {
                 std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
                 return 2;
