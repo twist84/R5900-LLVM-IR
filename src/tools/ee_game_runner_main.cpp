@@ -5496,9 +5496,9 @@ int main(int argc, char** argv)
         word = memory->read32(pc);
         return word == expected;
     };
-    if (patch_jit_enabled && (idle_skip || profile_horizon))
+    if (patch_jit_enabled && profile_horizon)
     {
-        std::fprintf(stderr, "EE patch JIT pilot requires idle skip and horizon disabled\n");
+        std::fprintf(stderr, "EE patch JIT pilot requires horizon disabled\n");
         return 2;
     }
     if (live_jit.active() && profile_horizon)
@@ -5509,6 +5509,10 @@ int main(int argc, char** argv)
     if (live_jit.active() && idle_skip)
     {
         std::printf("EE JIT: idle skip enabled for permanent AOT entries only\n");
+    }
+    if (patch_jit_enabled && idle_skip)
+    {
+        std::printf("EE patch JIT: idle skip enabled for unaffected permanent AOT entries only\n");
     }
     if (patch_session)
     {
@@ -7257,6 +7261,15 @@ int main(int argc, char** argv)
                 // Only consult the resolver when an idle probe could arm.
                 arm_idle_probe = native_resolve != nullptr &&
                     native_resolve(from_pc) != nullptr;
+            }
+            if (arm_idle_probe && patch_jit_enabled)
+            {
+                // A replaced owner is excluded in BOTH arms. A new paired
+                // case, injected entry or trampoline continuation has no AOT
+                // target and is also excluded. The active RAM/shape checks
+                // below remain mandatory for all remaining AOT loops.
+                const auto target = native_resolve != nullptr ? native_resolve(from_pc) : nullptr;
+                arm_idle_probe = target != nullptr && !patch_jit_replaced_targets.contains(target);
             }
             if (arm_idle_probe && patch_session)
             {
