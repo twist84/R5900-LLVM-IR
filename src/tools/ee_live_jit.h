@@ -6,10 +6,13 @@
 #include "ee_dispatcher.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -211,7 +214,8 @@ public:
     // Ordinary miss admission retains the same disjoint ownership checks.
     template<typename Read, typename Owned>
     bool admit(const std::filesystem::path& plan, uint32_t requested,
-               Read&& read, Owned&& owned, std::string& error, bool diagnostic = false)
+               Read&& read, Owned&& owned, std::string& error, bool diagnostic = false,
+               const std::function<void()>& poll_host = {})
     {
         if (!active())
         {
@@ -319,8 +323,28 @@ public:
                     pc, ir.size(), words, blocks);
                 std::fflush(stderr);
             }
-            const auto address = m_compile(m_session, pc, name.c_str(), ir.data(), ir.size(),
-                                           message, sizeof(message));
+            const auto compile = [&]()
+            {
+                return m_compile(m_session, pc, name.c_str(), ir.data(), ir.size(),
+                    message, sizeof(message));
+            };
+            uintptr_t address = 0;
+            if (poll_host)
+            {
+                // Only ORC materialization runs on the worker. Guest
+                // memory, dispatch ownership and publication remain on
+                // the runner thread, after the worker has joined.
+                auto future = std::async(std::launch::async, compile);
+                while (future.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready)
+                {
+                    poll_host();
+                }
+                address = future.get();
+            }
+            else
+            {
+                address = compile();
+            }
             if (diagnostic)
             {
                 std::fprintf(stderr, "EE JIT materialization end: pc=0x%08x success=%u\n",

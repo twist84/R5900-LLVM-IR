@@ -8260,11 +8260,18 @@ int main(int argc, char** argv)
                 std::fflush(stderr);
                 host_audio.pause();
                 const auto jit_start = std::chrono::steady_clock::now();
+                std::function<void()> poll_materialization;
+#ifdef EE_ENABLE_RAYLIB_WINDOW
+                if (gs_webgpu_window)
+                {
+                    poll_materialization = [&]() { raylib_window.poll_compile_wait(); };
+                }
+#endif
                 const bool admitted = live_jit.admit(replacement, from_pc, read_jit_word,
                     [&](uint32_t pc)
                     {
                         return native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc);
-                    }, failure, true);
+                    }, failure, true, poll_materialization);
                 std::fprintf(stderr, "EE JIT admission end: request=%u pc=0x%08x success=%u\n",
                     hot_expand_sequence, from_pc, admitted ? 1u : 0u);
                 std::fflush(stderr);
