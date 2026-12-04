@@ -1980,6 +1980,8 @@ int main(int argc, char** argv)
     const char* patch_vsync_library_path = nullptr;
     const char* patch_vsync_jit_path = nullptr;
     const char* patch_aot_overlay_path = nullptr;
+    const char* live_patch_control_path = nullptr;
+    bool live_patch_control_ram = false;
     std::vector<uint32_t> patch_toggle_fields;
     std::vector<uint32_t> data_patch_toggle_fields;
     const char* patch_data_vsync_plan_path = nullptr;
@@ -2193,6 +2195,19 @@ int main(int argc, char** argv)
                 return 2;
             }
             patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-live-code-control=") ||
+            argument.starts_with("--patch-live-ram-control="))
+        {
+            const size_t prefix = argument.find('=') + 1u;
+            if (argument.size() == prefix || live_patch_control_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate live patch control\n");
+                return 2;
+            }
+            live_patch_control_ram = argument.starts_with("--patch-live-ram-control=");
+            live_patch_control_path = argv[i] + prefix;
             continue;
         }
         if (argument.starts_with("--patch-jit-toggle-field="))
@@ -2511,6 +2526,23 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "sparse AOT requires isolated executable patch plans\n");
         return 2;
+    }
+    const bool live_code_control = live_patch_control_path != nullptr && !live_patch_control_ram;
+    const bool live_ram_control = live_patch_control_path != nullptr && live_patch_control_ram;
+    if (live_patch_control_path != nullptr)
+    {
+        const std::filesystem::path folder(live_patch_control_path);
+        std::error_code error;
+        if (!folder.is_absolute() || !std::filesystem::is_directory(folder, error) || error ||
+            std::filesystem::exists(folder / "ack-0.txt", error) || error ||
+            !patch_toggle_fields.empty() || !data_patch_toggle_fields.empty() ||
+            hot_expand_dir != nullptr || !patch_jit_enabled ||
+            (live_code_control && patch_data_vsync_plan_path != nullptr) ||
+            (live_ram_control && patch_data_vsync_plan_path == nullptr))
+        {
+            std::fprintf(stderr, "live patch control requires a fresh isolated session and compatible patch plan\n");
+            return 2;
+        }
     }
     if (!patch_toggle_fields.empty() && (!patch_jit_enabled ||
         patch_data_vsync_plan_path != nullptr || hot_expand_dir != nullptr))
@@ -3013,7 +3045,7 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
             return 2;
         }
-        if (!patch_toggle_fields.empty() &&
+        if ((!patch_toggle_fields.empty() || live_code_control) &&
             ((magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V3") ||
              !patch_vsync.reversible_immediates()))
         {
@@ -3070,7 +3102,7 @@ int main(int argc, char** argv)
                     return 2;
                 }
             }
-            if ((!patch_toggle_fields.empty() || patch_aot_enabled) && !paired &&
+            if ((!patch_toggle_fields.empty() || live_code_control || patch_aot_enabled) && !paired &&
                 (original_owner != entry || !new_blocks.empty()))
             {
                 std::fprintf(stderr, "EE patch JIT toggling refuses unpaired dispatch additions\n");
@@ -4720,6 +4752,7 @@ int main(int argc, char** argv)
     bool patch_requested_active = true;
     size_t next_data_patch_toggle = 0u;
     bool data_patch_requested_active = true;
+    uint64_t live_patch_sequence = 0u;
     uint64_t event_yield_count = 0u;
     uint64_t host_yield_count = 0u;
     uint32_t hot_expand_sequence = 0u;
@@ -5868,6 +5901,39 @@ int main(int argc, char** argv)
                     data_patch_requested_active = !data_patch_requested_active;
                     ++next_data_patch_toggle;
                 }
+                bool live_request = false;
+                if (live_patch_control_path != nullptr && patch_field_ordinal > 1u)
+                {
+                    const std::filesystem::path folder(live_patch_control_path);
+                    const auto request = folder / ("request-" + std::to_string(live_patch_sequence) + ".txt");
+                    std::error_code error;
+                    if (std::filesystem::exists(request, error))
+                    {
+                        std::ifstream input(request, std::ios::binary);
+                        char value = '\0', newline = '\0', trailing = '\0';
+                        if (!input.get(value) || !input.get(newline) ||
+                            (value != '0' && value != '1') || newline != '\n' ||
+                            input.get(trailing) || !input.eof())
+                        {
+                            std::fprintf(stderr, "invalid live patch control request\n");
+                            return e_device_service::failed;
+                        }
+                        if (live_ram_control)
+                        {
+                            data_patch_requested_active = value == '1';
+                        }
+                        else
+                        {
+                            patch_requested_active = value == '1';
+                        }
+                        live_request = true;
+                    }
+                    else if (error)
+                    {
+                        std::fprintf(stderr, "live patch control request lookup failed\n");
+                        return e_device_service::failed;
+                    }
+                }
                 const bool activating = patch_vsync.enabled() && !patch_vsync.active() &&
                     patch_requested_active;
                 const bool deactivating = patch_vsync.active() && !patch_requested_active;
@@ -5928,6 +5994,34 @@ int main(int argc, char** argv)
                     std::printf("EE data patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
+                }
+                if (live_patch_control_path != nullptr && (patch_field_ordinal == 1u || live_request))
+                {
+                    const std::filesystem::path folder(live_patch_control_path);
+                    const auto name = "ack-" + std::to_string(live_patch_sequence);
+                    const auto pending = folder / (name + ".tmp");
+                    const auto receipt = folder / (name + ".txt");
+                    const bool active = live_ram_control ? data_patch_requested_active : patch_vsync.active();
+                    std::ofstream output(pending, std::ios::binary | std::ios::trunc);
+                    output << (active ? '1' : '0') << '\n';
+                    output.close();
+                    std::error_code error;
+                    if (!output || std::filesystem::exists(receipt, error) || error)
+                    {
+                        std::fprintf(stderr, "live patch control acknowledgement failed\n");
+                        return e_device_service::failed;
+                    }
+                    std::filesystem::rename(pending, receipt, error);
+                    if (error)
+                    {
+                        std::fprintf(stderr, "live patch control acknowledgement publication failed\n");
+                        return e_device_service::failed;
+                    }
+                    std::printf("EE live patch control: sequence=%llu field=%llu active=%u\n",
+                        static_cast<unsigned long long>(live_patch_sequence),
+                        static_cast<unsigned long long>(patch_field_ordinal), active ? 1u : 0u);
+                    std::fflush(stdout);
+                    ++live_patch_sequence;
                 }
                 if (data_toggling)
                 {
