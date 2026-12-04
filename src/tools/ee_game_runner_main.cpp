@@ -2954,9 +2954,10 @@ int main(int argc, char** argv)
             return 2;
         }
         if (!patch_toggle_fields.empty() &&
-            (magic != "EE_PATCH_JIT_V1" || !patch_vsync.reversible_immediates()))
+            ((magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V3") ||
+             !patch_vsync.reversible_immediates()))
         {
-            std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 ownership\n");
+            std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 or paired V3 ownership\n");
             return 2;
         }
         const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
@@ -3008,6 +3009,12 @@ int main(int argc, char** argv)
                     std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
                     return 2;
                 }
+            }
+            if (!patch_toggle_fields.empty() && !paired &&
+                (original_owner != entry || !new_blocks.empty()))
+            {
+                std::fprintf(stderr, "EE patch JIT toggling refuses unpaired dispatch additions\n");
+                return 2;
             }
             char name[32]{};
             std::snprintf(name, sizeof(name), "owner-%08x", entry);
