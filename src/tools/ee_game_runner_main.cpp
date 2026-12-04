@@ -2471,8 +2471,7 @@ int main(int argc, char** argv)
     const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
     if ((patch_vsync_plan_path == nullptr) !=
             (patch_vsync_library_path == nullptr && !patch_jit_enabled) ||
-        (patch_jit_enabled && (patch_vsync_library_path != nullptr ||
-            patch_data_vsync_plan_path != nullptr)) ||
+        (patch_jit_enabled && patch_vsync_library_path != nullptr) ||
         (patch_vsync_plan_path != nullptr &&
             (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
     {
