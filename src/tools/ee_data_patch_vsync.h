@@ -26,6 +26,7 @@ public:
         uint32_t m_address = 0u;
         uint32_t m_width = 0u;
         uint32_t m_value = 0u;
+        uint32_t m_group = 0u;
     };
 
     bool parse(std::string_view text)
@@ -137,6 +138,47 @@ public:
         }
         for (const s_write& write : m_writes)
         {
+            for (uint32_t byte = 0u; byte < write.m_width; ++byte)
+            {
+                memory.write8(write.m_address + byte,
+                    static_cast<uint8_t>(write.m_value >> (8u * byte)));
+            }
+        }
+        ++m_fields_applied;
+        return true;
+    }
+
+    bool configure_groups(const std::map<uint32_t, uint32_t>& groups)
+    {
+        if (m_fields_applied != 0u)
+        {
+            return false;
+        }
+        size_t matched = 0u;
+        for (s_write& write : m_writes)
+        {
+            const auto it = groups.find(write.m_address);
+            if (it != groups.end())
+            {
+                write.m_group = it->second;
+                ++matched;
+            }
+        }
+        return matched == groups.size();
+    }
+
+    bool apply_group_field(ee_memory& memory, uint32_t enabled_groups)
+    {
+        if (!can_apply_field(memory))
+        {
+            return false;
+        }
+        for (const s_write& write : m_writes)
+        {
+            if (write.m_group != 0u && (enabled_groups & write.m_group) == 0u)
+            {
+                continue;
+            }
             for (uint32_t byte = 0u; byte < write.m_width; ++byte)
             {
                 memory.write8(write.m_address + byte,
