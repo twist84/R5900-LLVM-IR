@@ -2902,6 +2902,7 @@ int main(int argc, char** argv)
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     ee::c_ee_live_jit live_jit;
     ee::c_ee_live_jit patch_jit;
+    std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
     if (patch_jit_enabled)
@@ -2964,7 +2965,12 @@ int main(int argc, char** argv)
             const auto refused_owner = [&](uint32_t pc)
             {
                 const auto target = native_resolve(pc);
-                return target == nullptr || module.owner_resolver()(pc, target) != entry;
+                if (target == nullptr || module.owner_resolver()(pc, target) != entry)
+                {
+                    return true;
+                }
+                patch_jit_replaced_targets.insert(target);
+                return false;
             };
             if (!patch_jit.admit(folder / name / "plan.txt", entry,
                     projected_word, refused_owner, failure) || !changed)
@@ -7348,6 +7354,11 @@ int main(int argc, char** argv)
                 if (replacement != nullptr)
                 {
                     resolved = replacement;
+                }
+                else if (resolved != nullptr && patch_jit_replaced_targets.contains(resolved))
+                {
+                    std::fprintf(stderr, "EE patch JIT missing replacement block at 0x%08x\n", from_pc);
+                    return 1;
                 }
             }
             if (resolved == nullptr && live_jit.active() &&
