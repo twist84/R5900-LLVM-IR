@@ -5274,10 +5274,14 @@ int main(int argc, char** argv)
         word = memory->read32(pc);
         return word == expected;
     };
-    if (live_jit.active() && (idle_skip || profile_horizon))
+    if (live_jit.active() && profile_horizon)
     {
-        std::fprintf(stderr, "EE JIT pilot requires idle skip and horizon profiling disabled\n");
+        std::fprintf(stderr, "EE JIT pilot requires horizon profiling disabled\n");
         return 2;
+    }
+    if (live_jit.active() && idle_skip)
+    {
+        std::printf("EE JIT: idle skip enabled for permanent AOT entries only\n");
     }
     if (patch_session)
     {
@@ -7013,6 +7017,15 @@ int main(int argc, char** argv)
                 idle_probe_headers, from_pc, idle_probe_eligible, event_timed_entry,
                 skip_ineligible_idle_lookup);
             bool arm_idle_probe = idle_probe_eligible && (!event_timed_entry || idle_candidate_entry);
+            if (arm_idle_probe && live_jit.active())
+            {
+                // The permanent AOT resolver retains priority. An unowned PC
+                // (including a cached or newly admitted JIT entry) must
+                // execute without an idle probe or its reduced slice budget.
+                // Only consult the resolver when an idle probe could arm.
+                arm_idle_probe = native_resolve != nullptr &&
+                    native_resolve(from_pc) != nullptr;
+            }
             if (arm_idle_probe && patch_session)
             {
                 const auto shape = idle_loop_shapes.find(from_pc);
