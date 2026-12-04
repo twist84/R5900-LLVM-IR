@@ -1,9 +1,30 @@
 #include "../../src/tools/ee_iop_service_attribution.h"
+#include "../../src/tools/ee_iop_clock.h"
 
 #include <cstdio>
 
+static_assert(!ee::ee_iop_defer_idle_debt(1u, 1u, 8u, false));
+static_assert(!ee::ee_iop_defer_idle_debt(0u, 8u, 8u, false));
+static_assert(ee::ee_iop_defer_idle_debt(7u, 8u, 8u, false));
+static_assert(!ee::ee_iop_defer_idle_debt(8u, 8u, 64u, false));
+static_assert(!ee::ee_iop_defer_idle_debt(7u, 8u, 7u, false));
+static_assert(!ee::ee_iop_defer_idle_debt(7u, 8u, ee::c_ee_iop_clock::k_no_deadline, false));
+static_assert(!ee::ee_iop_defer_idle_debt(7u, 8u, 8u, true));
+
 int main()
 {
+    ee::c_ee_iop_clock clock;
+    if (clock.observe(0u) != ee::c_ee_iop_clock::e_result::accepted ||
+        clock.observe(31u) != ee::c_ee_iop_clock::e_result::accepted ||
+        clock.due() != 3u ||
+        !ee::ee_iop_defer_idle_debt(clock.due(), 8u, 16u, false) ||
+        clock.observe(64u) != ee::c_ee_iop_clock::e_result::accepted ||
+        clock.due() != 8u ||
+        ee::ee_iop_defer_idle_debt(clock.due(), 8u, 16u, false) ||
+        !clock.consume(8u) || clock.due() != 0u)
+    {
+        return 5;
+    }
     ee::c_iop_service_attribution profile;
     profile.checkpoint(false);
     profile.checkpoint(true);

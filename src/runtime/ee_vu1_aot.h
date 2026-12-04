@@ -2,6 +2,7 @@
 
 #include "ee_vu1.h"
 #include "ee_vu1_memo_shadow.h"
+#include "ee_vu1_replay.h"
 
 #include <bitset>
 #include <cstdio>
@@ -73,9 +74,12 @@ public:
             capture(code, pc);
         }
     }
+    bool enable_replay_capture(const std::string& path,
+        std::span<const std::pair<uint32_t, uint64_t>> targets, std::string* error);
     bool try_run(s_ee_vu1_state& state, const t_vu1_code& code,
         t_vu1_code& data, uint32_t pc, uint32_t top, uint32_t itop,
-        std::vector<uint8_t>& path1, s_ee_vu1_issue& issue);
+        std::vector<uint8_t>& path1, s_ee_vu1_issue& issue,
+        uint64_t expected_code_hash = 0u, std::vector<uint32_t>* observed_kicks = nullptr);
     void write_json(FILE* output) const;
     void write_load_profile(FILE* output) const;
     uint64_t native_runs() const { return m_native_runs; }
@@ -104,6 +108,9 @@ private:
         std::vector<s_code_range> m_ranges;
         t_vu1_aot_entry m_entry = nullptr;
         t_vu1_aot_mul_profile m_mul_profile = nullptr;
+        // Optional single-library shortcut diagnostics. Static export table ABI stays unchanged.
+        t_vu1_aot_mul_profile m_shortcut_profile = nullptr;
+        t_vu1_aot_mul_profile m_add_shortcut_profile = nullptr;
         // Host diagnostics only; ownership follows the AOT backend.
         size_t m_library_index = 0u;
         uint64_t m_code_hash = 0u;
@@ -116,9 +123,27 @@ private:
         uint64_t m_compiled_exclusive_ns = 0u;
         std::unique_ptr<s_vu1_memo_profile> m_memo;
     };
-    bool register_programs(std::span<const s_vu1_aot_exports> exports, std::string* error);
+    bool register_programs(std::span<const s_vu1_aot_exports> exports, std::string* error,
+        t_vu1_aot_mul_profile shortcut_profile = nullptr,
+        t_vu1_aot_mul_profile add_shortcut_profile = nullptr);
     bool validate_program(const s_vu1_aot_exports& exports, uint32_t& start,
         s_program& program, std::string* error) const;
+    struct s_replay_target
+    {
+        uint32_t m_pc = 0u;
+        uint64_t m_hash = 0u;
+        uint64_t m_seen = 0u;
+        uint32_t m_written = 0u;
+        std::unique_ptr<s_vu1_replay_record> m_last;
+    };
+    std::unique_ptr<s_vu1_replay_record> begin_replay_capture(
+        uint32_t pc, uint64_t hash, const s_ee_vu1_state& state, const t_vu1_code& code,
+        const t_vu1_code& data, uint32_t top, uint32_t itop, const std::vector<uint8_t>& path);
+    void finish_replay_capture(s_vu1_replay_record& record, const s_ee_vu1_state& state,
+        const t_vu1_code& data, const std::vector<uint8_t>& path, const s_ee_vu1_issue& issue, bool accepted);
+    std::filesystem::path m_replay_path;
+    std::vector<s_replay_target> m_replay_targets;
+    uint64_t m_replay_errors = 0u;
     bool m_memo_enabled = false;
     size_t m_memo_programs = 0u;
     std::array<std::pair<uint32_t, uint64_t>, 2> m_memo_targets{};

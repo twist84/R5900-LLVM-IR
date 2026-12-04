@@ -92,6 +92,7 @@ struct s_native_kick_context
     std::vector<uint8_t>& m_path1;
     s_ee_vu1_issue m_issue{};
     std::vector<uint32_t>* m_memo_kicks = nullptr;
+    std::vector<uint32_t>* m_replay_kicks = nullptr;
 };
 
 uint32_t native_kick(void* context, uint32_t address)
@@ -104,6 +105,13 @@ uint32_t native_kick_shadow(void* context, uint32_t address)
     auto& kick = *static_cast<s_native_kick_context*>(context);
     kick.m_memo_kicks->push_back(address);
     return native_kick(context, address);
+}
+uint32_t native_kick_replay(void* context, uint32_t address)
+{
+    auto& kick = *static_cast<s_native_kick_context*>(context);
+    kick.m_replay_kicks->push_back(address);
+    return kick.m_memo_kicks != nullptr ? native_kick_shadow(context, address) :
+        native_kick(context, address);
 }
 uint64_t native_efu(uint32_t index, uint32_t component, uint32_t x,
     uint32_t y, uint32_t z, uint32_t w)
@@ -120,6 +128,23 @@ uint64_t native_efu(uint32_t index, uint32_t component, uint32_t x,
 
 c_ee_vu1_aot::c_ee_vu1_aot()
 {
+    const char* replay = std::getenv("PS2_VU1_REPLAY_CAPTURE");
+    if (replay != nullptr && *replay != '\0')
+    {
+        constexpr std::array<std::pair<uint32_t, uint64_t>, 5> targets{{
+            {0x0730u, UINT64_C(0x80e18246ed4922d9)},
+            {0x0620u, UINT64_C(0xa915d89f3ba0632f)},
+            {0x0130u, UINT64_C(0xd24243d85623a7b6)},
+            {0x0420u, UINT64_C(0x98852bb5a156b5ea)},
+            {0x05a0u, UINT64_C(0xbf5c11d796155398)}
+        }};
+        std::string error;
+        if (!enable_replay_capture(replay, targets, &error))
+        {
+            ++m_replay_errors;
+            std::fprintf(stderr, "VU1 replay capture failed: %s\n", error.c_str());
+        }
+    }
     const char* enabled = std::getenv("PS2_VU1_MEMO_SHADOW");
     if (enabled != nullptr && std::strcmp(enabled, "1") == 0)
     {
@@ -200,8 +225,13 @@ bool c_ee_vu1_aot::open(const std::string& path, std::string* error)
             reinterpret_cast<t_vu1_aot_entry>(symbol("ee_vu1_program")),
             reinterpret_cast<t_vu1_aot_mul_profile>(symbol("ee_vu1_mul_profile"))
         };
+        const auto shortcut_profile = reinterpret_cast<t_vu1_aot_mul_profile>(
+            symbol("ee_vu1_shortcut_profile"));
         m_symbol_lookup_ns += load_elapsed_ns(lookup_start);
-        registered = register_programs(std::span(&exports, 1u), &reason);
+        const auto add_shortcut_profile = reinterpret_cast<t_vu1_aot_mul_profile>(
+            symbol("ee_vu1_add_shortcut_profile"));
+        registered = register_programs(std::span(&exports, 1u), &reason, shortcut_profile,
+            add_shortcut_profile);
     }
     if (!registered)
     {
@@ -226,7 +256,8 @@ bool c_ee_vu1_aot::register_table(const s_vu1_aot_table* table, std::string* err
 }
 
 bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
-    std::string* error)
+    std::string* error, t_vu1_aot_mul_profile shortcut_profile,
+    t_vu1_aot_mul_profile add_shortcut_profile)
 {
     const auto registration_start = t_load_clock::now();
     std::vector<std::pair<uint32_t, s_program>> pending(exports.size());
@@ -239,6 +270,8 @@ bool c_ee_vu1_aot::register_programs(std::span<const s_vu1_aot_exports> exports,
             return false;
         }
         program.m_library_index = m_program_count + index;
+        program.m_shortcut_profile = shortcut_profile;
+        program.m_add_shortcut_profile = add_shortcut_profile;
     }
     for (auto& [start, program] : pending)
     {
@@ -489,10 +522,135 @@ void c_ee_vu1_aot::capture(const t_vu1_code& code, uint32_t pc)
     ++m_capture_errors;
 }
 
+bool c_ee_vu1_aot::enable_replay_capture(const std::string& path,
+    std::span<const std::pair<uint32_t, uint64_t>> targets, std::string* error)
+{
+    std::error_code ec;
+    for (size_t i = 0u; i < targets.size(); ++i)
+    {
+        const auto& [pc, hash] = targets[i];
+        if (pc >= c_ee_vu1::k_memory_size || (pc & 7u) != 0u || hash == 0u ||
+            std::find(targets.begin(), targets.begin() + static_cast<std::ptrdiff_t>(i), targets[i]) !=
+                targets.begin() + static_cast<std::ptrdiff_t>(i))
+        {
+            if (error != nullptr)
+            {
+                *error = "invalid or duplicate capture identity";
+            }
+            return false;
+        }
+    }
+    if (path.empty() || targets.empty() || !m_replay_path.empty() ||
+        !std::filesystem::create_directory(path, ec))
+    {
+        if (error != nullptr)
+        {
+            *error = ec ? ec.message() : "capture requires a fresh directory and explicit targets";
+        }
+        return false;
+    }
+    m_replay_path = path;
+    for (const auto& [pc, hash] : targets)
+    {
+        s_replay_target target{};
+        target.m_pc = pc;
+        target.m_hash = hash;
+        m_replay_targets.push_back(std::move(target));
+    }
+    return true;
+}
+
+std::unique_ptr<s_vu1_replay_record> c_ee_vu1_aot::begin_replay_capture(
+    uint32_t pc, uint64_t hash, const s_ee_vu1_state& state, const t_vu1_code& code,
+    const t_vu1_code& data, uint32_t top, uint32_t itop, const std::vector<uint8_t>& path)
+{
+    for (auto& target : m_replay_targets)
+    {
+        if (target.m_pc != pc || target.m_hash != hash)
+        {
+            continue;
+        }
+        const uint64_t seen = ++target.m_seen;
+        const bool sample = seen == 1u || seen == 16u || seen == 128u || seen == 1024u ||
+            seen == 4096u || seen == 16384u || (seen % 32768u) == 0u;
+        if (!sample || target.m_written >= 16u || m_replay_errors != 0u)
+        {
+            break;
+        }
+        if (path.size() > c_vu1_replay_codec::k_max_path)
+        {
+            ++m_replay_errors;
+            break;
+        }
+        auto record = std::make_unique<s_vu1_replay_record>();
+        record->m_abi = k_vu1_aot_abi;
+        record->m_pc = pc;
+        record->m_code_hash = hash;
+        record->m_ordinal = seen;
+        record->m_top = top;
+        record->m_itop = itop;
+        record->m_code = code;
+        record->m_before = state;
+        record->m_data_before = data;
+        record->m_path_before = path;
+        if (target.m_last && c_vu1_replay_codec::same_input(*target.m_last, *record))
+        {
+            break;
+        }
+        return record;
+    }
+    return {};
+}
+
+void c_ee_vu1_aot::finish_replay_capture(s_vu1_replay_record& record,
+    const s_ee_vu1_state& state, const t_vu1_code& data,
+    const std::vector<uint8_t>& path, const s_ee_vu1_issue& issue, bool accepted)
+{
+    record.m_after = state;
+    record.m_data_after = data;
+    record.m_path_after = path;
+    record.m_issue = issue;
+    record.m_accepted = accepted;
+    char filename[96]{};
+    std::snprintf(filename, sizeof(filename), "%04x-%016llx-%012llu.vur",
+        static_cast<unsigned int>(record.m_pc),
+        static_cast<unsigned long long>(record.m_code_hash),
+        static_cast<unsigned long long>(record.m_ordinal));
+    bool written = false;
+    try
+    {
+        written = c_vu1_replay_codec::write(m_replay_path / filename, record);
+    }
+    catch (const std::filesystem::filesystem_error&)
+    {
+        written = false;
+    }
+    if (!written)
+    {
+        ++m_replay_errors;
+        std::fprintf(stderr, "VU1 replay capture write failed: %s\n", filename);
+        return;
+    }
+    for (auto& target : m_replay_targets)
+    {
+        if (target.m_pc == record.m_pc && target.m_hash == record.m_code_hash)
+        {
+            ++target.m_written;
+            target.m_last = std::make_unique<s_vu1_replay_record>(std::move(record));
+            break;
+        }
+    }
+}
+
 bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
     t_vu1_code& data, uint32_t pc, uint32_t top, uint32_t itop,
-    std::vector<uint8_t>& path1, s_ee_vu1_issue& issue)
+    std::vector<uint8_t>& path1, s_ee_vu1_issue& issue, uint64_t expected_code_hash,
+    std::vector<uint32_t>* observed_kicks)
 {
+    if (observed_kicks != nullptr)
+    {
+        observed_kicks->clear();
+    }
     pc &= 0x3ff8u;
     auto& candidates = m_programs[pc >> 3u];
     auto reason = e_vu1_aot_fallback::invalid_state;
@@ -514,9 +672,14 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
                             program.m_code.data() + range.m_offset,
                             range.m_size) == 0;
                     });
-            if (!matches)
+            if (!matches || (expected_code_hash != 0u && program.m_code_hash != expected_code_hash))
             {
                 continue;
+            }
+            std::unique_ptr<s_vu1_replay_record> replay;
+            if (!m_replay_targets.empty())
+            {
+                replay = begin_replay_capture(pc, program.m_code_hash, state, code, data, top, itop, path1);
             }
             // Keep candidate state and any memory stores private until
             // successful completion. Read-only programs avoid the copy.
@@ -534,6 +697,7 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             // still count toward the same aggregate budget.
             const size_t path1_before = path1.size();
             s_native_kick_context kick{native_data, path1, {}};
+            kick.m_replay_kicks = replay ? &replay->m_kicks : observed_kicks;
             // Limit to two exact matched program identities per backend.
             // At most 256 MiB of stored key/output payload in total.
             if (m_memo_enabled && !program.m_memo && m_memo_programs < m_memo_targets.size() &&
@@ -587,8 +751,12 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             };
             steps = program.m_entry(next.m_vi.data(), &next.m_i,
                 &next.m_tpc, top, itop, vf.data(), &next.m_q, &next.m_mac,
-                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, memo != nullptr ? native_kick_shadow : native_kick, &kick,
+                &next.m_status, data_ptr, &cycles, &last_pc, next.m_acc.data(), &next.m_clip, kick.m_replay_kicks != nullptr ? native_kick_replay : memo != nullptr ? native_kick_shadow : native_kick, &kick,
                 &next.m_p, &next.m_r, native_efu, &next.m_acc_overflow_mask);
+            if (replay && observed_kicks != nullptr)
+            {
+                *observed_kicks = replay->m_kicks;
+            }
             if (steps < 2u || steps > c_ee_vu1::k_max_steps ||
                 cycles < steps || cycles > steps * 64u ||
                 last_pc >= c_ee_vu1::k_memory_size || (last_pc & 7u) != 0u ||
@@ -607,6 +775,19 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
                 if (memo != nullptr)
                 {
                     ++memo->m_rejected;
+                }
+                if (replay)
+                {
+                    auto rejected = kick.m_issue;
+                    rejected.m_steps = steps;
+                    rejected.m_cycles = cycles;
+                    rejected.m_pc = last_pc;
+                    if (last_pc < c_ee_vu1::k_memory_size && (last_pc & 7u) == 0u)
+                    {
+                        rejected.m_lower = word(code.data() + last_pc);
+                        rejected.m_upper = word(code.data() + last_pc + 4u);
+                    }
+                    finish_replay_capture(*replay, state, data, path1, rejected, false);
                 }
                 break;
             }
@@ -636,6 +817,10 @@ bool c_ee_vu1_aot::try_run(s_ee_vu1_state& state, const t_vu1_code& code,
             }
             ++program.m_native_runs;
             program.m_native_pairs += steps;
+            if (replay)
+            {
+                finish_replay_capture(*replay, state, data, path1, issue, true);
+            }
             return true;
         }
     }
@@ -725,6 +910,28 @@ void c_ee_vu1_aot::write_json(FILE* output) const
                     static_cast<unsigned long long>(mul_profile[1]),
                     static_cast<unsigned long long>(mul_profile[2]));
             }
+            if (program.m_shortcut_profile != nullptr)
+            {
+                uint64_t shortcut[3]{};
+                program.m_shortcut_profile(shortcut);
+                std::fprintf(output,
+                    ",\"vu_shortcut_profile\":{\"vector_mul_calls\":%llu,"
+                    "\"host_mul_calls\":%llu,\"exact_fallback_calls\":%llu}",
+                    static_cast<unsigned long long>(shortcut[0]),
+                    static_cast<unsigned long long>(shortcut[1]),
+                    static_cast<unsigned long long>(shortcut[2]));
+            }
+            if (program.m_add_shortcut_profile != nullptr)
+            {
+                uint64_t shortcut[3]{};
+                program.m_add_shortcut_profile(shortcut);
+                std::fprintf(output,
+                    ",\"vu_add_shortcut_profile\":{\"vector_add_calls\":%llu,"
+                    "\"host_add_calls\":%llu,\"exact_add_fallback_calls\":%llu}",
+                    static_cast<unsigned long long>(shortcut[0]),
+                    static_cast<unsigned long long>(shortcut[1]),
+                    static_cast<unsigned long long>(shortcut[2]));
+            }
             if (program.m_memo)
             {
                 const auto& memo = *program.m_memo;
@@ -741,6 +948,22 @@ void c_ee_vu1_aot::write_json(FILE* output) const
             first = false;
         }
     }
-    std::fputs("]}", output);
+    std::fputc(']', output);
+    if (!m_replay_targets.empty() || m_replay_errors != 0u)
+    {
+        std::fprintf(output, ",\"replay_capture\":{\"errors\":%llu,\"targets\":[",
+            static_cast<unsigned long long>(m_replay_errors));
+        bool first_target = true;
+        for (const auto& target : m_replay_targets)
+        {
+            std::fprintf(output, "%s{\"pc\":%u,\"code_fnv1a64\":\"%016llx\",\"seen\":%llu,\"written\":%u}",
+                first_target ? "" : ",", static_cast<unsigned int>(target.m_pc),
+                static_cast<unsigned long long>(target.m_hash),
+                static_cast<unsigned long long>(target.m_seen), static_cast<unsigned int>(target.m_written));
+            first_target = false;
+        }
+        std::fputs("]}", output);
+    }
+    std::fputc('}', output);
 }
 } // namespace ee

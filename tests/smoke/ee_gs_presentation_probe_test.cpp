@@ -1,5 +1,7 @@
 #include "ee_gs_presentation_probe.h"
 #include "ee_window_pump_gate.h"
+#include "ee_vif1_poll_backoff.h"
+#include "ee_present_policy.h"
 
 #include <cstdio>
 #include <cstring>
@@ -43,6 +45,53 @@ int main()
         CHECK(!sampled.should_pump(0u));
     }
     CHECK(sampled.should_pump(0u));
+    ee::c_ee_vif1_poll_backoff backoff;
+    backoff.configure(8u);
+    CHECK(!backoff.should_poll(false, false));
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, true));
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    for (uint32_t i = 0u; i < 3u; ++i)
+    {
+        CHECK(!backoff.should_poll(false, true));
+    }
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, true));
+    CHECK(backoff.should_poll(true, true));
+    backoff.observed(false);
+    CHECK(backoff.should_poll(false, true));
+    backoff.observed(true);
+    CHECK(!backoff.should_poll(false, false));
+    CHECK(backoff.should_poll(false, true));
+    backoff.configure(1u);
+    for (uint32_t i = 0u; i < 32u; ++i)
+    {
+        CHECK(backoff.should_poll(false, true));
+        backoff.observed(true);
+    }
+    ee::c_ee_present_policy policy;
+    CHECK(!policy.enabled());
+    CHECK(policy.should_present(1u, true, false));
+    CHECK(policy.should_present(2u, true, false));
+    policy.configure(3u, false);
+    CHECK(policy.enabled());
+    CHECK(policy.should_present(1u, false, false));
+    CHECK(!policy.should_present(2u, false, false));
+    CHECK(!policy.should_present(3u, false, false));
+    CHECK(policy.should_present(4u, false, false));
+    CHECK(!policy.should_present(5u, false, false));
+    CHECK(policy.should_present(6u, false, true));
+    CHECK(policy.should_present(8u, false, false));
+    CHECK(policy.should_present(1u, false, false));
+    policy.configure(1u, true);
+    CHECK(policy.should_present(1u, true, false));
+    CHECK(!policy.should_present(2u, true, false));
+    CHECK(policy.should_present(3u, true, false));
+    CHECK(!policy.should_present(4u, true, false));
+    CHECK(policy.should_present(5u, false, false));
     ee::c_ee_gs_presentation_probe probe{};
     ee::s_ee_gs_display_registers display{};
     display.m_pmode = 1u;
@@ -59,6 +108,13 @@ int main()
     CHECK(probe.present_attempts() == 2u);
     CHECK(probe.present_succeeded() == 1u);
     CHECK(probe.skipped_window_fields() == 2u);
+    probe.record_policy_skip(5u);
+    probe.record_policy_skip(5u);
+    CHECK(probe.skipped_window_fields() == 3u);
+    probe.record_present(6u, true, true, display, 2u);
+    CHECK(probe.skipped_window_fields() == 3u);
+    CHECK(probe.present_attempts() == 3u);
+    CHECK(probe.present_succeeded() == 2u);
 
     std::vector<uint32_t> pixels
     {
@@ -135,10 +191,11 @@ int main()
     std::fclose(file);
     const std::string json(buffer, length);
     CHECK(json.find("\"guest_fields_started\": 9") != std::string::npos);
-    CHECK(json.find("\"window_present_attempts\": 2") != std::string::npos);
-    CHECK(json.find("\"valid_scanout_attempts\": 1") != std::string::npos);
-    CHECK(json.find("\"window_present_succeeded\": 1") != std::string::npos);
-    CHECK(json.find("\"skipped_window_fields\": 2") != std::string::npos);
+    CHECK(json.find("\"window_present_attempts\": 3") != std::string::npos);
+    CHECK(json.find("\"valid_scanout_attempts\": 2") != std::string::npos);
+    CHECK(json.find("\"window_present_succeeded\": 2") != std::string::npos);
+    CHECK(json.find("\"skipped_window_fields\": 3") != std::string::npos);
+    CHECK(json.find("\"policy_skipped_window_fields\": 1") != std::string::npos);
     CHECK(json.find("\"gpu_committed_draws\": 11") != std::string::npos);
     CHECK(json.find("\"cpu_gpu_same_display_source\": true") != std::string::npos);
     CHECK(json.find("\"cpu_gpu_digest_match\": true") != std::string::npos);

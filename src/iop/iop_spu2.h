@@ -39,6 +39,29 @@ public:
         }
         const uint64_t before = m_clock_cycles;
         m_clock_cycles += cycles;
+        // The experimental cached phase avoids both sample quotient
+        // calculations on the common sub-sample advance. Update before
+        // mixer/IRQ callbacks, just as the absolute clock is published.
+        if (m_phase_clock_enabled)
+        {
+            if (m_clock_cycles >= before)
+            {
+                const uint64_t total = static_cast<uint64_t>(m_clock_phase) + cycles;
+                if (total < k_cycles_per_sample)
+                {
+                    m_clock_phase = static_cast<uint32_t>(total);
+                    ++m_phase_clock_advances;
+                    return 0u;
+                }
+                const uint64_t samples = total / k_cycles_per_sample;
+                m_clock_phase = static_cast<uint32_t>(total % k_cycles_per_sample);
+                m_irq_deadline_valid = false;
+                return advance_sample_edges(samples);
+            }
+            // Preserve the reference wrap behaviour; only the cache
+            // is reconstructed from the newly published absolute clock.
+            m_clock_phase = static_cast<uint32_t>(m_clock_cycles % k_cycles_per_sample);
+        }
         // Every 768-cycle sample edge lies on a 256-cycle boundary.
         // Staying within the same 256-cycle block proves that no
         // sample or uint64_t wrap occurred. No IRQ deadline changes.
@@ -116,12 +139,21 @@ public:
     }
     uint64_t clock_fast_advances() const { return m_clock_fast_advances; }
     bool clock_fast_path_enabled() const { return m_clock_fast_path_enabled; }
+    // Independent host-only experiment; no sample or guest-cycle batching.
+    void enable_phase_clock(bool enabled)
+    {
+        m_clock_phase = static_cast<uint32_t>(m_clock_cycles % k_cycles_per_sample);
+        m_phase_clock_enabled = enabled;
+    }
+    bool phase_clock_enabled() const { return m_phase_clock_enabled; }
+    uint64_t phase_clock_advances() const { return m_phase_clock_advances; }
     bool clock_active() const { return m_clock_active; }
     uint64_t clock_cycles() const { return m_clock_cycles; }
     uint64_t elapsed_samples() const { return m_clock_cycles / k_cycles_per_sample; }
     uint32_t sample_phase() const
     {
-        return static_cast<uint32_t>(m_clock_cycles % k_cycles_per_sample);
+        return m_phase_clock_enabled ? m_clock_phase :
+            static_cast<uint32_t>(m_clock_cycles % k_cycles_per_sample);
     }
 
     // Physical IOP bus addresses. 16- and 32-bit transfers only.
@@ -359,6 +391,9 @@ private:
     mutable uint32_t m_irq_deadline_remaining = 0u;
     bool m_clock_fast_path_enabled = false;
     uint64_t m_clock_fast_advances = 0u;
+    bool m_phase_clock_enabled = false;
+    uint32_t m_clock_phase = 0u;
+    uint64_t m_phase_clock_advances = 0u;
     bool m_clock_active = false;
     uint64_t m_clock_cycles = 0u;
     uint64_t m_decoded_blocks = 0u;

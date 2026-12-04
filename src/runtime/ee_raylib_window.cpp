@@ -120,7 +120,7 @@ void c_ee_raylib_window::pump(c_ee_webgpu_bridge& bridge,
     const s_ee_gs_display_registers& registers,
     uint32_t crt_mode, uint64_t field_count,
     c_ee_gs_presentation_probe* probe, iop::c_hw* iop_hardware,
-    const s_ee_performance_counters& counters)
+    const s_ee_performance_counters& counters, bool behind)
 {
     if (!m_ready || m_closed)
     {
@@ -228,7 +228,38 @@ void c_ee_raylib_window::pump(c_ee_webgpu_bridge& bridge,
         // Count the actual window attempt separately from the guest field
         // count. A native surface/present failure is not a guest event.
         const bool supported = bridge.supports_display(registers, crt_mode);
+        if (m_present_policy.enabled())
+        {
+            const bool force = !supported || m_present_failed ||
+                m_present_aspect != aspect || m_present_width != width ||
+                m_present_height != height || m_present_crt != crt_mode ||
+                m_present_source_width != m_display_width ||
+                m_present_source_height != m_display_height ||
+                m_present_smode2 != registers.m_smode2;
+            m_present_aspect = aspect;
+            m_present_width = width;
+            m_present_height = height;
+            m_present_source_width = m_display_width;
+            m_present_source_height = m_display_height;
+            m_present_crt = crt_mode;
+            m_present_smode2 = registers.m_smode2;
+            if (!m_present_policy.should_present(field_count, behind, force))
+            {
+                // Keep all committed guest draws/transfers and submit them
+                // in order; omit only display composition and host swap.
+                if (bridge.flush_committed())
+                {
+                    ps2::gs::gpu::flush();
+                    if (probe != nullptr)
+                    {
+                        probe->record_policy_skip(field_count);
+                    }
+                    return;
+                }
+            }
+        }
         const bool presented = bridge.present(registers, crt_mode, field_count);
+        m_present_failed = !presented;
         if (supported && presented)
         {
             ++m_presentations;

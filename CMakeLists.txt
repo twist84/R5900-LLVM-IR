@@ -360,6 +360,22 @@ target_link_libraries(ee_gs_worker_test PRIVATE ee_core)
 
 add_executable(ee_hot_loop_diagnostics_test ${R5900_TESTS_DIR}/smoke/ee_hot_loop_diagnostics_test.cpp)
 add_test(NAME ee_hot_loop_diagnostics COMMAND ee_hot_loop_diagnostics_test)
+
+# Standalone terminal transfer evidence; the parent owns its own test tree.
+if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_terminal_transfer_feedback_test.cpp")
+    add_executable(ee_terminal_transfer_feedback_test
+        ${R5900_TESTS_DIR}/smoke/ee_terminal_transfer_feedback_test.cpp)
+    target_include_directories(ee_terminal_transfer_feedback_test PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/runtime)
+    add_test(NAME ee_terminal_transfer_feedback COMMAND ee_terminal_transfer_feedback_test)
+endif()
+if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_isolated_replay_probe_test.cpp")
+    add_executable(ee_isolated_replay_probe_test
+        ${R5900_TESTS_DIR}/smoke/ee_isolated_replay_probe_test.cpp)
+    target_link_libraries(ee_isolated_replay_probe_test PRIVATE ee_core)
+    add_test(NAME ee_isolated_replay_probe COMMAND ee_isolated_replay_probe_test
+        "${PROJECT_BINARY_DIR}/ee-isolated-replay-test")
+endif()
 add_test(NAME ee_gs_worker COMMAND ee_gs_worker_test)
 
 # Pure host watchdog gate: no guest IR, EE runtime or GPU dependency.
@@ -413,6 +429,9 @@ add_executable(ee_reached_isa_inventory_test
 target_link_libraries(ee_reached_isa_inventory_test PRIVATE ee_core)
 add_test(NAME ee_reached_isa_inventory COMMAND ee_reached_isa_inventory_test)
 
+# Standalone replay of admitted EE invocation snapshots, with no device bus.
+add_executable(ee_offline_replay src/tools/ee_offline_replay_main.cpp)
+target_link_libraries(ee_offline_replay PRIVATE ee_core ${CMAKE_DL_LIBS})
 add_executable(ee_game_runner src/tools/ee_game_runner_main.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
