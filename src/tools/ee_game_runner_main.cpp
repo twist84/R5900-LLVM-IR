@@ -8019,13 +8019,19 @@ int main(int argc, char** argv)
             }
             if (replacement_is_jit)
             {
+                std::fprintf(stderr, "EE JIT admission begin: request=%u pc=0x%08x\n",
+                    hot_expand_sequence, from_pc);
+                std::fflush(stderr);
                 host_audio.pause();
                 const auto jit_start = std::chrono::steady_clock::now();
                 const bool admitted = live_jit.admit(replacement, from_pc, read_jit_word,
                     [&](uint32_t pc)
                     {
                         return native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc);
-                    }, failure);
+                    }, failure, true);
+                std::fprintf(stderr, "EE JIT admission end: request=%u pc=0x%08x success=%u\n",
+                    hot_expand_sequence, from_pc, admitted ? 1u : 0u);
+                std::fflush(stderr);
                 host_audio.resume();
                 compile_wait_ms += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - jit_start).count();

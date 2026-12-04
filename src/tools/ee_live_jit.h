@@ -211,7 +211,7 @@ public:
     // Ordinary miss admission retains the same disjoint ownership checks.
     template<typename Read, typename Owned>
     bool admit(const std::filesystem::path& plan, uint32_t requested,
-               Read&& read, Owned&& owned, std::string& error)
+               Read&& read, Owned&& owned, std::string& error, bool diagnostic = false)
     {
         if (!active())
         {
@@ -313,8 +313,20 @@ public:
                 return false;
             }
             char message[2048]{};
+            if (diagnostic)
+            {
+                std::fprintf(stderr, "EE JIT materialization begin: pc=0x%08x ir_bytes=%zu words=%u blocks=%u\n",
+                    pc, ir.size(), words, blocks);
+                std::fflush(stderr);
+            }
             const auto address = m_compile(m_session, pc, name.c_str(), ir.data(), ir.size(),
                                            message, sizeof(message));
+            if (diagnostic)
+            {
+                std::fprintf(stderr, "EE JIT materialization end: pc=0x%08x success=%u\n",
+                    pc, address != 0u ? 1u : 0u);
+                std::fflush(stderr);
+            }
             if (!address || !matches(*entry, read))
             {
                 error = address ? "JIT code changed during compile" : message;
