@@ -3,6 +3,7 @@
 // Optional native ORC shared-library ABI. No LLVM SDK headers enter the
 // runner (the textual emitter owns a separate namespace named llvm).
 #include "ee_runtime.h"
+#include "ee_dispatcher.h"
 
 #include <algorithm>
 #include <cstdint>
