@@ -2459,25 +2459,26 @@ int main(int argc, char** argv)
         return 2;
     }
 
+    const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
     if (patch_data_vsync_plan_path != nullptr &&
-        (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr ||
-         override_entry))
+        (!hle_startup || !compatibility_clock ||
+         (hot_expand_dir != nullptr && !patch_jit_enabled) || override_entry))
     {
         std::fprintf(stderr, "EE data patch VSync requires HLE compatibility clock, original entry, "
             "no hot expansion\n");
         return 2;
     }
 
-    const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
     if ((patch_vsync_plan_path == nullptr) !=
             (patch_vsync_library_path == nullptr && !patch_jit_enabled) ||
         (patch_jit_enabled && patch_vsync_library_path != nullptr) ||
         (patch_vsync_plan_path != nullptr &&
-            (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
+            (!hle_startup || !compatibility_clock ||
+             (hot_expand_dir != nullptr && !patch_jit_enabled) || override_entry)))
     {
         std::fprintf(stderr,
             "EE patch VSync pilot requires both plan/library, HLE compatibility clock, "
-            "original ELF entry and no hot expansion\n");
+            "original ELF entry and native JIT-only hot expansion\n");
         return 2;
     }
 
@@ -2903,6 +2904,7 @@ int main(int argc, char** argv)
     ee::c_ee_live_jit patch_jit;
     ee::c_ee_live_jit original_patch_jit;
     std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
+    std::unordered_set<uint32_t> patch_jit_reserved_words;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
     if (patch_jit_enabled)
@@ -3033,6 +3035,7 @@ int main(int argc, char** argv)
                 {
                     projected_words.insert(pc);
                 }
+                patch_jit_reserved_words.insert(pc);
                 const uint32_t old = word;
                 if (!patch_vsync.project_replacement_instruction(pc, word))
                 {
@@ -3083,6 +3086,15 @@ int main(int argc, char** argv)
             return 2;
         }
         std::printf("EE patch JIT: %u replacement owners prepared (original active)\n", count);
+        if (hot_expand_dir != nullptr)
+        {
+            if (!live_jit.open(jit_library, failure))
+            {
+                std::fprintf(stderr, "EE patch JIT ordinary discovery refused: %s\n", failure.c_str());
+                return 2;
+            }
+            std::printf("EE patch JIT: isolated ordinary discovery enabled\n");
+        }
     }
     else if (jit_library != nullptr && *jit_library != '\0')
     {
@@ -5487,7 +5499,8 @@ int main(int argc, char** argv)
     const auto read_jit_word = [&](uint32_t pc, uint32_t& word)
     {
         uint32_t expected = 0;
-        if (!image.is_executable_address(pc) || !image.read32_at(pc, &expected) ||
+        if (patch_jit_reserved_words.contains(pc) ||
+            !image.is_executable_address(pc) || !image.read32_at(pc, &expected) ||
             !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
         {
             return false;
@@ -7867,7 +7880,10 @@ int main(int argc, char** argv)
                 host_audio.pause();
                 const auto jit_start = std::chrono::steady_clock::now();
                 const bool admitted = live_jit.admit(replacement, from_pc, read_jit_word,
-                    [&](uint32_t pc) { return native_resolve(pc) != nullptr; }, failure);
+                    [&](uint32_t pc)
+                    {
+                        return native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc);
+                    }, failure);
                 host_audio.resume();
                 compile_wait_ms += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - jit_start).count();
