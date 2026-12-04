@@ -172,6 +172,9 @@ public:
         return true;
     }
 
+    // For a patch generation the caller independently validates original
+    // dispatch ownership and supplies projected (not yet active) words.
+    // Ordinary miss admission retains the same disjoint ownership checks.
     template<typename Read, typename Owned>
     bool admit(const std::filesystem::path& plan, uint32_t requested,
                Read&& read, Owned&& owned, std::string& error)

@@ -108,6 +108,37 @@ public:
         return true;
     }
 
+    // Preview the authenticated replacement before activation, without
+    // changing the live RAM or the current patch state.
+    bool project_replacement_instruction(uint32_t pc, uint32_t& word) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_address == pc)
+            {
+                if (word != patch.m_old)
+                {
+                    return false;
+                }
+                word = patch.m_new;
+                break;
+            }
+        }
+        return true;
+    }
+
+    bool covers_changed_words(const std::set<uint32_t>& covered) const
+    {
+        for (const s_word& patch : m_words)
+        {
+            if (patch.m_old != patch.m_new && !covered.contains(patch.m_address))
+            {
+                return false;
+            }
+        }
+        return !covered.empty();
+    }
+
     bool touches_word(uint32_t pc) const
     {
         for (const s_word& patch : m_words)

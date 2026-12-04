@@ -1975,6 +1975,7 @@ int main(int argc, char** argv)
     const char* hot_expand_dir = nullptr;
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
+    const char* patch_vsync_jit_path = nullptr;
     const char* patch_data_vsync_plan_path = nullptr;
     const char* gs_snapshot_path = nullptr;
     const char* gs_upload_snapshot_path = nullptr;
@@ -2186,6 +2187,17 @@ int main(int argc, char** argv)
                 return 2;
             }
             patch_vsync_plan_path = argv[i] + prefix;
+            continue;
+        }
+        if (argument.starts_with("--patch-vsync-jit="))
+        {
+            constexpr size_t prefix = sizeof("--patch-vsync-jit=") - 1u;
+            if (argument.size() == prefix || patch_vsync_jit_path != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate patch VSync JIT directory\n");
+                return 2;
+            }
+            patch_vsync_jit_path = argv[i] + prefix;
             continue;
         }
         if (argument.starts_with("--patch-vsync-library="))
@@ -2456,7 +2468,11 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    if ((patch_vsync_plan_path == nullptr) != (patch_vsync_library_path == nullptr) ||
+    const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
+    if ((patch_vsync_plan_path == nullptr) !=
+            (patch_vsync_library_path == nullptr && !patch_jit_enabled) ||
+        (patch_jit_enabled && (patch_vsync_library_path != nullptr ||
+            patch_data_vsync_plan_path != nullptr)) ||
         (patch_vsync_plan_path != nullptr &&
             (!hle_startup || !compatibility_clock || hot_expand_dir != nullptr || override_entry)))
     {
@@ -2826,7 +2842,8 @@ int main(int argc, char** argv)
     if (patch_vsync_plan_path != nullptr)
     {
         std::error_code path_error;
-        if (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error)
+        if (!patch_jit_enabled &&
+            (std::filesystem::equivalent(library_path, patch_vsync_library_path, path_error) || path_error))
         {
             std::fprintf(stderr, "EE patch VSync requires distinct original and patched libraries\n");
             return 2;
@@ -2847,7 +2864,8 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch VSync plan rejected (format or original ELF/RAM mismatch)\n");
             return 2;
         }
-        if (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr)
+        if (!patch_jit_enabled &&
+            (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr))
         {
             std::fprintf(stderr, "EE patch VSync candidate library load/entry failed\n");
             return 2;
@@ -2883,9 +2901,86 @@ int main(int argc, char** argv)
         std::strcmp(direct_dispatch_setting, "1") == 0;
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
     ee::c_ee_live_jit live_jit;
+    ee::c_ee_live_jit patch_jit;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
-    if (jit_library != nullptr && *jit_library != '\0')
+    if (patch_jit_enabled)
+    {
+        std::string failure;
+        if (jit_library == nullptr || *jit_library == '\0' || native_resolve == nullptr ||
+            module.owner_resolver() == nullptr || !patch_jit.open(jit_library, failure))
+        {
+            std::fprintf(stderr, "EE patch JIT initialization refused: %s\n", failure.c_str());
+            return 2;
+        }
+        // All replacements are materialized before the first guest instruction.
+        // No patched RAM or dispatch target is visible until VBlank activation.
+        const std::filesystem::path folder(patch_vsync_jit_path);
+        std::ifstream inventory(folder / "inventory.txt", std::ios::binary);
+        std::string magic, trailing;
+        uint32_t count = 0u;
+        if (!(inventory >> magic >> count) || magic != "EE_PATCH_JIT_V1" ||
+            count == 0u || count > 128u)
+        {
+            std::fprintf(stderr, "EE patch JIT inventory rejected\n");
+            return 2;
+        }
+        std::set<uint32_t> covered;
+        uint32_t previous = 0u;
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            uint32_t entry = 0u;
+            if (!(inventory >> entry) || entry <= previous || (entry & 3u))
+            {
+                std::fprintf(stderr, "EE patch JIT owner inventory rejected\n");
+                return 2;
+            }
+            previous = entry;
+            char name[32]{};
+            std::snprintf(name, sizeof(name), "owner-%08x", entry);
+            bool changed = false;
+            const auto projected_word = [&](uint32_t pc, uint32_t& word)
+            {
+                if (!image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
+                    !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                    memory->read32(pc) != word)
+                {
+                    return false;
+                }
+                const uint32_t old = word;
+                if (!patch_vsync.project_replacement_instruction(pc, word))
+                {
+                    return false;
+                }
+                if (old != word)
+                {
+                    covered.insert(pc);
+                    changed = true;
+                }
+                return true;
+            };
+            // A patch may replace only entries owned by this original AOT
+            // function. Missing/ambiguous/injected owners are refused.
+            const auto refused_owner = [&](uint32_t pc)
+            {
+                const auto target = native_resolve(pc);
+                return target == nullptr || module.owner_resolver()(pc, target) != entry;
+            };
+            if (!patch_jit.admit(folder / name / "plan.txt", entry,
+                    projected_word, refused_owner, failure) || !changed)
+            {
+                std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
+                return 2;
+            }
+        }
+        if (inventory >> trailing || !patch_vsync.covers_changed_words(covered))
+        {
+            std::fprintf(stderr, "EE patch JIT replacement coverage differs\n");
+            return 2;
+        }
+        std::printf("EE patch JIT: %u replacement owners prepared (original active)\n", count);
+    }
+    else if (jit_library != nullptr && *jit_library != '\0')
     {
         std::string failure;
         if (hot_expand_dir == nullptr || native_resolve == nullptr ||
@@ -2908,7 +3003,7 @@ int main(int argc, char** argv)
         patch_module.owner_resolver() : nullptr;
     const t_game_alu_words patch_alu_certificate = patch_vsync.enabled() ?
         patch_module.alu_certificate() : nullptr;
-    if (patch_vsync.enabled() && direct_dispatch &&
+    if (patch_vsync.enabled() && !patch_jit_enabled && direct_dispatch &&
         (native_resolve == nullptr || patch_resolve == nullptr))
     {
         std::fprintf(stderr, "EE patch VSync direct dispatch requires both resolver exports\n");
@@ -3900,6 +3995,12 @@ int main(int argc, char** argv)
             return 2;
         }
         runtime.m_timing_observer_user = &transfer_capture;
+    }
+    if (patch_jit_enabled &&
+        (independent_enabled || isolated_replay_enabled || transfer_capture_enabled))
+    {
+        std::fprintf(stderr, "EE patch JIT excludes independent entries and transfer/isolated capture\n");
+        return 2;
     }
     if (independent_enabled && (isolated_replay_enabled || transfer_capture_enabled))
     {
@@ -5290,6 +5391,11 @@ int main(int argc, char** argv)
         word = memory->read32(pc);
         return word == expected;
     };
+    if (patch_jit_enabled && (idle_skip || profile_horizon))
+    {
+        std::fprintf(stderr, "EE patch JIT pilot requires idle skip and horizon disabled\n");
+        return 2;
+    }
     if (live_jit.active() && profile_horizon)
     {
         std::fprintf(stderr, "EE JIT pilot requires horizon profiling disabled\n");
@@ -5546,11 +5652,16 @@ int main(int argc, char** argv)
                     runtime.m_idle_probe_remaining = 0u;
                     // Both handles remain owned until process shutdown. The
                     // original ELF and library are selected again on restart.
-                    module.swap(patch_module);
-                    native_run = patch_run;
-                    native_resolve = patch_resolve;
-                    native_owner_resolve = patch_owner_resolve;
-                    native_alu_certificate = patch_alu_certificate;
+                    if (!patch_jit_enabled)
+                    {
+                        module.swap(patch_module);
+                        native_run = patch_run;
+                        native_resolve = patch_resolve;
+                        native_owner_resolve = patch_owner_resolve;
+                        native_alu_certificate = patch_alu_certificate;
+                    }
+                    // For JIT replacements, keep the original library. The
+                    // active patch flag now permits overriding its owned PCs.
                     std::printf("EE patch VSync: activated at dispatch=%llu cycle=%llu\n",
                         static_cast<unsigned long long>(dispatched),
                         static_cast<unsigned long long>(runtime.m_ee_cycle_scheduler.current_cycle()));
@@ -7215,6 +7326,30 @@ int main(int argc, char** argv)
             auto resolved = slice == 1u && native_resolve != nullptr ?
                 (successor_links ? native_links.resolve(from_pc, lookup_native) :
                     lookup_native(from_pc)) : nullptr;
+            if (patch_jit_enabled && patch_vsync.active())
+            {
+                ee::t_ee_translated_entry replacement = nullptr;
+                const auto read_patched_word = [&](uint32_t pc, uint32_t& word)
+                {
+                    uint32_t expected = 0u;
+                    if (!read_active_instruction(pc, &expected) ||
+                        !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+                    {
+                        return false;
+                    }
+                    word = memory->read32(pc);
+                    return word == expected;
+                };
+                if (!patch_jit.resolve(from_pc, read_patched_word, replacement))
+                {
+                    std::fprintf(stderr, "EE patch JIT code identity changed at 0x%08x\n", from_pc);
+                    return 1;
+                }
+                if (replacement != nullptr)
+                {
+                    resolved = replacement;
+                }
+            }
             if (resolved == nullptr && live_jit.active() &&
                 !live_jit.resolve(from_pc, read_jit_word, resolved))
             {
