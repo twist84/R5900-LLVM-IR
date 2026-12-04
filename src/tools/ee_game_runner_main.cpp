@@ -2971,6 +2971,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch VSync plan rejected (format or original ELF/RAM mismatch)\n");
             return 2;
         }
+        if (patch_vsync.has_boot() && (!patch_jit_enabled || live_code_control ||
+                !patch_toggle_fields.empty()))
+        {
+            std::fprintf(stderr, "EE boot patches require sparse fixed executable owners\n");
+            return 2;
+        }
         if (!patch_jit_enabled &&
             (!patch_module.open(patch_vsync_library_path) || patch_module.entry() == nullptr))
         {
@@ -3054,6 +3060,7 @@ int main(int argc, char** argv)
     std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
     std::unordered_set<uint32_t> patch_jit_reserved_words;
     std::unordered_map<uint32_t, uint32_t> patch_dispatch_groups;
+    std::unordered_set<uint32_t> boot_patch_dispatch;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
     if (patch_jit_enabled)
@@ -3164,6 +3171,7 @@ int main(int argc, char** argv)
             std::snprintf(name, sizeof(name), "owner-%08x", entry);
             bool changed = false;
             std::optional<uint32_t> record_group;
+            std::optional<bool> record_boot;
             std::set<uint32_t> record_blocks;
             std::set<uint32_t> original_words, projected_words;
             if (paired)
@@ -3227,6 +3235,15 @@ int main(int argc, char** argv)
                 {
                     covered.insert(pc);
                     changed = true;
+                    if (patch_vsync.has_boot())
+                    {
+                        const bool boot = patch_vsync.boot_word(pc);
+                        if (record_boot.has_value() && *record_boot != boot)
+                        {
+                            return false;
+                        }
+                        record_boot = boot;
+                    }
                     if (live_group_control)
                     {
                         const uint32_t group = patch_vsync.group_for_word(pc);
@@ -3245,7 +3262,7 @@ int main(int argc, char** argv)
             std::set<uint32_t> seen_new_blocks;
             const auto refused_owner = [&](uint32_t pc)
             {
-                if (live_group_control)
+                if (live_group_control || patch_vsync.has_boot())
                 {
                     record_blocks.insert(pc);
                 }
@@ -3276,6 +3293,15 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
                 return 2;
             }
+            if (record_boot.value_or(false))
+            {
+                if (paired || original_owner != entry || !new_blocks.empty())
+                {
+                    std::fprintf(stderr, "EE boot patch requires unchanged dispatch ownership\n");
+                    return 2;
+                }
+                boot_patch_dispatch.insert(record_blocks.begin(), record_blocks.end());
+            }
             if (live_group_control && record_group.value_or(0u) != 0u)
             {
                 for (const uint32_t pc : record_blocks)
@@ -3294,6 +3320,16 @@ int main(int argc, char** argv)
             return 2;
         }
         std::printf("EE patch JIT: %u replacement owners prepared (original active)\n", count);
+        if (patch_vsync.has_boot())
+        {
+            if (boot_patch_dispatch.empty() || !patch_vsync.apply_boot(*memory))
+            {
+                std::fprintf(stderr, "EE boot patch activation refused\n");
+                return 2;
+            }
+            std::printf("EE boot patch: activated before guest execution, dispatch=0\n");
+            std::fflush(stdout);
+        }
         if (patch_aot_enabled)
         {
             const double seconds = std::chrono::duration<double>(
@@ -7816,7 +7852,8 @@ int main(int argc, char** argv)
             auto resolved = slice == 1u && native_resolve != nullptr ?
                 (successor_links ? native_links.resolve(from_pc, lookup_native) :
                     lookup_native(from_pc)) : nullptr;
-            bool projected_active = patch_vsync.active();
+            bool projected_active = patch_vsync.active() ||
+                (patch_vsync.boot_active() && boot_patch_dispatch.contains(from_pc));
             if (live_group_control && projected_active)
             {
                 const auto group = patch_dispatch_groups.find(from_pc);
