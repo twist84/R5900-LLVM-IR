@@ -258,6 +258,24 @@ int main()
           delayed_bus.scanout().fields_started() == 0u,
           "unsupported CRT mode cannot retain the previous scanout schedule");
 
+    // Progressive mode uses the same rational NTSC frame cadence but
+    // never alternates the CSR FIELD bit.
+    ee::c_ee_hw_bus progressive{};
+    ee::c_ee_vsync_flags progressive_flags{};
+    ee::ee_memory progressive_ram(0x1000u);
+    check(!progressive.set_gs_crt(1u, 0x50u, 0u) &&
+          !progressive.scanout().enabled(),
+          "interlaced 480p is rejected");
+    check(progressive.set_gs_crt(0u, 0x50u, 0u, 1000u) &&
+          progressive.gs_crt_mode() == 0x50u &&
+          progressive.scanout().next_field_cycle() == 1000u + 4920115ull &&
+          progressive.scanout().advance_to(1000u + 5ull * 4920115ull + 1u,
+              &progressive.intc(), &progressive_flags, &progressive_ram) &&
+          progressive.scanout().fields_started() == 5u &&
+          (progressive.scanout().csr() & ee::c_ee_scanout_clock::k_csr_field) == 0u &&
+          progressive.scanout().next_field_cycle() == 1000u + 6ull * 4920115ull + 1u,
+          "480p delivers 59.94 Hz frames with stable FIELD and rational phase");
+
     ee::c_ee_scanout_clock overflow_guard{};
     const uint64_t origin =
         std::numeric_limits<uint64_t>::max() -

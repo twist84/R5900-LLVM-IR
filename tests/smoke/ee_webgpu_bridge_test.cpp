@@ -405,6 +405,28 @@ int main()
         return 1;
     }
 
+    display.m_smode2 = 0u;
+    display.m_dispfb[0] = 10ull << 9u;
+    display.m_display[0] = (35ull << 12u) | (1ull << 23u) |
+        (1279ull << 32u) | (447ull << 44u);
+    if (!ee::c_ee_webgpu_bridge::display_dimensions(display, 0x50u,
+            display_width, display_height) ||
+        display_width != 640 || display_height != 448 ||
+        !bridge.present(display, 0x50u, 43u) ||
+        s_last_source.interlaced || s_last_source.halved ||
+        s_last_source.width != 640u || s_last_source.height != 448u)
+    {
+        fail("480p progressive scanout did not preserve full-height geometry");
+        return 1;
+    }
+    display.m_smode2 = 1u;
+    if (ee::c_ee_webgpu_bridge::display_dimensions(display, 0x50u,
+            display_width, display_height))
+    {
+        fail("interlaced 480p scanout was accepted");
+        return 1;
+    }
+
     if (!bridge.resize_surface(640u, 480u) ||
         !bridge.resize_surface(640u, 480u) ||
         !bridge.resize_surface(800u, 600u) ||
