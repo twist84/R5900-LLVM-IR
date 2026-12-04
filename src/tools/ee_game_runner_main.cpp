@@ -20,6 +20,7 @@
 #include "ee_execution_horizon.h"
 #include "ee_host_core_pair.h"
 #include "ee_hot_expand_protocol.h"
+#include "ee_live_jit.h"
 #include "ee_patch_vsync.h"
 #include "ee_data_patch_vsync.h"
 #include "ee_kernel_thread_status.h"
@@ -570,13 +571,15 @@ bool request_hot_expand(
     uint32_t pc,
     std::filesystem::path* library,
     bool* overlay,
+    bool* jit,
     std::string* failure)
 {
-    if (library == nullptr || overlay == nullptr || failure == nullptr)
+    if (library == nullptr || overlay == nullptr || jit == nullptr || failure == nullptr)
     {
         return false;
     }
     *overlay = false;
+    *jit = false;
     const std::string key = std::to_string(sequence);
     const std::filesystem::path request = directory / ("request-" + key + ".txt");
     const std::filesystem::path pending = directory / ("request-" + key + ".tmp");
@@ -642,6 +645,12 @@ bool request_hot_expand(
             {
                 *overlay = true;
                 result.erase(0, overlay_prefix.size());
+            }
+            static const std::string jit_prefix = "jit=";
+            if (result.compare(0, jit_prefix.size(), jit_prefix) == 0)
+            {
+                *jit = true;
+                result.erase(0, jit_prefix.size());
             }
             *library = std::filesystem::path(result);
             if (!library->is_absolute() ||
@@ -2873,6 +2882,21 @@ int main(int argc, char** argv)
     const bool direct_dispatch = direct_dispatch_setting != nullptr &&
         std::strcmp(direct_dispatch_setting, "1") == 0;
     t_game_resolve_entry native_resolve = direct_dispatch ? module.resolver() : nullptr;
+    ee::c_ee_live_jit live_jit;
+    std::string jit_library_environment;
+    const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
+    if (jit_library != nullptr && *jit_library != '\0')
+    {
+        std::string failure;
+        if (hot_expand_dir == nullptr || native_resolve == nullptr ||
+            patch_vsync.enabled() || data_patch_vsync.enabled() ||
+            !live_jit.open(jit_library, failure))
+        {
+            std::fprintf(stderr, "EE JIT initialization refused: %s\n", failure.c_str());
+            return 2;
+        }
+        std::printf("EE JIT: session-local O0 enabled\n");
+    }
     t_game_resolve_owner native_owner_resolve = module.owner_resolver();
     t_game_alu_words native_alu_certificate = module.alu_certificate();
     // Resolve the candidate exports before guest execution. Activation must
@@ -5239,6 +5263,22 @@ int main(int argc, char** argv)
         return image.is_executable_address(pc) && image.read32_at(pc, word) &&
             patch_vsync.project_instruction(pc, *word);
     };
+    const auto read_jit_word = [&](uint32_t pc, uint32_t& word)
+    {
+        uint32_t expected = 0;
+        if (!image.is_executable_address(pc) || !image.read32_at(pc, &expected) ||
+            !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc)
+        {
+            return false;
+        }
+        word = memory->read32(pc);
+        return word == expected;
+    };
+    if (live_jit.active() && (idle_skip || profile_horizon))
+    {
+        std::fprintf(stderr, "EE JIT pilot requires idle skip and horizon profiling disabled\n");
+        return 2;
+    }
     if (patch_session)
     {
         std::printf("EE patch VSync optimization policy: idle_skip=%u horizon=%u\n",
@@ -7143,9 +7183,15 @@ int main(int argc, char** argv)
                     return target;
                 });
             };
-            const auto resolved = slice == 1u && native_resolve != nullptr ?
+            auto resolved = slice == 1u && native_resolve != nullptr ?
                 (successor_links ? native_links.resolve(from_pc, lookup_native) :
                     lookup_native(from_pc)) : nullptr;
+            if (resolved == nullptr && live_jit.active() &&
+                !live_jit.resolve(from_pc, read_jit_word, resolved))
+            {
+                std::fprintf(stderr, "EE JIT cached code identity changed at 0x%08x\n", from_pc);
+                return 1;
+            }
             if (horizon_alu_slots != 0u)
             {
                 // Exact cached identity is valid only while its native
@@ -7484,13 +7530,14 @@ int main(int argc, char** argv)
             }
             std::filesystem::path replacement;
             bool replacement_is_overlay = false;
+            bool replacement_is_jit = false;
             std::string failure;
             const auto compile_start = std::chrono::steady_clock::now();
             ee::c_runtime_profile_scope compile_profile_scope(ee::e_runtime_profile_id::compile_wait);
             host_audio.pause();
             const bool expanded = request_hot_expand(
                 hot_expand_dir, ++hot_expand_sequence, from_pc,
-                &replacement, &replacement_is_overlay, &failure);
+                &replacement, &replacement_is_overlay, &replacement_is_jit, &failure);
             host_audio.resume();
             compile_profile_scope.stop();
             compile_wait_ms += std::chrono::duration<double, std::milli>(
@@ -7508,6 +7555,31 @@ int main(int argc, char** argv)
                     from_pc);
                 hot_expand_budget_reached = true;
                 break;
+            }
+            if (replacement_is_jit)
+            {
+                host_audio.pause();
+                const auto jit_start = std::chrono::steady_clock::now();
+                const bool admitted = live_jit.admit(replacement, from_pc, read_jit_word,
+                    [&](uint32_t pc) { return native_resolve(pc) != nullptr; }, failure);
+                host_audio.resume();
+                compile_wait_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - jit_start).count();
+                if (!admitted || !cpu_before_dispatch.has_value())
+                {
+                    std::fprintf(stderr, "EE JIT admission refused: %s\n", failure.c_str());
+                    return 1;
+                }
+                cpu = *cpu_before_dispatch;
+                cpu.m_exit_reason = static_cast<uint32_t>(ee::e_ee_exit_reason::EE_EXIT_DISPATCH);
+                std::printf("EE JIT: resumed guest pc=0x%08x (no replay)\n", from_pc);
+                std::fflush(stdout);
+                continue;
+            }
+            if (live_jit.active())
+            {
+                std::fprintf(stderr, "EE JIT pilot refuses mixed live overlay publication\n");
+                return 1;
             }
             auto candidate = std::make_unique<c_native_module>();
             if (!candidate->open(replacement.string().c_str()))
