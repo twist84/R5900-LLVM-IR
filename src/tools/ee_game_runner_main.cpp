@@ -3098,7 +3098,7 @@ int main(int argc, char** argv)
         uint32_t count = 0u;
         if (!(inventory >> magic >> count) ||
             (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2" &&
-             magic != "EE_PATCH_JIT_V3") ||
+             magic != "EE_PATCH_JIT_V3" && magic != "EE_PATCH_JIT_V4") ||
             count == 0u || count > 128u)
         {
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
@@ -3111,7 +3111,14 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 or paired V3 ownership\n");
             return 2;
         }
-        const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
+        const bool file_data_inventory = magic == "EE_PATCH_JIT_V4";
+        const bool paired_inventory = magic == "EE_PATCH_JIT_V3" || file_data_inventory;
+        if (file_data_inventory && (patch_aot_enabled || live_group_control || live_code_control ||
+                                    !patch_toggle_fields.empty()))
+        {
+            std::fprintf(stderr, "EE file-backed data patch requires restart-only JIT\n");
+            return 2;
+        }
         const bool expanded_inventory = magic == "EE_PATCH_JIT_V2" || paired_inventory;
         std::set<uint32_t> covered;
         uint32_t previous = 0u;
@@ -3314,6 +3321,36 @@ int main(int argc, char** argv)
                         return 2;
                     }
                 }
+            }
+        }
+        if (file_data_inventory)
+        {
+            // The supervisor authenticates the exact original ELF and the
+            // complete AOT instruction inventory, including these data
+            // addresses. Independently verify immutable initial bytes,
+            // VBlank timing and disjointness from every admitted code word.
+            uint32_t data_count = 0u, previous_data = 0u;
+            if (!(inventory >> data_count) || data_count == 0u || data_count > 4096u)
+            {
+                std::fprintf(stderr, "EE file-backed data inventory rejected\n");
+                return 2;
+            }
+            for (uint32_t i = 0u; i < data_count; ++i)
+            {
+                uint32_t pc = 0u, old = 0u;
+                if (!(inventory >> pc) || pc <= previous_data || (pc & 3u) ||
+                    native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc) ||
+                    !patch_vsync.touches_word(pc) || patch_vsync.boot_word(pc) ||
+                    !image.is_executable_address(pc) || !image.read32_at(pc, &old) ||
+                    !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                    memory->read32(pc) != old)
+                {
+                    std::fprintf(stderr, "EE file-backed data word %08x rejected\n", pc);
+                    return 2;
+                }
+                previous_data = pc;
+                patch_jit_reserved_words.insert(pc);
+                covered.insert(pc);
             }
         }
         if (inventory >> trailing || !patch_vsync.covers_changed_words(covered))
