@@ -3279,14 +3279,14 @@ int main(int argc, char** argv)
             std::set<uint32_t> seen_new_blocks;
             const auto refused_owner = [&](uint32_t pc)
             {
-                if (!admitted_blocks.insert(pc).second)
+                // admit() checks the root in both the header and the
+                // dispatch list. Keep the current record's checks idempotent;
+                // only completed modules can constitute an overlap here.
+                if (admitted_blocks.contains(pc))
                 {
                     return true;
                 }
-                if (live_group_control || patch_vsync.has_boot())
-                {
-                    record_blocks.insert(pc);
-                }
+                record_blocks.insert(pc);
                 const auto target = native_resolve(pc);
                 if (target == nullptr)
                 {
@@ -3314,6 +3314,7 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
                 return 2;
             }
+            admitted_blocks.insert(record_blocks.begin(), record_blocks.end());
             if (original_owner == entry && !paired)
             {
                 replaced_roots.insert(entry);
