@@ -3152,9 +3152,11 @@ int main(int argc, char** argv)
                     std::fprintf(stderr, "EE patch JIT paired inventory rejected\n");
                     return 2;
                 }
+                // A certified standalone conditional wrapper may publish
+                // multiple new internal resume blocks. Every listed block is
+                // still checked for collisions and exact module admission.
                 if ((paired && original_owner != 0u) ||
-                    (original_owner == 0u && (!new_blocks.contains(entry) ||
-                                             (!paired && new_blocks.size() != 1u))) ||
+                    (original_owner == 0u && !new_blocks.contains(entry)) ||
                     (original_owner != 0u && new_blocks.contains(entry)))
                 {
                     std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
