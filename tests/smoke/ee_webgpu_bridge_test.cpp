@@ -119,10 +119,11 @@ int main()
     using ps2::gs::gpu::window_viewport;
     using ps2::gs::gpu::parse_display_aspect;
     const char* aspect = "4:3";
-    for (const char* value : {"16:9", "native", "1:1", "4:3", "invalid", "", "16:9\n"})
+    for (const char* value : {"16:9", "21:9", "32:9", "native", "1:1", "4:3", "invalid", "", "16:9\n"})
     {
         const char* actual = parse_display_aspect(value, std::strlen(value), aspect);
-        const bool valid = std::strcmp(value, "16:9") == 0 || std::strcmp(value, "native") == 0 ||
+        const bool valid = std::strcmp(value, "16:9") == 0 || std::strcmp(value, "21:9") == 0 ||
+            std::strcmp(value, "32:9") == 0 || std::strcmp(value, "native") == 0 ||
             std::strcmp(value, "1:1") == 0 || std::strcmp(value, "4:3") == 0;
         if (std::strcmp(actual, valid ? value : aspect) != 0)
         {
@@ -155,7 +156,13 @@ int main()
     const std::vector<uint32_t> aspect_input{1u, 2u, 3u, 4u};
     std::vector<uint32_t> aspect_output;
     int aspect_output_width = 0;
-    if (aspect_width(720, display_ratio(0, 0, "16:9")) != 1280 ||
+    const auto ultrawide = window_viewport(1920, 1080, 512, 448, "21:9");
+    const auto superwide = window_viewport(2560, 1440, 512, 448, "32:9");
+    if (ultrawide.x != 0 || ultrawide.y != 128 || ultrawide.width != 1920 || ultrawide.height != 823 ||
+        superwide.x != 0 || superwide.y != 360 || superwide.width != 2560 || superwide.height != 720 ||
+        aspect_width(720, display_ratio(0, 0, "21:9")) != 1680 ||
+        aspect_width(720, display_ratio(0, 0, "32:9")) != 2560 ||
+        aspect_width(720, display_ratio(0, 0, "16:9")) != 1280 ||
         aspect_width(720, display_ratio(0, 0, "4:3")) != 960 ||
         aspect_width(720, display_ratio(0, 0, "1:1")) != 720 ||
         aspect_width(540, display_ratio(512, 448, "native")) != 617 ||
