@@ -3059,6 +3059,7 @@ int main(int argc, char** argv)
     ee::c_ee_live_jit original_patch_jit;
     std::unordered_set<ee::t_ee_translated_entry> patch_jit_replaced_targets;
     std::unordered_set<uint32_t> patch_jit_reserved_words;
+    std::unordered_set<uint32_t> patch_jit_retired_blocks;
     std::unordered_map<uint32_t, uint32_t> patch_dispatch_groups;
     std::unordered_set<uint32_t> boot_patch_dispatch;
     std::string jit_library_environment;
@@ -3098,7 +3099,8 @@ int main(int argc, char** argv)
         uint32_t count = 0u;
         if (!(inventory >> magic >> count) ||
             (magic != "EE_PATCH_JIT_V1" && magic != "EE_PATCH_JIT_V2" &&
-             magic != "EE_PATCH_JIT_V3") ||
+             magic != "EE_PATCH_JIT_V3" && magic != "EE_PATCH_JIT_V4" &&
+             magic != "EE_PATCH_JIT_V5") ||
             count == 0u || count > 128u)
         {
             std::fprintf(stderr, "EE patch JIT inventory rejected\n");
@@ -3111,9 +3113,19 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "EE patch JIT toggling requires reversible immediate-only V1 or paired V3 ownership\n");
             return 2;
         }
-        const bool paired_inventory = magic == "EE_PATCH_JIT_V3";
+        const bool structural_inventory = magic == "EE_PATCH_JIT_V5";
+        const bool file_data_inventory = magic == "EE_PATCH_JIT_V4" || structural_inventory;
+        const bool paired_inventory = magic == "EE_PATCH_JIT_V3" || file_data_inventory;
+        if (file_data_inventory && (patch_aot_enabled || live_group_control || live_code_control ||
+                                    !patch_toggle_fields.empty()))
+        {
+            std::fprintf(stderr, "EE file-backed data patch requires restart-only JIT\n");
+            return 2;
+        }
         const bool expanded_inventory = magic == "EE_PATCH_JIT_V2" || paired_inventory;
         std::set<uint32_t> covered;
+        std::set<uint32_t> replaced_roots;
+        std::set<uint32_t> admitted_blocks;
         uint32_t previous = 0u;
         for (uint32_t i = 0u; i < count; ++i)
         {
@@ -3131,7 +3143,8 @@ int main(int argc, char** argv)
             {
                 uint32_t new_count = 0u;
                 if (!(inventory >> original_owner >> new_count) ||
-                    (original_owner != 0u && original_owner != entry) ||
+                    (original_owner != 0u && original_owner != entry &&
+                     (!structural_inventory || !replaced_roots.contains(original_owner))) ||
                     new_count > 128u || (original_owner == 0u && new_count == 0u))
                 {
                     std::fprintf(stderr, "EE patch JIT expansion inventory rejected\n");
@@ -3152,10 +3165,14 @@ int main(int argc, char** argv)
                     std::fprintf(stderr, "EE patch JIT paired inventory rejected\n");
                     return 2;
                 }
+                // A certified standalone conditional wrapper may publish
+                // multiple new internal resume blocks. Every listed block is
+                // still checked for collisions and exact module admission.
                 if ((paired && original_owner != 0u) ||
-                    (original_owner == 0u && (!new_blocks.contains(entry) ||
-                                             (!paired && new_blocks.size() != 1u))) ||
-                    (original_owner != 0u && new_blocks.contains(entry)))
+                    (original_owner == 0u && !new_blocks.contains(entry)) ||
+                    (original_owner == entry && new_blocks.contains(entry)) ||
+                    (original_owner != 0u && original_owner != entry &&
+                     (!new_blocks.contains(entry) || paired)))
                 {
                     std::fprintf(stderr, "EE patch JIT expansion entry rejected\n");
                     return 2;
@@ -3262,10 +3279,14 @@ int main(int argc, char** argv)
             std::set<uint32_t> seen_new_blocks;
             const auto refused_owner = [&](uint32_t pc)
             {
-                if (live_group_control || patch_vsync.has_boot())
+                // admit() checks the root in both the header and the
+                // dispatch list. Keep the current record's checks idempotent;
+                // only completed modules can constitute an overlap here.
+                if (admitted_blocks.contains(pc))
                 {
-                    record_blocks.insert(pc);
+                    return true;
                 }
+                record_blocks.insert(pc);
                 const auto target = native_resolve(pc);
                 if (target == nullptr)
                 {
@@ -3293,6 +3314,11 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "EE patch JIT owner %08x refused: %s\n", entry, failure.c_str());
                 return 2;
             }
+            admitted_blocks.insert(record_blocks.begin(), record_blocks.end());
+            if (original_owner == entry && !paired)
+            {
+                replaced_roots.insert(entry);
+            }
             if (record_boot.value_or(false))
             {
                 if (paired || original_owner != entry || !new_blocks.empty())
@@ -3312,6 +3338,95 @@ int main(int argc, char** argv)
                         return 2;
                     }
                 }
+            }
+        }
+        if (file_data_inventory)
+        {
+            // The supervisor authenticates the exact original ELF and the
+            // complete AOT instruction inventory, including these data
+            // addresses. Independently verify immutable initial bytes,
+            // VBlank timing and disjointness from every admitted code word.
+            uint32_t data_count = 0u, previous_data = 0u;
+            if (!(inventory >> data_count) || (!structural_inventory && data_count == 0u) || data_count > 4096u)
+            {
+                std::fprintf(stderr, "EE file-backed data inventory rejected\n");
+                return 2;
+            }
+            for (uint32_t i = 0u; i < data_count; ++i)
+            {
+                uint32_t pc = 0u, old = 0u;
+                if (!(inventory >> pc) || pc <= previous_data || (pc & 3u) ||
+                    native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc) ||
+                    !patch_vsync.touches_word(pc) || patch_vsync.boot_word(pc) ||
+                    !image.is_executable_address(pc) || !image.read32_at(pc, &old) ||
+                    !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                    memory->read32(pc) != old)
+                {
+                    std::fprintf(stderr, "EE file-backed data word %08x rejected\n", pc);
+                    return 2;
+                }
+                previous_data = pc;
+                patch_jit_reserved_words.insert(pc);
+                covered.insert(pc);
+            }
+        }
+        if (structural_inventory)
+        {
+            // An authenticated split may retire original resume cases.
+            // Refuse any old entry that no longer has a projected case;
+            // never fall back to the original native function.
+            uint32_t retired_count = 0u, previous_retired = 0u;
+            if (!(inventory >> retired_count) || retired_count > 4096u)
+            {
+                std::fprintf(stderr, "EE retired dispatch inventory rejected\n");
+                return 2;
+            }
+            for (uint32_t i = 0u; i < retired_count; ++i)
+            {
+                uint32_t pc = 0u, owner = 0u;
+                if (!(inventory >> pc >> owner) || pc <= previous_retired ||
+                    !replaced_roots.contains(owner) || pc == owner || admitted_blocks.contains(pc))
+                {
+                    std::fprintf(stderr, "EE retired dispatch entry rejected\n");
+                    return 2;
+                }
+                const auto target = native_resolve(pc);
+                if (target == nullptr || module.owner_resolver()(pc, target) != owner)
+                {
+                    std::fprintf(stderr, "EE retired dispatch ownership differs at %08x\n", pc);
+                    return 2;
+                }
+                previous_retired = pc;
+                patch_jit_retired_blocks.insert(pc);
+                patch_jit_replaced_targets.insert(target);
+                patch_jit_reserved_words.insert(pc);
+            }
+            // Explicit padding is the only changed instruction storage
+            // allowed outside the replacement lifts. It must be NOP after
+            // projection and cannot be an original or projected entry.
+            uint32_t padding_count = 0u, previous_padding = 0u;
+            if (!(inventory >> padding_count) || padding_count > 4096u)
+            {
+                std::fprintf(stderr, "EE retired padding inventory rejected\n");
+                return 2;
+            }
+            for (uint32_t i = 0u; i < padding_count; ++i)
+            {
+                uint32_t pc = 0u, word = 0u;
+                if (!(inventory >> pc) || pc <= previous_padding || (pc & 3u) ||
+                    native_resolve(pc) != nullptr || patch_jit_reserved_words.contains(pc) ||
+                    !patch_vsync.touches_word(pc) || patch_vsync.boot_word(pc) ||
+                    !image.is_executable_address(pc) || !image.read32_at(pc, &word) ||
+                    !memory->contains(pc, 4u) || memory->translate_direct_address(pc) != pc ||
+                    memory->read32(pc) != word ||
+                    !patch_vsync.project_replacement_instruction(pc, word) || word != 0u)
+                {
+                    std::fprintf(stderr, "EE retired padding word %08x rejected\n", pc);
+                    return 2;
+                }
+                previous_padding = pc;
+                patch_jit_reserved_words.insert(pc);
+                covered.insert(pc);
             }
         }
         if (inventory >> trailing || !patch_vsync.covers_changed_words(covered))
@@ -7885,7 +8000,8 @@ int main(int argc, char** argv)
                 {
                     resolved = replacement;
                 }
-                else if (resolved != nullptr && patch_jit_replaced_targets.contains(resolved))
+                else if (patch_jit_retired_blocks.contains(from_pc) ||
+                         (resolved != nullptr && patch_jit_replaced_targets.contains(resolved)))
                 {
                     std::fprintf(stderr, "EE patch JIT missing replacement block at 0x%08x\n", from_pc);
                     return 1;

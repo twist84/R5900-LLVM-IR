@@ -19,7 +19,7 @@ FORCE_CLOSE_HOLD_MS = 2000
 
 
 SPEEDS = {"50%": 50, "100%": 100, "150%": 150, "200%": 200, "Unlimited": 0}
-DISPLAY_ASPECTS = {"4:3 (PS2)": "4:3", "16:9": "16:9", "Native pixels": "native", "1:1": "1:1"}
+DISPLAY_ASPECTS = {"4:3 (PS2)": "4:3", "16:9": "16:9", "21:9": "21:9", "32:9": "32:9", "Native pixels": "native", "1:1": "1:1"}
 DEINTERLACE_MODES = {
     "Automatic": "0", "Off": "1",
     "Weave (TFF)": "2", "Weave (BFF)": "3",

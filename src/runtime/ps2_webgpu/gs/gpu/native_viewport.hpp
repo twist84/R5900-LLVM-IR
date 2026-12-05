@@ -27,7 +27,7 @@ struct s_native_viewport
 // or incomplete input (including transient failures during replacement).
 inline const char* parse_display_aspect(const char* value, std::size_t count, const char* fallback)
 {
-    for (const char* aspect : {"4:3", "16:9", "native", "1:1"})
+    for (const char* aspect : {"4:3", "16:9", "21:9", "32:9", "native", "1:1"})
     {
         if (count == std::strlen(aspect) && std::memcmp(value, aspect, count) == 0)
         {
@@ -107,6 +107,16 @@ inline s_display_ratio display_ratio(int source_width, int source_height, const 
     else if (aspect != nullptr && std::strcmp(aspect, "16:9") == 0)
     {
         ratio_width = 16;
+        ratio_height = 9;
+    }
+    else if (aspect != nullptr && std::strcmp(aspect, "21:9") == 0)
+    {
+        ratio_width = 21;
+        ratio_height = 9;
+    }
+    else if (aspect != nullptr && std::strcmp(aspect, "32:9") == 0)
+    {
+        ratio_width = 32;
         ratio_height = 9;
     }
     else if (aspect != nullptr && std::strcmp(aspect, "1:1") == 0)
