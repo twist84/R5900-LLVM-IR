@@ -32,6 +32,10 @@ consteval s_field_timing make_field_timing()
 
 constexpr auto k_ntsc = make_field_timing<60000u, 1001u, 525u>();
 constexpr auto k_pal = make_field_timing<50u, 1u, 625u>();
+// DTV 480p has 525 total lines per progressive frame at 60000/1001 Hz.
+// Retain the existing compatibility VBlank duration model (44 lines);
+// this is not a hardware-calibrated horizontal timing implementation.
+constexpr auto k_480p = make_field_timing<60000u, 1001u, 525u>();
 
 static_assert(k_ntsc.m_whole == 4920115u && k_ntsc.m_remainder == 12000u);
 static_assert(k_ntsc.m_vblank_duration == 4920115ull * 44u / 525u);
@@ -73,6 +77,7 @@ consteval bool test_field_phase(s_field_timing timing)
 
 static_assert(test_field_phase<300u>(k_ntsc));
 static_assert(test_field_phase<300u>(k_pal));
+static_assert(test_field_phase<300u>(k_480p));
 } // namespace
 
 void c_ee_scanout_clock::queue_next_field()
@@ -87,14 +92,16 @@ bool c_ee_scanout_clock::configure(
 )
 {
     if (interlace > 1u || ffmd > 1u ||
-        (mode != 0x02u && mode != 0x03u) ||
+        (mode != 0x02u && mode != 0x03u && mode != 0x50u) ||
+        (mode == 0x50u && interlace != 0u) ||
         current_ee_cycle > std::numeric_limits<uint64_t>::max() -
             2u * k_ee_clock_hz)
     {
         return false;
     }
 
-    const auto& timing = mode == 0x02u ? k_ntsc : k_pal;
+    const auto& timing = mode == 0x50u ? k_480p :
+        (mode == 0x02u ? k_ntsc : k_pal);
 
     m_enabled = true;
     m_interlaced = interlace != 0u;
@@ -122,7 +129,8 @@ bool c_ee_scanout_clock::reconfigure(
 )
 {
     if (!m_enabled || interlace > 1u || ffmd > 1u ||
-        (mode != 0x02u && mode != 0x03u) ||
+        (mode != 0x02u && mode != 0x03u && mode != 0x50u) ||
+        (mode == 0x50u && interlace != 0u) ||
         current_ee_cycle < m_last_ee_cycle ||
         current_ee_cycle > std::numeric_limits<uint64_t>::max() -
             2u * k_ee_clock_hz)
@@ -130,8 +138,13 @@ bool c_ee_scanout_clock::reconfigure(
         return false;
     }
 
-    const auto& timing = mode == 0x02u ? k_ntsc : k_pal;
+    const auto& timing = mode == 0x50u ? k_480p :
+        (mode == 0x02u ? k_ntsc : k_pal);
     m_interlaced = interlace != 0u;
+    if (mode == 0x50u)
+    {
+        m_csr &= ~k_csr_field;
+    }
     m_last_ee_cycle = current_ee_cycle;
     m_field_whole = timing.m_whole;
     m_field_remainder = timing.m_remainder;

@@ -32,7 +32,7 @@ bool make_display_source(
     ps2::gs::gpu::DisplaySource& src)
 {
     if ((registers.m_pmode & 3u) == 0u ||
-        (crt_mode != 2u && crt_mode != 3u))
+        (crt_mode != 2u && crt_mode != 3u && crt_mode != 0x50u))
     {
         return false;
     }
@@ -55,14 +55,21 @@ bool make_display_source(
     const uint32_t raw_dh =
         static_cast<uint32_t>((disp >> 44u) & 0x7ffu) + 1u;
     const uint32_t dy = static_cast<uint32_t>((disp >> 12u) & 0x7ffu);
+    if (crt_mode == 0x50u && (registers.m_smode2 & 1u) != 0u)
+    {
+        return false;
+    }
     const bool pal = crt_mode == 3u;
     const uint32_t scale = (registers.m_smode2 & 1u) != 0u ? 2u : 1u;
     const uint32_t lines = (pal ? 288u : 240u) * scale;
     const uint32_t top = (pal ? 36u : 25u) * scale;
     const uint32_t span = (pal ? 256u : 224u) * scale;
     const uint32_t below = dy > top ? std::min(dy - top, span) : 0u;
-    const uint32_t dh = std::min(raw_dh,
-        std::min(lines, below != 0u ? span - below : lines));
+    // DTV 480p already describes full progressive rows. The legacy
+    // NTSC/PAL field crop would incorrectly truncate a 448-line buffer
+    // to 240 lines. Respect the programmed DH and MAGV, capped at 480.
+    const uint32_t dh = crt_mode == 0x50u ? std::min(raw_dh, 480u) :
+        std::min(raw_dh, std::min(lines, below != 0u ? span - below : lines));
     const uint32_t w = dw / magh;
     const uint32_t h = dh / magv;
     if (w == 0u || h == 0u || w > 2048u || h > 2048u ||

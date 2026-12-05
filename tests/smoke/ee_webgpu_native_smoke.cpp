@@ -307,7 +307,133 @@ bool test_gpu_only_transactions(ee::c_ee_webgpu_bridge& bridge)
     return true;
 }
 
-int main()
+// Sample a 4x4 uploaded texture over an 8x8 sprite. The diagonal
+// corner at (2,2) changes only with Scale2x enabled. Nearest sampling
+// must preserve exact colours (including an opaque GS alpha).
+bool test_texture_upscale()
+{
+    using namespace ps2::gs;
+    constexpr uint32_t black = 0x80000000u, red = 0x800000ffu;
+    const std::array<uint32_t, 16> pixels{
+        black, red, black, black,
+        red, black, black, black,
+        black, black, black, black,
+        black, black, black, black,
+    };
+    State state{};
+    state.bitbltbuf = (uint64_t{128} << 32u) | (uint64_t{1} << 48u);
+    state.trxreg = 4u | (uint64_t{4} << 32u);
+    state.trxdir = 0u;
+    gpu::image_begin(state);
+    gpu::image_data(reinterpret_cast<const uint8_t*>(pixels.data()), sizeof(pixels));
+    state.prim = 6u | 0x10u | 0x100u;
+    state.prmodecont = 1u;
+    state.ctx[0].frame = uint64_t{1} << 16u;
+    state.ctx[0].zbuf = uint64_t{1} << 32u;
+    state.ctx[0].scissor = (uint64_t{63} << 16u) | (uint64_t{63} << 48u);
+    state.ctx[0].tex0 = 128u | (uint64_t{1} << 14u) |
+        (uint64_t{2} << 26u) | (uint64_t{2} << 30u) |
+        (uint64_t{1} << 34u) | (uint64_t{1} << 35u);
+    state.ctx[0].clamp = 5u;
+    // In the standalone GPU entry point, register-change notifications
+    // are supplied explicitly before using the next GS state.
+    gpu::texflush();
+    std::array<Vertex, 2> vertices{};
+    vertices[0].q = vertices[1].q = 1.0f;
+    vertices[1].x = vertices[1].y = 128u;
+    vertices[1].u = vertices[1].v = 64u;
+    vertices[1].a = 128u;
+    gpu::draw(state, vertices.data(), 2);
+    gpu::flush();
+    std::vector<uint32_t> rgba;
+    uint32_t width = 0u, height = 0u;
+    const char* scale = std::getenv("PS2_TEXTURE_UPSCALE");
+    const bool enabled = scale != nullptr && scale[0] == '2';
+    if (!gpu::display({0u, 1u, PSMCT32, 0u, 0u, 8u, 8u, false}, rgba, width, height) ||
+        width != 8u || height != 8u || rgba.size() != 64u ||
+        (rgba[18] & 0xffffffu) != ((enabled ? red : black) & 0xffffffu) ||
+        (rgba[19] & 0xffffffu) != 0u)
+    {
+        std::fprintf(stderr, "texture upscale corner mismatch: %08x %08x (enabled=%u)\n",
+            rgba.size() > 19u ? rgba[18] : 0u, rgba.size() > 19u ? rgba[19] : 0u,
+            enabled ? 1u : 0u);
+        return false;
+    }
+    return true;
+}
+
+// A fractional sprite covers a 2x2 red atlas region. The adjacent texels
+// are green, so sampling outside the right/bottom edge is observable.
+// Check both magnified sampling and the existing integer-snapped copy path.
+bool test_fractional_sprite_edges(uint32_t scale)
+{
+    using namespace ps2::gs;
+    constexpr uint32_t red = 0x800000ffu;
+    constexpr uint32_t green = 0x8000ff00u;
+    const std::array<uint32_t, 16> pixels{
+        red, red, green, green,
+        red, red, green, green,
+        green, green, green, green,
+        green, green, green, green,
+    };
+    for (const bool snapped : {false, true})
+    {
+        gpu::write_state(std::vector<uint32_t>(kMemorySize / 4u, 0u), 1u,
+                         std::vector<uint32_t>(512u, 0u));
+        State state{};
+        state.bitbltbuf = (uint64_t{128} << 32u) | (uint64_t{1} << 48u);
+        state.trxreg = 4u | (uint64_t{4} << 32u);
+        state.trxdir = 0u;
+        gpu::image_begin(state);
+        gpu::image_data(reinterpret_cast<const uint8_t*>(pixels.data()), sizeof(pixels));
+        state.prim = 6u | 0x10u | 0x100u;
+        state.prmodecont = 1u;
+        state.ctx[0].frame = uint64_t{1} << 16u;
+        state.ctx[0].zbuf = uint64_t{1} << 32u;
+        state.ctx[0].scissor = (uint64_t{63} << 16u) | (uint64_t{63} << 48u);
+        state.ctx[0].tex0 = 128u | (uint64_t{1} << 14u) |
+            (uint64_t{2} << 26u) | (uint64_t{2} << 30u) |
+            (uint64_t{1} << 34u) | (uint64_t{1} << 35u);
+        state.ctx[0].clamp = 5u;
+        gpu::texflush();
+        std::array<Vertex, 2> vertices{};
+        vertices[0].q = vertices[1].q = 1.0f;
+        vertices[0].x = vertices[0].y = 8u;
+        vertices[1].x = vertices[1].y = snapped ? 40u : 72u;
+        vertices[1].u = vertices[1].v = 32u;
+        vertices[1].a = 128u;
+        gpu::draw(state, vertices.data(), 2);
+        gpu::flush();
+        std::vector<uint32_t> rgba;
+        uint32_t width = 0u, height = 0u;
+        if (!gpu::display({0u, 1u, PSMCT32, 0u, 0u, 8u, 8u, false}, rgba, width, height) ||
+            width != 8u * scale || height != 8u * scale ||
+            rgba.size() != static_cast<size_t>(width) * height)
+        {
+            return false;
+        }
+        const uint32_t first = snapped ? scale : (scale + 1u) / 2u;
+        const uint32_t end = snapped ? 3u * scale : 4u * scale + (scale + 1u) / 2u;
+        for (uint32_t y = 0u; y < height; ++y)
+        {
+            for (uint32_t x = 0u; x < width; ++x)
+            {
+                const bool inside = x >= first && x < end && y >= first && y < end;
+                const uint32_t expected = inside ? (red & 0xffffffu) : 0u;
+                if ((rgba[y * width + x] & 0xffffffu) != expected)
+                {
+                    std::fprintf(stderr, "sprite edge mismatch at (%u,%u), scale=%u snapped=%u: %08x expected %08x\n",
+                        x, y, scale, snapped ? 1u : 0u, rgba[y * width + x], expected);
+                    return false;
+                }
+            }
+        }
+    }
+    std::printf("fractional sprite edges, scale=%u: PASS\n", scale);
+    return true;
+}
+
+int main(int argc, char** argv)
 {
     using ps2::gs::gpu::DisplaySource;
     ee::c_ee_webgpu_bridge bridge{};
@@ -317,6 +443,12 @@ int main()
         // CTest may report this as skipped; strict CI can require one.
         std::fprintf(stderr, "native WebGPU initialization failed\n");
         return std::getenv("EE_WEBGPU_REQUIRE_ADAPTER") ? 1 : 77;
+    }
+
+    if (argc == 2)
+    {
+        const int scale = std::atoi(argv[1]);
+        return scale >= 1 && scale <= 4 && test_fractional_sprite_edges(static_cast<uint32_t>(scale)) ? 0 : 1;
     }
 
     ps2::gs::State state{};
@@ -411,7 +543,7 @@ int main()
         std::puts("GPU raster -> guest reverse DMA: PASS");
     }
 
-    if (!compare_transfer_formats(bridge) ||
+    if (!test_texture_upscale() || !compare_transfer_formats(bridge) ||
         !compare_transfer_formats(bridge, true) || !compare_clut(bridge) ||
         !compare_clut(bridge, true) || !test_gpu_only_transactions(bridge))
     {

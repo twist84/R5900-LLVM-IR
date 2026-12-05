@@ -161,6 +161,21 @@ int main()
           read_value.m_lo == 7u,
           "GS display supports coherent 64-bit and high-word MMIO");
 
+    // Native progressive scanout must not use the old NTSC 240-row
+    // crop or FFMD row repetition. An 8x448 narrow readback suffices.
+    regs.m_pmode = 1u;
+    regs.m_smode2 = 0u;
+    regs.m_dispfb[0] = uint64_t{1} << 9u;
+    regs.m_display[0] = (uint64_t{35} << 12u) |
+        (uint64_t{1} << 23u) | (uint64_t{15} << 32u) | (uint64_t{447} << 44u);
+    check(ee::c_ee_gs_display::readback(gs, regs, 0x50u, pixels, width, height) &&
+          width == 8u && height == 448u && pixels.size() == 8u * 448u &&
+          pixels.front() == 0xff291501u,
+          "480p full-height display uses programmed magnification and source rows");
+    regs.m_smode2 = 1u;
+    check(!ee::c_ee_gs_display::readback(gs, regs, 0x50u, pixels, width, height),
+          "interlaced 480p display is refused");
+
     regs.m_pmode = 0u;
     check(!ee::c_ee_gs_display::readback(
               gs, regs, 2u, pixels, width, height),

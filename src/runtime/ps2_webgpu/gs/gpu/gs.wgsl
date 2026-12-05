@@ -652,6 +652,16 @@ fn native_fetch(s: Setup, xi: i32, yi: i32) -> u32 {
     return native_atlases[atlas * 1048576u + y * 1024u + x];
 }
 
+const UPSCALED_DECODE: u32 = 0x80000000u;
+
+fn upscaled_fetch(s: Setup, xi: i32, yi: i32) -> u32 {
+    let width = 2u << s.tw;
+    let height = 2u << s.th;
+    let x = native_wrap(xi, width, mode(s, 24u, 2u), s.minu, s.maxu, 2u);
+    let y = native_wrap(yi, height, mode(s, 26u, 2u), s.minv, s.maxv, 2u);
+    return decoded[(s.dec & ~UPSCALED_DECODE) + y * width + x];
+}
+
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     if (s.native != 0xFFFFFFFFu) {
         let scale = f32(s.native >> 16u);
@@ -683,6 +693,20 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
             native_fetch(s, x0 + 1, y0),
             native_fetch(s, x0, y0 + 1),
             native_fetch(s, x0 + 1, y0 + 1),
+            u - f32(x0), v - f32(y0));
+    }
+    if (s.dec != 0xFFFFFFFFu && (s.dec & UPSCALED_DECODE) != 0u) {
+        let su = uin * 2.0;
+        let sv = vin * 2.0;
+        if (!has(s, F_BILINEAR)) {
+            return upscaled_fetch(s, i32(floor(su)), i32(floor(sv)));
+        }
+        let u = su - 0.5;
+        let v = sv - 0.5;
+        let x0 = i32(floor(u));
+        let y0 = i32(floor(v));
+        return blend4(upscaled_fetch(s, x0, y0), upscaled_fetch(s, x0 + 1, y0),
+            upscaled_fetch(s, x0, y0 + 1), upscaled_fetch(s, x0 + 1, y0 + 1),
             u - f32(x0), v - f32(y0));
     }
     if (!has(s, F_BILINEAR)) {
@@ -1306,8 +1330,11 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             if (point && abs(dv) >= abs(dy) * 0.999) {
                 uy = f32(y);
             }
-            let cx = f32(x);
-            let cy = f32(y);
+            // Coverage and interpolation must use the same sample position.
+            // Preserve whole-pixel coverage for untextured sprites and
+            // for the axes explicitly snapped above (e.g. framebuffer copies).
+            let cx = select(f32(x), ux, has(s, F_TME));
+            let cy = select(f32(y), uy, has(s, F_TME));
             if (SCALE > 1u && (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy))) {
                 return;
             }
@@ -1380,6 +1407,10 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     }
 }
 
+fn decode_source(s: Setup, xi: i32, yi: i32) -> u32 {
+    return convert(s, load_at(addr(s.tf, texel_x(s, xi), texel_y(s, yi)), 0u));
+}
+
 @compute @workgroup_size(64)
 fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
@@ -1389,7 +1420,25 @@ fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = load_setup(prm(0u));
     let x = i & ((1u << s.tw) - 1u);
     let y = i >> s.tw;
-    decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));
+    let center = convert(s, load_at(addr(s.tf, x, y), 0u));
+    if ((s.dec & UPSCALED_DECODE) == 0u) {
+        decoded[prm(1u) + i] = center;
+        return;
+    }
+    // Scale2x edge reconstruction after GS format/CLUT/alpha decoding.
+    // Compare complete RGBA values and select whole texels, so nearest
+    // sampling introduces no interpolated alpha or palette colours.
+    let north = decode_source(s, i32(x), i32(y) - 1);
+    let west = decode_source(s, i32(x) - 1, i32(y));
+    let east = decode_source(s, i32(x) + 1, i32(y));
+    let south = decode_source(s, i32(x), i32(y) + 1);
+    let edge = north != south && west != east;
+    let width = 2u << s.tw;
+    let out = prm(1u) + (y * 2u) * width + x * 2u;
+    decoded[out] = select(center, west, edge && west == north);
+    decoded[out + 1u] = select(center, east, edge && north == east);
+    decoded[out + width] = select(center, west, edge && west == south);
+    decoded[out + width + 1u] = select(center, east, edge && south == east);
 }
 
 @compute @workgroup_size(64)

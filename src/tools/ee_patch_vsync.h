@@ -27,6 +27,7 @@ public:
         uint32_t m_new = 0u;
         uint32_t m_mask = 0xffffffffu;
         uint32_t m_group = 0u;
+        bool m_boot = false;
     };
 
     bool parse(std::string_view text)
@@ -40,7 +41,8 @@ public:
         {
             return false;
         }
-        const bool typed = line == "ps2-executable-vsync-v2";
+        const bool timed = line == "ps2-executable-vsync-v3";
+        const bool typed = timed || line == "ps2-executable-vsync-v2";
         if ((!typed && line != "ps2-executable-vsync-v1") || !next_line(text, line))
         {
             return false;
@@ -56,8 +58,9 @@ public:
         uint32_t guard_end = 0u;
         for (uint32_t index = 0u; index < count; ++index)
         {
-            if (!next_line(text, line) || line.size() != (typed ? 35u : 26u) ||
-                line[8] != ' ' || line[17] != ' ' || (typed && line[26] != ' '))
+            if (!next_line(text, line) || line.size() != (timed ? 37u : typed ? 35u : 26u) ||
+                line[8] != ' ' || line[17] != ' ' || (typed && line[26] != ' ') ||
+                (timed && (line[35] != ' ' || (line[36] != '0' && line[36] != '1'))))
             {
                 return false;
             }
@@ -71,6 +74,7 @@ public:
             {
                 return false;
             }
+            word.m_boot = timed && line[36] == '0';
             words.push_back(word);
             if (word.m_address + 4u > guard_end)
             {
@@ -88,6 +92,63 @@ public:
 
     bool enabled() const { return !m_words.empty(); }
     bool active() const { return m_active; }
+    bool boot_active() const { return m_boot_active; }
+    bool has_boot() const
+    {
+        for (const s_word& word : m_words)
+        {
+            if (word.m_boot)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool boot_word(uint32_t pc) const
+    {
+        for (const s_word& word : m_words)
+        {
+            if (word.m_address == pc)
+            {
+                return word.m_boot;
+            }
+        }
+        return false;
+    }
+
+    // Only after all sparse replacement owners have been admitted, before
+    // guest execution. No VBlank is manufactured or counted.
+    bool apply_boot(ee_memory& memory)
+    {
+        if (m_boot_active || m_active || !has_boot() || !matches(memory))
+        {
+            return false;
+        }
+        for (const s_word& word : m_words)
+        {
+            if (word.m_boot && !memory.contains(word.m_address, 4u))
+            {
+                return false;
+            }
+        }
+        for (const s_word& word : m_words)
+        {
+            if (word.m_boot)
+            {
+                for (uint32_t byte = 0u; byte < 4u; ++byte)
+                {
+                    const uint32_t shift = byte * 8u;
+                    if ((word.m_mask & (0xffu << shift)) != 0u)
+                    {
+                        memory.write8(word.m_address + byte, static_cast<uint8_t>(word.m_new >> shift));
+                    }
+                }
+            }
+        }
+        m_boot_active = true;
+        return true;
+    }
     size_t word_count() const { return m_words.size(); }
     uint64_t fields_applied() const { return m_fields_applied; }
 
@@ -178,7 +239,7 @@ public:
                 return false;
             }
         }
-        return !m_active && matches(memory);
+        return !m_active && !m_boot_active && matches(memory);
     }
 
     bool matches(ee_memory& memory) const
@@ -217,7 +278,7 @@ public:
     // original and projected CFGs and complete AOT replacement ownership.
     bool reversible_immediates() const
     {
-        if (!enabled())
+        if (!enabled() || has_boot())
         {
             return false;
         }
@@ -265,7 +326,8 @@ public:
     // word may not restore unrelated bytes to the compiled ELF's contents.
     bool can_apply_field(ee_memory& memory) const
     {
-        if (!enabled() || m_fields_applied == UINT64_MAX || (!m_active && !matches(memory)))
+        if (!enabled() || m_fields_applied == UINT64_MAX ||
+            (has_boot() && !m_boot_active) || (!m_active && !matches(memory)))
         {
             return false;
         }
@@ -276,7 +338,8 @@ public:
                 return false;
             }
             const uint32_t live = memory.read32(word.m_address);
-            if (((live & ~word.m_mask) | (word.m_new & word.m_mask)) != word.m_new)
+            if ((word.m_boot && live != word.m_new) ||
+                ((live & ~word.m_mask) | (word.m_new & word.m_mask)) != word.m_new)
             {
                 return false;
             }
@@ -292,6 +355,10 @@ public:
         }
         for (const s_word& word : m_words)
         {
+            if (word.m_boot)
+            {
+                continue;
+            }
             for (uint32_t byte = 0u; byte < 4u; ++byte)
             {
                 const uint32_t shift = byte * 8u;
@@ -321,7 +388,7 @@ public:
                 continue;
             }
             const uint32_t opcode = word.m_old >> 26u;
-            if (word.m_old == word.m_new || (word.m_old >> 16u) != (word.m_new >> 16u) ||
+            if (word.m_boot || word.m_old == word.m_new || (word.m_old >> 16u) != (word.m_new >> 16u) ||
                 (opcode != 9u && opcode != 13u && opcode != 15u))
             {
                 return false;
@@ -346,7 +413,8 @@ public:
 
     bool can_apply_group_field(ee_memory& memory) const
     {
-        if (!enabled() || m_fields_applied == UINT64_MAX || !matches(memory))
+        if (!enabled() || m_fields_applied == UINT64_MAX ||
+            (has_boot() && !m_boot_active) || !matches(memory))
         {
             return false;
         }
@@ -368,6 +436,10 @@ public:
         }
         for (const s_word& word : m_words)
         {
+            if (word.m_boot)
+            {
+                continue;
+            }
             const uint32_t value = (word.m_group == 0u || (enabled_groups & word.m_group) != 0u) ?
                 word.m_new : word.m_old;
             for (uint32_t byte = 0u; byte < 4u; ++byte)
@@ -388,7 +460,8 @@ public:
 private:
     bool word_active(const s_word& word) const
     {
-        return m_active && (word.m_group == 0u || (m_enabled_groups & word.m_group) != 0u);
+        return word.m_boot ? m_boot_active :
+            (m_active && (word.m_group == 0u || (m_enabled_groups & word.m_group) != 0u));
     }
 
     static bool next_line(std::string_view& text, std::string_view& line)
@@ -435,6 +508,7 @@ private:
     uint32_t m_guard_end = 0u;
     uint32_t m_enabled_groups = 0u;
     bool m_active = false;
+    bool m_boot_active = false;
     uint64_t m_fields_applied = 0u;
 };
 } // namespace ee

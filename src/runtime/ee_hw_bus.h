@@ -325,7 +325,7 @@ public:
         // Establish the field epoch at the supplied EE cycle. An
         // unvalidated runner supplies zero and cannot advance the clock.
         // Do not partially commit CRT mode fields on timing overflow.
-        if (mode == 2u || mode == 3u)
+        if (mode == 2u || mode == 3u || mode == 0x50u)
         {
             if (!m_scanout.configure(
                     interlace, mode, ffmd, current_ee_cycle))
@@ -353,7 +353,7 @@ public:
         {
             return false;
         }
-        if (mode != 2u && mode != 3u)
+        if (mode != 2u && mode != 3u && mode != 0x50u)
         {
             return false;
         }
