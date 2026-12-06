@@ -512,7 +512,20 @@ if(ee_vu1_aot_manifest)
     include("${ee_vu1_aot_manifest}")
     set_source_files_properties(${EE_VU1_AOT_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE)
     target_sources(ee_game_runner PRIVATE ${EE_VU1_AOT_OBJECTS})
-    target_compile_definitions(ee_game_runner PRIVATE EE_VU1_AOT_STATIC)
+    # Bind the linked inventory to its exact manifest and ordered object
+    # bytes. Reconfigure when any input changes; native launch checks this
+    # identity before executing guest code.
+    file(SHA256 "${ee_vu1_aot_manifest}" vu1_manifest_hash)
+    set(vu1_identity "ps2-vu1-static-v1\n${vu1_manifest_hash}\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${ee_vu1_aot_manifest}" ${EE_VU1_AOT_OBJECTS})
+    foreach(vu1_object IN LISTS EE_VU1_AOT_OBJECTS)
+        file(SHA256 "${vu1_object}" vu1_object_hash)
+        string(APPEND vu1_identity "${vu1_object_hash}\n")
+    endforeach()
+    string(SHA256 vu1_static_identity "${vu1_identity}")
+    target_compile_definitions(ee_game_runner PRIVATE EE_VU1_AOT_STATIC
+        "EE_VU1_STATIC_IDENTITY=\"${vu1_static_identity}\"")
 endif()
 
 # Fetch raylib once, also for headless builds. SOURCE_SUBDIR prevents

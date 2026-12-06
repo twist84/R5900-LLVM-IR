@@ -1973,6 +1973,24 @@ bool load_segments(
 
 int main(int argc, char** argv)
 {
+    std::string vu1_identity_environment;
+    const char* expected_vu1_identity = read_host_environment(
+        "PS2_VU1_STATIC_IDENTITY", &vu1_identity_environment);
+    const bool disable_static_vu1 = expected_vu1_identity != nullptr &&
+        std::strcmp(expected_vu1_identity, "off") == 0;
+    if (expected_vu1_identity != nullptr && !disable_static_vu1)
+    {
+#if defined(EE_VU1_AOT_STATIC) && defined(EE_VU1_STATIC_IDENTITY)
+        if (std::strcmp(expected_vu1_identity, EE_VU1_STATIC_IDENTITY) != 0)
+        {
+            std::fprintf(stderr, "VU1 static inventory identity differs from selected runner\n");
+            return 2;
+        }
+#else
+        std::fprintf(stderr, "Selected runner has no bound static VU1 inventory\n");
+        return 2;
+#endif
+    }
     const char* elf_path = nullptr;
     const char* library_path = nullptr;
     bool trace = false;
@@ -5249,7 +5267,7 @@ int main(int argc, char** argv)
     const char* vu1_path = read_host_environment(
         "PS2_VU1_AOT", &vu1_aot_environment);
 #if defined(EE_VU1_AOT_STATIC)
-    if (vu1_path == nullptr || *vu1_path == '\0')
+    if (!disable_static_vu1 && (vu1_path == nullptr || *vu1_path == '\0'))
     {
         vu1_path = "static";
     }
