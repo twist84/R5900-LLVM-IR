@@ -560,26 +560,10 @@ if("${EE_WEBGPU_ROOT}" STREQUAL "")
 endif()
 if(EE_ENABLE_WEBGPU)
     if(WIN32)
-        # A direct CMake configure (not only scripts/run_ps2_game.bat) must also
-        # provision the pinned SDK. Existing complete installs are reused.
-        find_package(Python3 COMPONENTS Interpreter REQUIRED)
-        execute_process(
-            COMMAND "${Python3_EXECUTABLE}"
-                    "${R5900_TOOLS_DIR}/ensure_wgpu_native.py"
-                    --root "${EE_WEBGPU_ROOT}"
-            RESULT_VARIABLE EE_WEBGPU_BOOTSTRAP_RESULT
-            OUTPUT_VARIABLE EE_WEBGPU_BOOTSTRAP_OUTPUT
-            ERROR_VARIABLE EE_WEBGPU_BOOTSTRAP_ERROR)
-        if(NOT EE_WEBGPU_BOOTSTRAP_RESULT EQUAL 0)
-            message(FATAL_ERROR
-                "wgpu-native SDK bootstrap failed for ${EE_WEBGPU_ROOT}:\n"
-                "${EE_WEBGPU_BOOTSTRAP_OUTPUT}${EE_WEBGPU_BOOTSTRAP_ERROR}")
-        endif()
-        string(STRIP "${EE_WEBGPU_BOOTSTRAP_OUTPUT}"
-            EE_WEBGPU_BOOTSTRAP_MESSAGE)
-        if(EE_WEBGPU_BOOTSTRAP_MESSAGE)
-            message(STATUS "${EE_WEBGPU_BOOTSTRAP_MESSAGE}")
-        endif()
+        # Provision the pinned SDK without requiring Python, including for
+        # clean standalone configurations.
+        include("${PROJECT_SOURCE_DIR}/cmake/WgpuNative.cmake")
+        ee_ensure_wgpu_native("${EE_WEBGPU_ROOT}")
     endif()
     # Do not reuse cached paths from a previous SDK root (e.g. third_party).
     # All three dependencies must come from the selected build/_deps tree.
