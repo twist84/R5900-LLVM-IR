@@ -509,21 +509,9 @@ set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
     "Static VU1 manifest selected for the current ELF by the parent launcher")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
 if(ee_vu1_aot_manifest)
-    include("${ee_vu1_aot_manifest}")
-    set_source_files_properties(${EE_VU1_AOT_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE)
-    target_sources(ee_game_runner PRIVATE ${EE_VU1_AOT_OBJECTS})
-    # Bind the linked inventory to its exact manifest and ordered object
-    # bytes. Reconfigure when any input changes; native launch checks this
-    # identity before executing guest code.
-    file(SHA256 "${ee_vu1_aot_manifest}" vu1_manifest_hash)
-    set(vu1_identity "ps2-vu1-static-v1\n${vu1_manifest_hash}\n")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${ee_vu1_aot_manifest}" ${EE_VU1_AOT_OBJECTS})
-    foreach(vu1_object IN LISTS EE_VU1_AOT_OBJECTS)
-        file(SHA256 "${vu1_object}" vu1_object_hash)
-        string(APPEND vu1_identity "${vu1_object_hash}\n")
-    endforeach()
-    string(SHA256 vu1_static_identity "${vu1_identity}")
+    include("${PROJECT_SOURCE_DIR}/cmake/StaticVu1.cmake")
+    ee_stage_static_vu1("${ee_vu1_aot_manifest}")
+    ee_attach_static_vu1(ee_game_runner)
     target_compile_definitions(ee_game_runner PRIVATE EE_VU1_AOT_STATIC
         "EE_VU1_STATIC_IDENTITY=\"${vu1_static_identity}\"")
 endif()
@@ -742,6 +730,10 @@ if(BUILD_TESTING)
 
     add_executable(ee_vu1_aot_fixture ${R5900_TESTS_DIR}/smoke/ee_vu1_aot_fixture.cpp)
     target_link_libraries(ee_vu1_aot_fixture PRIVATE ee_core)
+    if(ee_vu1_aot_manifest)
+        ee_attach_static_vu1(ee_vu1_aot_fixture)
+        target_compile_definitions(ee_vu1_aot_fixture PRIVATE LLVM_TO_C_VU1_STATIC_TEST)
+    endif()
 
     add_executable(ee_sdbz_dma_wait_probe_test ${R5900_TESTS_DIR}/smoke/ee_sdbz_dma_wait_probe_test.cpp)
     target_link_libraries(ee_sdbz_dma_wait_probe_test PRIVATE ee_core)
