@@ -2,6 +2,7 @@
 #include "ee_runner_report.h"
 #include "ee_runner_iop_diagnostics.h"
 #include "ee_runner_gs_capture.h"
+#include "ee_runner_boot_image.h"
 #include "ee_runner_host_file.h"
 #include "ee_runtime.h"
 #include "ee_dispatch_index.h"
@@ -124,6 +125,8 @@ using ee::runner_detail::write_report;
 using ee::runner_detail::dump_iop_rpc_wait_threads;
 using ee::runner_detail::dump_pending_iop_guest_rpc;
 using ee::runner_detail::write_gs_ppm;
+using ee::runner_detail::load_kernel_ram_snapshot;
+using ee::runner_detail::load_segments;
 #ifdef EE_ENABLE_WEBGPU
 using ee::runner_detail::s_gs_field_probe;
 using ee::runner_detail::capture_gs_field;
@@ -164,7 +167,6 @@ constexpr uint32_t k_default_stack = 0x01fff000u;
 constexpr uint32_t k_default_dispatch_budget = 10000u;
 constexpr uint64_t k_report_snapshot_interval = 128u;
 constexpr uint64_t k_report_progress_interval = 256u;
-constexpr uint32_t k_kernel_ram_snapshot_size = 0x80000u;
 constexpr uint32_t k_instruction_trace_limit = 65536u;
 // ps2-web-recomp runtime/src/kernel.cpp uses this guest-visible HLE
 // syscall table. Kernel addresses 0x80001800..0x80001BFF alias it.
@@ -847,100 +849,6 @@ uint32_t kernel_remove_interrupt_handler(
             return handler.m_cause == cause;
         }
     ));
-}
-
-bool load_kernel_ram_snapshot(const char* path, ee::ee_memory* memory)
-{
-    FILE* input = open_host_file(path, "rb");
-    if (input == nullptr)
-    {
-        std::fprintf(stderr, "could not open EE kernel RAM snapshot: %s\n", path);
-        return false;
-    }
-    std::vector<uint8_t> data(k_kernel_ram_snapshot_size);
-    const size_t count = std::fread(data.data(), 1, data.size(), input);
-    const int trailing = std::fgetc(input);
-    const bool read_ok = count == data.size() && trailing == EOF &&
-                         std::ferror(input) == 0;
-    const bool closed = std::fclose(input) == 0;
-    if (!read_ok || !closed)
-    {
-        std::fprintf(stderr,
-            "EE kernel RAM snapshot must be exactly %u bytes: %s\n",
-            k_kernel_ram_snapshot_size, path);
-        return false;
-    }
-    // A .p2s is a ZIP archive. Simply slicing its first 512 KiB creates
-    // a correctly sized but invalid kernel snapshot; reject it explicitly.
-    if (data[0] == 0x50u && data[1] == 0x4bu &&
-        ((data[2] == 0x03u && data[3] == 0x04u) ||
-         (data[2] == 0x05u && data[3] == 0x06u) ||
-         (data[2] == 0x07u && data[3] == 0x08u)))
-    {
-        std::fprintf(stderr,
-            "EE kernel RAM snapshot is a ZIP/savestate archive, not raw EE RAM: %s\n",
-            path);
-        return false;
-    }
-    if (!memory->contains(0u, data.size()))
-    {
-        std::fprintf(stderr, "EE memory cannot hold kernel RAM snapshot\n");
-        return false;
-    }
-    for (uint32_t i = 0u; i < k_kernel_ram_snapshot_size; ++i)
-    {
-        memory->write8(i, data[i]);
-    }
-    std::printf("  EE kernel RAM snapshot: %u bytes -> physical 0x00000000\n",
-                k_kernel_ram_snapshot_size);
-    return true;
-}
-
-bool load_segments(
-    const ee::elf_loader& image,
-    ee::ee_memory* memory
-)
-{
-    uint32_t count = 0;
-    for (const auto& segment : image.segments())
-    {
-        if (segment.memsz < segment.filesz ||
-            segment.data.size() != segment.filesz ||
-            !memory->contains(segment.vaddr, segment.memsz))
-        {
-            std::fprintf(
-                stderr,
-                "invalid or out-of-RAM PT_LOAD: vaddr=0x%08x file=%u mem=%u\n",
-                segment.vaddr, segment.filesz, segment.memsz
-            );
-            return false;
-        }
-
-        // RAM is zero-initialized, so the difference between file and
-        // memory sizes represents an already-zeroed BSS tail.
-        for (size_t i = 0; i < segment.data.size(); ++i)
-        {
-            memory->write8(segment.vaddr + static_cast<uint32_t>(i),
-                           segment.data[i]);
-        }
-
-        ++count;
-        std::printf(
-            "  PT_LOAD 0x%08x file=%u memory=%u %c%c%c\n",
-            segment.vaddr, segment.filesz, segment.memsz,
-            segment.readable ? 'r' : '-',
-            segment.writable ? 'w' : '-',
-            segment.executable ? 'x' : '-'
-        );
-    }
-
-    if (count == 0)
-    {
-        std::fprintf(stderr, "ELF has no loadable segments\n");
-        return false;
-    }
-
-    return true;
 }
 
 } // namespace
