@@ -47,3 +47,17 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
 
+  elf-symbol-strides:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure focused loader test
+        run: cmake -S tests/elf -B build-elf -DCMAKE_BUILD_TYPE=Release
+      - name: Build focused loader test
+        run: cmake --build build-elf --config Release --parallel 2
+      - name: Test ELF symbol strides
+        run: ctest --test-dir build-elf -C Release --verbose --output-on-failure --no-tests=error
