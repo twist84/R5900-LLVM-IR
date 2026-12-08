@@ -456,7 +456,8 @@ target_link_libraries(ee_offline_replay PRIVATE ee_core ${CMAKE_DL_LIBS})
 add_executable(ee_game_runner
     src/tools/ee_game_runner_main.cpp
     src/tools/ee_runner_report.cpp
-    src/tools/ee_runner_iop_diagnostics.cpp)
+    src/tools/ee_runner_iop_diagnostics.cpp
+    src/tools/ee_runner_gs_capture.cpp)
 target_link_libraries(ee_game_runner PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
 
 # Host compiler experiment only. Guest AOT inputs remain external native
@@ -677,6 +678,16 @@ add_executable(ee_iop_rom0_diagnostic src/tools/ee_iop_rom0_diagnostic_main.cpp)
 target_link_libraries(ee_iop_rom0_diagnostic PRIVATE iop_cpu ee_core)
 
 if(BUILD_TESTING)
+    if(EXISTS "${R5900_TESTS_DIR}/smoke/ee_runner_gs_capture_test.cpp")
+        # PPM serialization is independent of WebGPU, including in GPU-enabled builds.
+        add_executable(ee_runner_gs_capture_test
+            ${R5900_TESTS_DIR}/smoke/ee_runner_gs_capture_test.cpp
+            src/tools/ee_runner_gs_capture.cpp)
+        target_include_directories(ee_runner_gs_capture_test PRIVATE src/tools)
+        add_test(NAME ee_runner_gs_capture COMMAND ee_runner_gs_capture_test
+            "${PROJECT_BINARY_DIR}/ee-runner-gs-capture-test.ppm")
+    endif()
+
     add_executable(ee_memory_alias_test ${R5900_TESTS_DIR}/smoke/ee_memory_alias_test.cpp)
     target_link_libraries(ee_memory_alias_test PRIVATE ee_core)
 
