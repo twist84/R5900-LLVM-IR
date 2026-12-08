@@ -70,6 +70,7 @@ add_library(ee_core STATIC
     src/llvm/llvm_context.cpp
     src/llvm/module_builder.cpp
     src/llvm/module_builder_memory.cpp
+    src/llvm/module_builder_registers.cpp
     src/llvm/module_builder_optimize.cpp
     src/llvm/object_emitter.cpp
     src/lift/instruction_lifter.cpp
