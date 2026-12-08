@@ -509,10 +509,11 @@ set(EE_VU1_AOT_STATIC_MANIFEST "" CACHE FILEPATH
     "Static VU1 manifest selected for the current ELF by the parent launcher")
 set(ee_vu1_aot_manifest "${EE_VU1_AOT_STATIC_MANIFEST}")
 if(ee_vu1_aot_manifest)
-    include("${ee_vu1_aot_manifest}")
-    set_source_files_properties(${EE_VU1_AOT_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE)
-    target_sources(ee_game_runner PRIVATE ${EE_VU1_AOT_OBJECTS})
-    target_compile_definitions(ee_game_runner PRIVATE EE_VU1_AOT_STATIC)
+    include("${PROJECT_SOURCE_DIR}/cmake/StaticVu1.cmake")
+    ee_stage_static_vu1("${ee_vu1_aot_manifest}")
+    ee_attach_static_vu1(ee_game_runner)
+    target_compile_definitions(ee_game_runner PRIVATE EE_VU1_AOT_STATIC
+        "EE_VU1_STATIC_IDENTITY=\"${vu1_static_identity}\"")
 endif()
 
 # Fetch raylib once, also for headless builds. SOURCE_SUBDIR prevents
@@ -560,26 +561,10 @@ if("${EE_WEBGPU_ROOT}" STREQUAL "")
 endif()
 if(EE_ENABLE_WEBGPU)
     if(WIN32)
-        # A direct CMake configure (not only scripts/run_ps2_game.bat) must also
-        # provision the pinned SDK. Existing complete installs are reused.
-        find_package(Python3 COMPONENTS Interpreter REQUIRED)
-        execute_process(
-            COMMAND "${Python3_EXECUTABLE}"
-                    "${R5900_TOOLS_DIR}/ensure_wgpu_native.py"
-                    --root "${EE_WEBGPU_ROOT}"
-            RESULT_VARIABLE EE_WEBGPU_BOOTSTRAP_RESULT
-            OUTPUT_VARIABLE EE_WEBGPU_BOOTSTRAP_OUTPUT
-            ERROR_VARIABLE EE_WEBGPU_BOOTSTRAP_ERROR)
-        if(NOT EE_WEBGPU_BOOTSTRAP_RESULT EQUAL 0)
-            message(FATAL_ERROR
-                "wgpu-native SDK bootstrap failed for ${EE_WEBGPU_ROOT}:\n"
-                "${EE_WEBGPU_BOOTSTRAP_OUTPUT}${EE_WEBGPU_BOOTSTRAP_ERROR}")
-        endif()
-        string(STRIP "${EE_WEBGPU_BOOTSTRAP_OUTPUT}"
-            EE_WEBGPU_BOOTSTRAP_MESSAGE)
-        if(EE_WEBGPU_BOOTSTRAP_MESSAGE)
-            message(STATUS "${EE_WEBGPU_BOOTSTRAP_MESSAGE}")
-        endif()
+        # Provision the pinned SDK without requiring Python, including for
+        # clean standalone configurations.
+        include("${PROJECT_SOURCE_DIR}/cmake/WgpuNative.cmake")
+        ee_ensure_wgpu_native("${EE_WEBGPU_ROOT}")
     endif()
     # Do not reuse cached paths from a previous SDK root (e.g. third_party).
     # All three dependencies must come from the selected build/_deps tree.
@@ -745,6 +730,10 @@ if(BUILD_TESTING)
 
     add_executable(ee_vu1_aot_fixture ${R5900_TESTS_DIR}/smoke/ee_vu1_aot_fixture.cpp)
     target_link_libraries(ee_vu1_aot_fixture PRIVATE ee_core)
+    if(ee_vu1_aot_manifest)
+        ee_attach_static_vu1(ee_vu1_aot_fixture)
+        target_compile_definitions(ee_vu1_aot_fixture PRIVATE LLVM_TO_C_VU1_STATIC_TEST)
+    endif()
 
     add_executable(ee_sdbz_dma_wait_probe_test ${R5900_TESTS_DIR}/smoke/ee_sdbz_dma_wait_probe_test.cpp)
     target_link_libraries(ee_sdbz_dma_wait_probe_test PRIVATE ee_core)
