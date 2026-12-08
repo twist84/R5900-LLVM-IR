@@ -69,6 +69,7 @@ add_library(ee_core STATIC
     src/elf/elf_loader.cpp
     src/llvm/llvm_context.cpp
     src/llvm/module_builder.cpp
+    src/llvm/module_builder_optimize.cpp
     src/llvm/object_emitter.cpp
     src/lift/instruction_lifter.cpp
     src/lift/native_codegen.cpp
