@@ -248,6 +248,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(ee_function_discovery_test PRIVATE ee_core)
 
+    # Loader-specific fixture remains in the submodule when test sources
+    # are supplied by the superproject.
+    add_executable(ee_elf_symbol_stride_test
+        "${PROJECT_SOURCE_DIR}/tests/elf/elf_symbol_stride_test.cpp")
+    target_link_libraries(ee_elf_symbol_stride_test PRIVATE ee_core)
+
     # Host-side PC-based dispatcher regression tests.
     add_executable(ee_dispatcher_test ${R5900_TESTS_DIR}/smoke/dispatcher_test.cpp)
     target_link_libraries(ee_dispatcher_test PRIVATE ee_core)
@@ -1209,6 +1215,7 @@ if(BUILD_TESTING)
     set_tests_properties(ee_issue_trace_candidate PROPERTIES PASS_REGULAR_EXPRESSION "candidate_issue_cycles=8")
     add_test(NAME multi_function COMMAND ee_multi_test)
     add_test(NAME function_discovery COMMAND ee_function_discovery_test)
+    add_test(NAME elf_symbol_stride COMMAND ee_elf_symbol_stride_test)
     add_test(NAME smoke COMMAND ee_smoke_test)
     add_test(NAME mmi_ops COMMAND ee_mmi_ops_test)
     if(Python3_EXECUTABLE)

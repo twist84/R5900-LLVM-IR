@@ -260,30 +260,66 @@ bool elf_loader::parse_sections(const uint8_t* data, size_t size)
     return true;
 }
 
-bool elf_loader::parse_symbols(const uint8_t* data, size_t)
+bool elf_loader::parse_symbols(const uint8_t* data, size_t size)
 {
-    const Elf32_Ehdr* hdr = reinterpret_cast<const Elf32_Ehdr*>(data);
-    if (hdr->e_shoff == 0 || hdr->e_shnum == 0) return true;
+    const auto* hdr = reinterpret_cast<const Elf32_Ehdr*>(data);
+    if (hdr->e_shoff == 0 || hdr->e_shnum == 0)
+    {
+        return true;
+    }
 
-    const Elf32_Shdr* shdrs = reinterpret_cast<const Elf32_Shdr*>(
-        data + hdr->e_shoff);
+    const auto fits = [size](uint64_t offset, uint64_t length)
+    {
+        return offset <= size && length <= size - offset;
+    };
+    if (hdr->e_shentsize < sizeof(Elf32_Shdr) ||
+        !fits(hdr->e_shoff, static_cast<uint64_t>(hdr->e_shnum) * hdr->e_shentsize))
+    {
+        return true;
+    }
 
-    for (Elf32_Half i = 0; i < hdr->e_shnum; ++i) {
-        const Elf32_Shdr& sec = shdrs[i];
-        if (sec.sh_type != 2 && sec.sh_type != 11) continue; // SHT_SYMTAB, SHT_DYNSYM
-        if (sec.sh_entsize == 0 || sec.sh_size == 0) continue;
-        if (sec.sh_link >= hdr->e_shnum) continue;
-        const Elf32_Shdr& strsec = shdrs[sec.sh_link];
-        const char* strtab = reinterpret_cast<const char*>(data + strsec.sh_offset);
+    const auto read_section = [&](size_t index)
+    {
+        Elf32_Shdr section{};
+        std::memcpy(&section, data + hdr->e_shoff + index * hdr->e_shentsize,
+            sizeof(section));
+        return section;
+    };
 
-        size_t count = sec.sh_size / sec.sh_entsize;
-        const Elf32_Sym* syms = reinterpret_cast<const Elf32_Sym*>(
-            data + sec.sh_offset);
-        for (size_t j = 0; j < count; ++j) {
-            const Elf32_Sym& s = syms[j];
+    for (size_t i = 0; i < hdr->e_shnum; ++i)
+    {
+        const auto sec = read_section(i);
+        if (sec.sh_type != 2 && sec.sh_type != 11)
+        {
+            continue;
+        }
+        if (sec.sh_entsize < sizeof(Elf32_Sym) || sec.sh_size == 0 ||
+            sec.sh_size % sec.sh_entsize != 0 ||
+            sec.sh_link >= hdr->e_shnum || !fits(sec.sh_offset, sec.sh_size))
+        {
+            continue;
+        }
+        const auto strsec = read_section(sec.sh_link);
+        if (strsec.sh_type != 3 || !fits(strsec.sh_offset, strsec.sh_size))
+        {
+            continue;
+        }
+        const auto* strtab = reinterpret_cast<const char*>(data + strsec.sh_offset);
+        const size_t count = sec.sh_size / sec.sh_entsize;
+        for (size_t j = 0; j < count; ++j)
+        {
+            Elf32_Sym s{};
+            std::memcpy(&s, data + sec.sh_offset + j * sec.sh_entsize, sizeof(s));
             symbol sym;
-            if (s.st_name != 0 && s.st_name < strsec.sh_size) {
-                sym.name = strtab + s.st_name;
+            if (s.st_name != 0 && s.st_name < strsec.sh_size)
+            {
+                const auto* name = strtab + s.st_name;
+                const auto* name_end = static_cast<const char*>(
+                    std::memchr(name, 0, strsec.sh_size - s.st_name));
+                if (name_end != nullptr)
+                {
+                    sym.name.assign(name, static_cast<size_t>(name_end - name));
+                }
             }
             sym.value = s.st_value;
             sym.size = s.st_size;
