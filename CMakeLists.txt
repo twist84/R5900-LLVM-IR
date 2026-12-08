@@ -72,6 +72,8 @@ add_library(ee_core STATIC
     src/llvm/module_builder_memory.cpp
     src/llvm/module_builder_registers.cpp
     src/llvm/module_builder_mmi.cpp
+    src/llvm/module_builder_scalar.cpp
+    src/llvm/module_builder_instruction.cpp
     src/llvm/module_builder_optimize.cpp
     src/llvm/object_emitter.cpp
     src/lift/instruction_lifter.cpp
