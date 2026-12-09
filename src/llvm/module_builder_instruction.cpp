@@ -1199,27 +1199,34 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                 m_out += "  " + epc + " = call i32 @ee_exception_return(ptr %cpu)\n";
                 m_out += "  ret i32 3\n"; // EE_EXIT_DISPATCH
             }
-            else if (fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_EI))
+            else if (fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_EI) ||
+                     fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_DI))
             {
-                // Enable interrupts: set Status.EIE (bit 16 on R5900).
-                std::string sp = newtemp();
-                std::string st = newtemp();
-                std::string st2 = newtemp();
+                // EE-ISA v6.0 pp.314-315: change EIE only in effective
+                // kernel mode or when Status.EDI permits the instruction.
+                const bool enable = fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_EI);
+                const std::string sp = newtemp();
+                const std::string st = newtemp();
+                const std::string ksu = newtemp();
+                const std::string kernel = newtemp();
+                const std::string override_bits = newtemp();
+                const std::string override_allowed = newtemp();
+                const std::string allowed = newtemp();
+                const std::string changed = newtemp();
+                const std::string result = newtemp();
                 m_out += "  " + sp + " = " + cop0_ptr(12) + "\n";
                 m_out += "  " + st + " = load i32, ptr " + sp + "\n";
-                m_out += "  " + st2 + " = or i32 " + st + ", 65536\n"; // EIE
-                m_out += "  store i32 " + st2 + ", ptr " + sp + "\n";
-            }
-            else if (fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_DI))
-            {
-                // Disable interrupts: clear Status.EIE.
-                std::string sp = newtemp();
-                std::string st = newtemp();
-                std::string st2 = newtemp();
-                m_out += "  " + sp + " = " + cop0_ptr(12) + "\n";
-                m_out += "  " + st + " = load i32, ptr " + sp + "\n";
-                m_out += "  " + st2 + " = and i32 " + st + ", -65537\n";
-                m_out += "  store i32 " + st2 + ", ptr " + sp + "\n";
+                m_out += "  " + ksu + " = and i32 " + st + ", 24\n";
+                m_out += "  " + kernel + " = icmp eq i32 " + ksu + ", 0\n";
+                // EXL, ERL or EDI permits the change regardless of KSU.
+                m_out += "  " + override_bits + " = and i32 " + st + ", 131078\n";
+                m_out += "  " + override_allowed + " = icmp ne i32 " + override_bits + ", 0\n";
+                m_out += "  " + allowed + " = or i1 " + kernel + ", " + override_allowed + "\n";
+                m_out += "  " + changed + " = " + (enable ? "or i32 " : "and i32 ") +
+                    st + (enable ? ", 65536\n" : ", -65537\n");
+                m_out += "  " + result + " = select i1 " + allowed + ", i32 " +
+                    changed + ", i32 " + st + "\n";
+                m_out += "  store i32 " + result + ", ptr " + sp + "\n";
             }
             else if (fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_TLBR) ||
                      fn == static_cast<uint8_t>(ee::e_ee_opcode::COP0_TLBWI) ||

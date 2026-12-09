@@ -281,7 +281,7 @@ e_ee_ram_result step(
         if (instruction == 0x42000001u) // TLBR
         {
             s_ee_tlb_entry entry{};
-            if (!memory.tlb().read(cpu.m_cop0[COP0_Index], &entry))
+            if (!memory.tlb().read_guest(cpu.m_cop0[COP0_Index], &entry))
             {
                 return e_ee_ram_result::INVALID_TLB_STATE;
             }

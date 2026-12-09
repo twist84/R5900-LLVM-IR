@@ -350,6 +350,39 @@ int main()
           cpu.m_cop0[ee::COP0_Cause] == k_other_cause,
           "non-Compare writes retain prior register semantics");
 
+    // Context's PTEBase is guest writable; the fault address field is not.
+    {
+        ee::s_ee_cpu_state probe{};
+        probe.m_cop0[ee::COP0_Context] = 0x12b4567fu;
+        probe.m_cop0[ee::COP0_BadVAddr] = 0x87654321u;
+        ee::ee_cop0_write(&probe, ee::COP0_Context, 0xffffffffu);
+        check(probe.m_cop0[ee::COP0_Context] == 0xffb45670u &&
+              probe.m_cop0[ee::COP0_BadVAddr] == 0x87654321u,
+              "Context write sets PTEBase without overwriting BadVPN2");
+        ee::ee_cop0_write(&probe, ee::COP0_Context, 0u);
+        check(probe.m_cop0[ee::COP0_Context] == 0x00345670u,
+              "zero Context write clears only PTEBase and reserved bits");
+    }
+
+    // Config guest writes must not replace hardware cache configuration.
+    {
+        ee::s_ee_cpu_state probe{};
+        constexpr uint32_t hardware = 0x00000440u;
+        constexpr uint32_t modes[] = {0u, 2u, 3u, 7u};
+        probe.m_cop0[ee::COP0_Config] = hardware | 0x8ff8c038u;
+        probe.m_cop0[ee::COP0_Status] = 0x00010001u;
+        for (const uint32_t mode : modes)
+        {
+            ee::ee_cop0_write(&probe, ee::COP0_Config, 0xfffffff8u | mode);
+            check(probe.m_cop0[ee::COP0_Config] == (0x00073440u | mode) &&
+                  probe.m_cop0[ee::COP0_Status] == 0x00010001u,
+                  "Config preserves hardware fields for defined K0 modes");
+        }
+        ee::ee_cop0_write(&probe, ee::COP0_Config, 0u);
+        check(probe.m_cop0[ee::COP0_Config] == hardware,
+              "zero Config write clears only configuration and reserved bits");
+    }
+
     // The R5900 Cause register is read-only and has no software
     // interrupt lines. Exercise all eight IP positions, with genuine
     // hardware events arriving through the host request/clear path.
@@ -438,6 +471,26 @@ int main()
     check(cpu.m_cop0[ee::COP0_Cause] == k_other_cause &&
           cpu.m_cop0[ee::COP0_Count] == 6u,
           "Compare write acknowledges even when Count equals Compare");
+
+    // Starting equal must not match until the next full 32-bit wrap.
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 5u &&
+          cpu.m_cop0[ee::COP0_Cause] == k_other_cause,
+          "maximum interval stops one cycle before equal Compare");
+    ee::ee_timer_tick(&cpu, 1u);
+    check(cpu.m_cop0[ee::COP0_Count] == 6u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "final increment reaches Compare and sets IP7");
+    ee::ee_timer_tick(&cpu, 0u);
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 5u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "zero and maximum intervals preserve pending IP7");
+    ee::ee_cop0_write(&cpu, ee::COP0_Compare, 4u);
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 4u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "maximum interval reaches a distinct Compare through wrap");
 
     const ee::s_ee_cpu_state before_invalid = cpu;
     ee::ee_cop0_write(&cpu, 32u, 0xffffffffu);

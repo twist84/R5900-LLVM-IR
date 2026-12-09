@@ -27,6 +27,10 @@ enum e_ee_cop0_reg : uint32_t
     COP0_ErrorEPC = 30,
 };
 
+// EE Core User's Manual v6.0 p.78: Config field ownership.
+inline constexpr uint32_t k_ee_cop0_config_writable = 0x00073007u;
+inline constexpr uint32_t k_ee_cop0_config_readonly = 0x70000fc0u;
+
 // Exception codes in Cause.ExcCode (bits 6..2).
 enum e_ee_excode : uint32_t
 {
@@ -163,7 +167,7 @@ uint32_t ee_check_interrupts(s_ee_cpu_state* cpu,
                              uint32_t pc,
                              uint32_t in_bd_slot);
 
-// Advance COP0 Count by `cycles`. If Count wraps past Compare, assert IP7.
+// Advance COP0 Count by `cycles`; latch IP7 on positive-increment equality.
 void ee_timer_tick(s_ee_cpu_state* cpu, uint32_t cycles);
 
 #ifdef __cplusplus

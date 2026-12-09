@@ -177,6 +177,24 @@ extern "C" void ee_cop0_write(s_ee_cpu_state* cpu,
     {
         return;
     }
+    if (reg == COP0_Context)
+    {
+        // EE Core User's Manual v6.0, p.66: only PTEBase is writable.
+        // BadVPN2 belongs to address-fault entry; bits 3:0 are zero.
+        const uint32_t pte_base = value & 0xff800000u;
+        const uint32_t bad_vpn2 = cpu->m_cop0[reg] & 0x007ffff0u;
+        cpu->m_cop0[reg] = pte_base | bad_vpn2;
+        return;
+    }
+    if (reg == COP0_Config)
+    {
+        // Preserve hardware configuration and normalize fixed-zero fields.
+        // Reserved K0 encodings retain the ordinary path's raw field policy;
+        // this does not make those cache modes architecturally supported.
+        const uint32_t hardware = cpu->m_cop0[reg] & k_ee_cop0_config_readonly;
+        cpu->m_cop0[reg] = hardware | (value & k_ee_cop0_config_writable);
+        return;
+    }
     cpu->m_cop0[reg] = value;
 
     if (reg == COP0_Compare)
@@ -571,27 +589,22 @@ extern "C" uint32_t ee_check_interrupts(s_ee_cpu_state* cpu,
 
 extern "C" void ee_timer_tick(s_ee_cpu_state* cpu, uint32_t cycles)
 {
-    if (!cpu || cycles == 0) return;
-
-    uint32_t& count   = cpu->m_cop0[COP0_Count];
-    const uint32_t compare = cpu->m_cop0[COP0_Compare];
-
-    // Detect Count crossing Compare (unsigned wrap-safe).
-    const uint32_t before = count;
-    count = before + cycles;
-    // Interrupt when the interval [before, before+cycles) contains Compare.
-    // Equivalent: (compare - before) <= cycles in modular arithmetic when
-    // cycles is small; for general cycles use:
-    if (cycles >= 0xFFFFFFFFu) {
-        ee_interrupt_request(cpu, INT_TIMER);
+    if (!cpu || cycles == 0u)
+    {
         return;
     }
-    const uint32_t dist = compare - before; // mod 2^32
-    if (dist != 0 && dist <= cycles)
+
+    uint32_t& count = cpu->m_cop0[COP0_Count];
+    const uint32_t compare = cpu->m_cop0[COP0_Compare];
+    const uint32_t distance = compare - count;
+    count += cycles;
+
+    // Match on a positive increment. Starting equal requires a full
+    // 2^32-cycle wrap, which cannot fit in this uint32_t interval.
+    if (distance != 0u && distance <= cycles)
+    {
         ee_interrupt_request(cpu, INT_TIMER);
-    // Also if Compare == Count after add (exact match).
-    if (count == compare)
-        ee_interrupt_request(cpu, INT_TIMER);
+    }
 }
 
 } // namespace ee

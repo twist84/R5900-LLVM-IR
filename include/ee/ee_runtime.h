@@ -668,8 +668,9 @@ uint32_t ee_cop0_get_branch_condition(const s_ee_runtime* rt);
 
 // COP0 guest writes: centralize documented side effects. Writing Compare
 // acknowledges Cause.IP7; this does not advance Count or produce EE cycles.
-// Other registers retain the existing raw write behavior until their writable
-// masks and side effects are independently audited.
+// Context writes replace PTEBase, preserve BadVPN2 and clear reserved bits.
+// Config writes preserve hardware fields and mask writable configuration.
+// Unaudited registers retain existing raw write behavior.
 void ee_cop0_write(s_ee_cpu_state* cpu, uint32_t reg, uint32_t value);
 // Synchronize core-global Count/Compare with the explicitly selected
 // clock. Unavailable clocks preserve legacy static register semantics.

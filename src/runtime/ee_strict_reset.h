@@ -13,8 +13,8 @@ namespace ee
 // (8 KiB), EC=0 are fixed. K0 is undefined on reset; choose 0,
 // matching the reference reset profile. All enable bits reset clear.
 inline constexpr uint32_t k_ee_reset_config_fixed = 0x00000440u;
-inline constexpr uint32_t k_ee_reset_config_writable = 0x00073007u;
-inline constexpr uint32_t k_ee_reset_config_readonly = 0x70000fc0u;
+inline constexpr uint32_t k_ee_reset_config_writable = k_ee_cop0_config_writable;
+inline constexpr uint32_t k_ee_reset_config_readonly = k_ee_cop0_config_readonly;
 
 inline constexpr bool ee_strict_reset_config_write_supported(uint32_t value)
 {
@@ -1495,7 +1495,7 @@ inline constexpr bool execute_register_word(s_ee_cpu_state& cpu, uint32_t opcode
             if (opcode == 0x42000001u) // TLBR
             {
                 s_ee_tlb_entry entry{};
-                if (!persistent_tlb->read(cpu.m_cop0[COP0_Index], &entry))
+                if (!persistent_tlb->read_guest(cpu.m_cop0[COP0_Index], &entry))
                 {
                     return false;
                 }
