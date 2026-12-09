@@ -536,3 +536,14 @@ The production helper participates in the MAC differential and timing
 probes, with explicit fallback and latch comparisons against the product
 policy. Experimental ABI 0x80000018; strict default unchanged. Compiled
 qualification, COP1 instruction-level differential and retail tests pending.
+
+### A5.4.8 — Combined arithmetic acceptance fixture
+
+The approximate CI job emits a mixed COP1/VU0 function with the real
+LLVM builder, and VU1 conversion, accumulator and Q fixtures. It checks
+selected call sites and compiles the full emitted modules at O0 and O3.
+An isolated COP1 MAC differential extracts the actual emitted helper
+closure and compares admission, fallback and range flags with the prior
+product-policy helper. This qualifies emission and arithmetic, not a
+full guest runtime or retail replay. No additional arithmetic change or
+ABI revision; parent cache compatibility and retail testing remain open.

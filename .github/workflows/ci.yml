@@ -74,7 +74,7 @@ jobs:
       - name: Configure approximate build
         run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
       - name: Build approximate production targets and test
-        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test ee_vu1_ir_fixture --parallel 2 -- -k 0
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture --parallel 2 -- -k 0
       - name: Verify approximate arithmetic identity
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-add-mac-v5
@@ -98,6 +98,9 @@ jobs:
       - name: Compare native FMAC helper code generation
         id: fmac-codegen
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
+      - name: Compile combined production EE/VU0 and VU1 arithmetic modules
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/test_combined_arithmetic.py --ee build-approx/ee_vu0_transfer_ir_fixture --vu build-approx/ee_vu1_ir_fixture --codegen fmac-codegen --output combined-arithmetic
       - name: Qualify compiled FMAC and measure matched throughput
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
@@ -128,6 +131,7 @@ jobs:
             native-fma/
             native-timing/
             native-conversion/
+            combined-arithmetic/
           if-no-files-found: error
 
   elf-symbol-strides:
