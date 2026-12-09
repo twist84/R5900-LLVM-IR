@@ -433,3 +433,16 @@ and fusion. The test checks exact fallback, observes result/sign/flag
 and cancellation differences, and verifies FMA selection versus
 non-contracted operations. Static object metrics include fallback code.
 No production policy, guest scheduling or default changes.
+
+### Arithmetic experiment toolchain selection
+
+Hosted arithmetic experiments use the installed Clang/Clang++ pair
+(unversioned first, otherwise an available version-suffixed pair).
+LLVM 17 and newer are suitable candidates, subject to successful
+compilation of the IR. Use llvm-objdump when available, otherwise GNU
+objdump; no package installation or pinned LLVM release is required.
+Explicit --clang, --cxx and --objdump options remain supported.
+Record the executable paths and complete version strings in toolchain.json;
+all follow-on probes reuse that recorded toolchain. Compare strict and
+approximate variants within each run, not across unmatched compiler
+versions. This flexibility does not change production SDK requirements.

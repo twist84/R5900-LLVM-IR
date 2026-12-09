@@ -12,7 +12,7 @@ import random
 import re
 import sys
 
-from compare_fmac_codegen import ROOT, object_metrics, run
+from compare_fmac_codegen import ROOT, object_metrics, run, recorded_tools
 
 NATIVE = r"""
 declare float @llvm.sqrt.f32(float)
@@ -234,13 +234,7 @@ def main():
     info = json.loads((args.codegen / "toolchain.json").read_text())
     if info["target"] != "x86_64-unknown-linux-gnu":
         parser.error("native x86-64 Linux target required")
-    clang = next(cmd[0] for cmd in info["commands"] if "-x" in cmd)
-    import shutil
-    objdump = next((name for name in ("llvm-objdump-18", "llvm-objdump")
-                    if shutil.which(name)), None)
-    if not objdump or run([clang, "--version"]) != info["clang"] or \
-            run([objdump, "--version"]) != info["objdump"]:
-        raise RuntimeError("matched compiler/disassembler unavailable")
+    clang, _, objdump = recorded_tools(info)
     flags = ["--target=" + info["target"], "-march=" + info["march"], "-O" + info["opt"]]
     helpers = get_helpers()
     out = args.output.resolve()

@@ -5,8 +5,10 @@ Results are static object metrics, not executed instruction counts or timings.
 import argparse
 import csv
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -71,6 +73,64 @@ def run(args):
                           stdout=subprocess.PIPE, text=True).stdout
 
 
+def available_versions(stem):
+    """Discover version-suffixed tools on PATH without assuming an LLVM release."""
+    versions = set()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = pathlib.Path(entry or ".")
+        for candidate in directory.glob(stem + "-*"):
+            match = re.fullmatch(re.escape(stem) + r"-(\d+)(?:\.exe)?", candidate.name)
+            if match and shutil.which(candidate.name):
+                versions.add(int(match.group(1)))
+    return sorted(versions, reverse=True)
+
+
+def tool_path(name):
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError(f"required tool unavailable: {name}")
+    # Preserve the clang++ driver name even when it is a symlink to clang.
+    return os.path.abspath(found)
+
+
+def discover_tools(clang=None, cxx=None, objdump=None):
+    if clang is None and cxx is None:
+        suffixes = [""] + [f"-{v}" for v in available_versions("clang")]
+        for suffix in suffixes:
+            if shutil.which("clang" + suffix) and shutil.which("clang++" + suffix):
+                clang, cxx = "clang" + suffix, "clang++" + suffix
+                break
+        else:
+            raise RuntimeError("no usable clang/clang++ pair on PATH")
+    elif clang is None or cxx is None:
+        # An explicitly selected compiler can be paired with the same
+        # named driver in its own directory, including a version suffix.
+        supplied = pathlib.Path(tool_path(clang or cxx))
+        name = supplied.name
+        if clang is None:
+            clang = str(supplied.with_name(name.replace("clang++", "clang", 1)))
+        else:
+            cxx = str(supplied.with_name(name.replace("clang", "clang++", 1)))
+    if objdump is None:
+        choices = ["llvm-objdump"] + [
+            f"llvm-objdump-{v}" for v in available_versions("llvm-objdump")]
+        # GNU objdump supports the same x86 disassembly/section queries.
+        choices.append("objdump")
+        objdump = next((name for name in choices if shutil.which(name)), None)
+        if objdump is None:
+            raise RuntimeError("no llvm-objdump or GNU objdump on PATH")
+    return tuple(tool_path(tool) for tool in (clang, cxx, objdump))
+
+
+def recorded_tools(info):
+    """Reuse the actual paths/version strings from the matched measurement."""
+    tools = info["tools"]
+    for key in ("clang", "cxx", "objdump"):
+        if run([tools[key], "--version"]) != info[key]:
+            raise RuntimeError(f"{key} changed since codegen")
+    return tools["clang"], tools["cxx"], tools["objdump"]
+
+
 def object_metrics(assembly, sections):
     # llvm-objdump -d --no-show-raw-insn: address, mnemonic, operands.
     insns = re.findall(r"(?m)^[ \t]*[0-9a-fA-F]+:[ \t]+([a-zA-Z][\w.]*)[ \t]*([^\n]*)", assembly)
@@ -94,13 +154,16 @@ def object_metrics(assembly, sections):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--clang", default="clang")
-    parser.add_argument("--cxx", default="clang++")
-    parser.add_argument("--objdump", default="llvm-objdump")
+    parser.add_argument("--clang")
+    parser.add_argument("--cxx")
+    parser.add_argument("--objdump")
     parser.add_argument("--target", default="x86_64-unknown-linux-gnu")
     parser.add_argument("--march", default="x86-64-v3")
     parser.add_argument("--opt", default="3", choices=["0", "1", "2", "3", "s", "z"])
     args = parser.parse_args()
+    args.clang, args.cxx, args.objdump = discover_tools(args.clang, args.cxx, args.objdump)
+    for tool in (args.clang, args.cxx, args.objdump):
+        print(tool, run([tool, "--version"]).splitlines()[0])
     if not args.target.startswith("x86_64"):
         parser.error("metrics currently support x86-64 only")
     out = args.output.resolve()
@@ -147,7 +210,8 @@ def main():
         writer.writerows(rows)
     metadata = dict(clang=run([args.clang, "--version"]), cxx=run([args.cxx, "--version"]),
                     objdump=run([args.objdump, "--version"]), target=args.target,
-                    march=args.march, opt=args.opt, commands=commands)
+                    march=args.march, opt=args.opt, commands=commands,
+                    tools=dict(clang=args.clang, cxx=args.cxx, objdump=args.objdump))
     (out / "toolchain.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     for row in rows:
         print(json.dumps(row, sort_keys=True))

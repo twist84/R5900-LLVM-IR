@@ -11,7 +11,7 @@ import random
 import re
 import sys
 
-from compare_fmac_codegen import object_metrics, run
+from compare_fmac_codegen import object_metrics, run, recorded_tools
 
 
 def shape(lanes):
@@ -201,13 +201,7 @@ def main():
     info = json.loads((root / "toolchain.json").read_text())
     if info["target"] != "x86_64-unknown-linux-gnu":
         parser.error("native host target required")
-    clang = next(cmd[0] for cmd in info["commands"] if "-x" in cmd)
-    objdump = next((name for name in ("llvm-objdump-18", "llvm-objdump")
-                    if __import__("shutil").which(name)), None)
-    if not objdump or run([clang, "--version"]) != info["clang"]:
-        raise RuntimeError("matched compiler or disassembler unavailable")
-    if run([objdump, "--version"]) != info["objdump"]:
-        raise RuntimeError("disassembler changed since codegen")
+    clang, _, objdump = recorded_tools(info)
     flags = ["--target=" + info["target"], "-march=" + info["march"], "-O" + info["opt"]]
     helpers = (root / "strict" / "cop1_mul.ll").read_text().split("define void @probe(", 1)[0]
     out = args.output.resolve()

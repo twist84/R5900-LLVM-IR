@@ -6,8 +6,7 @@ import json
 import pathlib
 import random
 import re
-import shutil
-from compare_fmac_codegen import run, object_metrics, wrapper
+from compare_fmac_codegen import run, object_metrics, wrapper, recorded_tools
 from compare_native_add import shape, constant
 
 def candidate(helpers, lanes, subtract, fused):
@@ -152,10 +151,7 @@ def main():
     parser.add_argument("--samples", type=int, default=32768)
     args = parser.parse_args()
     info = json.loads((args.codegen / "toolchain.json").read_text())
-    clang = next(cmd[0] for cmd in info["commands"] if "-x" in cmd)
-    objdump = next((n for n in ("llvm-objdump-18", "llvm-objdump") if shutil.which(n)), None)
-    if not objdump or run([clang, "--version"]) != info["clang"] or run([objdump, "--version"]) != info["objdump"]:
-        raise RuntimeError("matched tools unavailable")
+    clang, _, objdump = recorded_tools(info)
     if info["target"] != "x86_64-unknown-linux-gnu" or info["march"] != "x86-64-v3":
         parser.error("requires x86-64-v3 Linux")
     if not 1024 <= args.samples <= 1000000:
