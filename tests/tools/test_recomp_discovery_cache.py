@@ -322,6 +322,7 @@ def test_address_taken_zero_delay_boundary(ee_recomp):
 
 if __name__ == "__main__":
     test_address_taken_zero_delay_boundary(sys.argv[1])
-    test_persistent_session(sys.argv[1])
-    test_discovery_cache(sys.argv[1])
-    test_batch_discovery(sys.argv[1])
+    if sys.argv[2:] != ["--zero-delay-boundary"]:
+        test_persistent_session(sys.argv[1])
+        test_discovery_cache(sys.argv[1])
+        test_batch_discovery(sys.argv[1])
