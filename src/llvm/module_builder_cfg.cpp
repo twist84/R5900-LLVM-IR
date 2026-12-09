@@ -1,6 +1,6 @@
 #include "module_builder.h"
 #include "ee_opcode.h"
-#include "ee_cop1_rsqrt_ir.h"
+#include "ee_native_root_ir.h"
 #include "ee_cop1_add_ir.h"
 #include "ee_cop1_mul_ir.h"
 #include "ee_fmac_approx_ir.h"
@@ -646,7 +646,7 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
         m_out.find("call i32 @ee_cop1_radix_quotient(") != std::string::npos ||
         m_out.find("call i32 @ee_cop1_radix_root(") != std::string::npos)
     {
-        m_out += k_ee_cop1_rsqrt_ir;
+        append_selected_cop1_root_ir(m_out);
     }
     if (m_out.find("@ee_cop1_mac_bits(") != std::string::npos)
     {
@@ -1019,7 +1019,7 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
         m_out.find("call i32 @ee_cop1_radix_quotient(") != std::string::npos ||
         m_out.find("call i32 @ee_cop1_radix_root(") != std::string::npos)
     {
-        m_out += k_ee_cop1_rsqrt_ir;
+        append_selected_cop1_root_ir(m_out);
     }
     if (m_out.find("@ee_cop1_mac_bits(") != std::string::npos)
     {

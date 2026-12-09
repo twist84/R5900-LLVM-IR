@@ -77,7 +77,7 @@ jobs:
         run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test --parallel 2 -- -k 0
       - name: Verify approximate arithmetic identity
         run: |
-          python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-product-v1
+          python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-v2
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
 

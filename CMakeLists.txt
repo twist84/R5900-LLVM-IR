@@ -60,7 +60,7 @@ endif()
 
 include_directories(include include/ee src/llvm src/lift src/runtime)
 
-option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: omit hardware Booth product correction in emitted EE/VU IR" OFF)
+option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: use approximate FMAC product and normalized native root/division in emitted EE/VU IR" OFF)
 
 add_library(ee_core STATIC
     src/ee/decoder.cpp

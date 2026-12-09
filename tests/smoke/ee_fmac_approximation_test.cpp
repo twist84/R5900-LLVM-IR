@@ -1,4 +1,5 @@
 #include "ee_fmac_approx_ir.h"
+#include "ee_native_root_ir.h"
 #include "ee_vu_fmac_fp.h"
 #include "ee_vu1_aot.h"
 #include "ee_fmac_policy.h"
@@ -60,7 +61,7 @@ namespace
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
         static constexpr std::uint32_t opposite = 20u;
 #else
-        static constexpr std::uint32_t opposite = 0x80000014u;
+        static constexpr std::uint32_t opposite = 0x80000015u;
 #endif
         return &opposite;
     }
@@ -73,9 +74,9 @@ namespace
     void test_policy_admission()
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        require(ee::k_vu1_aot_abi == 0x80000014u, "approximate ABI differs");
+        require(ee::k_vu1_aot_abi == 0x80000015u, "approximate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
-            "full-significand-product-v1", "approximate policy differs");
+            "full-significand-native-root-v2", "approximate policy differs");
 #else
         require(ee::k_vu1_aot_abi == 20u, "strict ABI changed");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
@@ -95,6 +96,17 @@ namespace
         require(!backend.register_table(&table, &error), "opposite policy admitted");
         require(error == "VU1 AOT ABI mismatch", "wrong admission rejection");
         require(backend.program_count() == 0u, "opposite policy published");
+        const ee::s_vu1_aot_exports previous_exports{
+            []() -> const std::uint32_t*
+            {
+                static constexpr std::uint32_t previous = 0x80000014u;
+                return &previous;
+            }, unexpected_code, unexpected_entry, nullptr
+        };
+        const ee::s_vu1_aot_table previous_table{ee::k_vu1_aot_table_version, 1u, &previous_exports};
+        require(!backend.register_table(&previous_table, &error) &&
+            error == "VU1 AOT ABI mismatch" && backend.program_count() == 0u,
+            "previous approximate ABI admitted");
     }
 
     void test()
@@ -120,6 +132,17 @@ namespace
         require(selected == packed, "approximate packed mode not selected");
 #else
         require(selected == llvm::k_vu_fmac4_ir, "strict packed default changed");
+#endif
+        selected.clear();
+        llvm::append_selected_cop1_root_ir(selected);
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(selected == llvm::k_ee_native_root_ir &&
+            selected.find("@llvm.sqrt.f32") != selected.npos &&
+            selected.find("fdiv float") != selected.npos &&
+            selected.find("@ee_cop1_radix_step") == selected.npos,
+            "native root policy not selected");
+#else
+        require(selected == llvm::k_ee_cop1_rsqrt_ir, "strict root default changed");
 #endif
         std::uint64_t differences = 0;
         std::uint64_t range_differences = 0;

@@ -3,7 +3,7 @@
 #include "ee_vu1_dependency.h"
 #include "ee_vu1_ready_plan.h"
 #include "ee_vu1_aot.h"
-#include "../llvm/ee_cop1_rsqrt_ir.h"
+#include "../llvm/ee_native_root_ir.h"
 #include "../llvm/ee_cop1_add_ir.h"
 #include "../llvm/ee_cop1_mul_ir.h"
 #include "../llvm/ee_fmac_approx_ir.h"
@@ -198,7 +198,8 @@ public:
     explicit c_straight_line_emitter(uint32_t register_pilots)
         : m_register_pilots(register_pilots)
     {
-        m_ir = llvm::k_ee_cop1_rsqrt_ir;
+        m_ir.clear();
+        llvm::append_selected_cop1_root_ir(m_ir);
         m_ir += llvm::k_ee_cop1_add_ir;
         llvm::append_selected_cop1_mul_ir(m_ir);
         m_ir += llvm::k_vu_fmac_ir;

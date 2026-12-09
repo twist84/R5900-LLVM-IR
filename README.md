@@ -369,8 +369,8 @@ integration. No parent pin or production default has changed.
 Both recompiler executables expose a standalone `--arithmetic-policy`
 query. New EE function metadata includes the same `arithmetic_policy`
 field. Strict is `strict-booth-v1`; approximate is
-`full-significand-product-v1`. The VU1 AOT metadata and replay ABI
-discriminators are 20 and 0x80000014 respectively, so existing runtime
+`full-significand-native-root-v2`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000015 respectively, so existing runtime
 registration rejects the opposite policy before consuming program data.
 The compiler definition propagates through ee_core to linked targets.
 Parent source/metadata verification must explicitly bind the CLI policy
@@ -482,3 +482,16 @@ truncation under ordinary host RNE; sign and zero must match. Directed
 boundary and deterministic random samples, code size and opcode checks
 are retained. No production policy or emitter changes; native timing
 and retail acceptance remain outstanding.
+
+### A5.4.7a — Opt-in production normalized root/division
+
+The existing experimental `EE_APPROXIMATE_FMAC_PRODUCT` option now
+selects normalized native SQRT, RSQRT (direct SQRT+DIV), and DIV in
+EE function/fragment emission and VU1 IR emission, including VU0 callers
+of the shared EE helpers. Strict default helper IR is unchanged.
+The native comparison consumes the production header and calls its
+actual public-to-module helper names. No reciprocal estimate, guest
+status logic, Q scheduling, or interpreter changes. Ordinary masked
+host FP exceptions and RNE are assumed. The experimental policy token
+and VU1 ABI change to invalidate earlier approximate generations;
+parent cache admission and retail validation are still required.

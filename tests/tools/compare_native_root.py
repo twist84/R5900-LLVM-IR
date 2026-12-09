@@ -14,100 +14,8 @@ import sys
 
 from compare_fmac_codegen import ROOT, object_metrics, run, recorded_tools
 
-NATIVE = r"""
-declare float @llvm.sqrt.f32(float)
+ESTIMATE = r"""
 declare <4 x float> @llvm.x86.sse.rsqrt.ss(<4 x float>)
-
-; The PS2 treats exponent 255 as finite and exponent zero as zero.
-; Scale the absolute root input into [1,4); output exponent is restored
-; with integer arithmetic, independent of host FTZ/DAZ for these values.
-define internal i32 @normalized_root_input(i32 %raw, i32 %exp) alwaysinline {
-  %parity = and i32 %exp, 1
-  %base = sub i32 128, %parity
-  %exponent = shl i32 %base, 23
-  %fraction = and i32 %raw, 8388607
-  %bits = or i32 %exponent, %fraction
-  ret i32 %bits
-}
-define internal i32 @native_root(i32 %raw) alwaysinline {
-  %shift = lshr i32 %raw, 23
-  %exp = and i32 %shift, 255
-  %zero = icmp eq i32 %exp, 0
-  %scaled = call i32 @normalized_root_input(i32 %raw, i32 %exp)
-  %input = bitcast i32 %scaled to float
-  %root = call float @llvm.sqrt.f32(float %input)
-  %bits = bitcast float %root to i32
-  %twice = add i32 %exp, 127
-  %root_exp = lshr i32 %twice, 1
-  %delta = sub i32 %root_exp, 127
-  %adjustment = shl i32 %delta, 23
-  %restored = add i32 %bits, %adjustment
-  %result = select i1 %zero, i32 0, i32 %restored
-  ret i32 %result
-}
-
-; Pack an intermediate positive normal binary32 magnitude with a
-; separately calculated guest exponent adjustment, sign and zero rules.
-define internal i32 @pack_quotient(float %value, i32 %delta, i32 %sign,
-    i1 %num_zero, i1 %den_zero) alwaysinline {
-  %raw = bitcast float %value to i32
-  %host_exp = lshr i32 %raw, 23
-  %exp = add i32 %host_exp, %delta
-  %fraction = and i32 %raw, 8388607
-  %exp_bits = shl i32 %exp, 23
-  %normal = or i32 %exp_bits, %fraction
-  %underflow = icmp slt i32 %exp, 1
-  %overflow = icmp sgt i32 %exp, 255
-  %flush = or i1 %num_zero, %underflow
-  %bounded = select i1 %overflow, i32 2147483647, i32 %normal
-  %nonzero = select i1 %flush, i32 0, i32 %bounded
-  %absolute = select i1 %den_zero, i32 2147483647, i32 %nonzero
-  %result = or i32 %absolute, %sign
-  ret i32 %result
-}
-define internal i32 @native_quotient(i32 %a, i32 %b) alwaysinline {
-  %as = lshr i32 %a, 23
-  %bs = lshr i32 %b, 23
-  %ae = and i32 %as, 255
-  %be = and i32 %bs, 255
-  %az = icmp eq i32 %ae, 0
-  %bz = icmp eq i32 %be, 0
-  %af = and i32 %a, 8388607
-  %bf = and i32 %b, 8388607
-  %ab = or i32 %af, 1065353216
-  %bb = or i32 %bf, 1065353216
-  %ax = bitcast i32 %ab to float
-  %bx = bitcast i32 %bb to float
-  %quotient = fdiv float %ax, %bx
-  %delta = sub i32 %ae, %be
-  %xor = xor i32 %a, %b
-  %sign = and i32 %xor, -2147483648
-  %result = call i32 @pack_quotient(float %quotient, i32 %delta,
-    i32 %sign, i1 %az, i1 %bz)
-  ret i32 %result
-}
-define internal i32 @native_rsqrt(i32 %a, i32 %b) alwaysinline {
-  %as = lshr i32 %a, 23
-  %bs = lshr i32 %b, 23
-  %ae = and i32 %as, 255
-  %be = and i32 %bs, 255
-  %az = icmp eq i32 %ae, 0
-  %bz = icmp eq i32 %be, 0
-  %af = and i32 %a, 8388607
-  %ab = or i32 %af, 1065353216
-  %ax = bitcast i32 %ab to float
-  %scaled = call i32 @normalized_root_input(i32 %b, i32 %be)
-  %x = bitcast i32 %scaled to float
-  %root = call float @llvm.sqrt.f32(float %x)
-  %quotient = fdiv float %ax, %root
-  %twice = add i32 %be, 127
-  %root_exp = lshr i32 %twice, 1
-  %delta = sub i32 %ae, %root_exp
-  %sign = and i32 %a, -2147483648
-  %result = call i32 @pack_quotient(float %quotient, i32 %delta,
-    i32 %sign, i1 %az, i1 %bz)
-  ret i32 %result
-}
 define internal i32 @estimate_rsqrt(i32 %a, i32 %b) alwaysinline {
   %as = lshr i32 %a, 23
   %bs = lshr i32 %b, 23
@@ -142,12 +50,12 @@ define internal i32 @estimate_rsqrt(i32 %a, i32 %b) alwaysinline {
 
 CASES = {
     "sqrt": {"strict": "@ee_cop1_radix_root(i32 %b)",
-             "native": "@native_root(i32 %b)"},
+             "native": "@ee_cop1_radix_root(i32 %b)"},
     "rsqrt": {"strict": "@ee_cop1_rsqrt_bits(i32 %a, i32 %b)",
-              "native": "@native_rsqrt(i32 %a, i32 %b)",
+              "native": "@ee_cop1_rsqrt_bits(i32 %a, i32 %b)",
               "estimate": "@estimate_rsqrt(i32 %a, i32 %b)"},
     "div": {"strict": "@ee_cop1_radix_quotient(i32 %a, i32 %b)",
-            "native": "@native_quotient(i32 %a, i32 %b)"},
+            "native": "@ee_cop1_radix_quotient(i32 %a, i32 %b)"},
 }
 
 
@@ -159,9 +67,17 @@ def get_helpers():
     return source.split(marker, 1)[1].split(')IR"', 1)[0]
 
 
+def native_helpers():
+    source = (ROOT / "src/llvm/ee_native_root_ir.h").read_text()
+    marker = 'k_ee_native_root_ir[] = R"IR('
+    if source.count(marker) != 1:
+        raise RuntimeError("production native root definition differs")
+    return source.split(marker, 1)[1].split(')IR"', 1)[0]
+
+
 def compile_probe(helpers, case, policy, call, directory, clang, objdump, flags):
     ir = directory / (policy + ".ll")
-    ir.write_text(helpers + (NATIVE if policy != "strict" else "") +
+    ir.write_text((helpers if policy == "strict" else native_helpers() + (ESTIMATE if policy == "estimate" else "")) +
                   "\ndefine i32 @probe(i32 %a, i32 %b) {\n"
                   f"  %result = call i32 {call}\n  ret i32 %result\n}}\n",
                   encoding="utf-8")
