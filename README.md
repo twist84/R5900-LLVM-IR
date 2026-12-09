@@ -387,3 +387,21 @@ These are pointer-wrapper workloads (including output stores and checksum
 cost), not pure instruction latency, retail performance or ACC-latched
 qualification. The directed/random corpus is not a measured game operand
 distribution. Use an output directory that does not exist.
+
+### A5.4.3 — Guarded native ADD/SUB experiment
+
+Development-only `tests/tools/compare_native_add.py` uses the preceding
+matched codegen IR and toolchain on Linux. It compares the strict helper
+against two isolated host binary32 variants: normal inputs with biased
+exponents 25..253, and the same range plus exponent-zero inputs explicitly
+flushed to signed zero. This range guarantees that a nonzero sum/difference
+of admitted inputs is normal and finite, including cancellation; other
+inputs use the original noinline strict helper. Packed admission is
+all-lanes. No production emitter, policy identity or default changes.
+The experiment assumes ordinary host round-to-nearest, masked FP exceptions;
+native rounding may differ from the PS2 guarded/truncated arithmetic.
+It checks fallback results exactly, observes result/flag differences,
+verifies native ADD/SUB instruction selection, and records static object
+metrics. Cold fallback code is included in those metrics; timing and actual
+retail operand distributions are separate requirements. Neither variant
+is accepted merely because a host instruction exists.

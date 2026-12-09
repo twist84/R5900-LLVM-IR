@@ -91,6 +91,8 @@ jobs:
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen --clang clang-18 --cxx clang++-18 --objdump llvm-objdump-18
       - name: Qualify compiled FMAC and measure matched throughput
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
+      - name: Compare guarded native ADD/SUB pilot
+        run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
       - name: Retain native FMAC comparison
         uses: actions/upload-artifact@v4
         with:
@@ -98,6 +100,7 @@ jobs:
           path: |
             fmac-codegen/
             fmac-native/
+            native-add/
           if-no-files-found: error
 
   elf-symbol-strides:
