@@ -1495,7 +1495,7 @@ inline constexpr bool execute_register_word(s_ee_cpu_state& cpu, uint32_t opcode
             if (opcode == 0x42000001u) // TLBR
             {
                 s_ee_tlb_entry entry{};
-                if (!persistent_tlb->read(cpu.m_cop0[COP0_Index], &entry))
+                if (!persistent_tlb->read_guest(cpu.m_cop0[COP0_Index], &entry))
                 {
                     return false;
                 }

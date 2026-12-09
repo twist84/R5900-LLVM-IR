@@ -56,8 +56,8 @@ jobs:
       - name: Verify COP0 guest write effects
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON
-          cmake --build build --target ee_cop0_write_test --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^ee_cop0_write$'
+          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb)$'
 
   elf-symbol-strides:
     strategy:

@@ -93,6 +93,34 @@ public:
         return true;
     }
 
+    // Guest TLBR readback is distinct from the raw replay/table image.
+    // EE-ISA v6.0 pp.338-340: masked VPN bits read zero; the shared
+    // Global bit is the AND of both input G bits and reads in both halves.
+    constexpr bool read_guest(uint32_t index, s_ee_tlb_entry* output) const
+    {
+        if (!read(index, output))
+        {
+            return false;
+        }
+        const auto defined_cache = [](uint32_t lo)
+        {
+            const uint32_t mode = (lo >> 3u) & 7u;
+            return mode == 2u || mode == 3u || mode == 7u;
+        };
+        // Preserve the existing raw policy outside defined ordinary entries.
+        // Scratchpad readback and reserved encodings are not qualified here.
+        if ((output->m_entry_hi & 0x1f00u) == 0u &&
+            ((output->m_entry_lo0 | output->m_entry_lo1) & 0xfc000000u) == 0u &&
+            defined_cache(output->m_entry_lo0) && defined_cache(output->m_entry_lo1))
+        {
+            const uint32_t global = output->m_entry_lo0 & output->m_entry_lo1 & 1u;
+            output->m_entry_hi &= ~output->m_page_mask;
+            output->m_entry_lo0 = (output->m_entry_lo0 & ~1u) | global;
+            output->m_entry_lo1 = (output->m_entry_lo1 & ~1u) | global;
+        }
+        return true;
+    }
+
     constexpr bool probe(uint32_t entry_hi, uint32_t* index) const
     {
         if (index == nullptr)

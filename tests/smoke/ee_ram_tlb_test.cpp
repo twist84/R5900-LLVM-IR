@@ -5042,6 +5042,31 @@ int main()
         return 1;
     }
 
+    // Readback normalizes defined ordinary fields without changing the
+    // raw table image used by replay snapshots or matching.
+    if (!check(memory.tlb().write(9u, 0x6000u, 0x00406001u, 0x4057u, 0x8052u),
+               "install ordinary unequal-G entry"))
+    {
+        return 1;
+    }
+    cpu = {};
+    cpu.m_gpr[31].m_lo = k_return;
+    cpu.m_gpr[4].m_lo = 9u;
+    const auto canonical_read = execute(memory, cpu);
+    if (!check(canonical_read.m_result == ee::e_ee_ram_result::RETURNED &&
+               canonical_read.m_tlb_writes == 0u &&
+               cpu.m_cop0[ee::COP0_PageMask] == 0x6000u &&
+               cpu.m_cop0[ee::COP0_EntryHi] == 0x00400001u &&
+               cpu.m_cop0[ee::COP0_EntryLo0] == 0x4056u &&
+               cpu.m_cop0[ee::COP0_EntryLo1] == 0x8052u &&
+               cpu.m_gpr[2].m_lo == 0x4056u &&
+               memory.tlb().read(9u, &entry) &&
+               entry.m_entry_hi == 0x00406001u && entry.m_entry_lo0 == 0x4057u,
+               "TLBR canonicalizes VPN and G without mutating raw entry"))
+    {
+        return 1;
+    }
+
     // TLBP: exact ASID match succeeds, other ASID probes set Index.P.
     store(memory, 0u, mtc0(4u, ee::COP0_EntryHi));
     store(memory, 4u, 0x42000008u); // TLBP
