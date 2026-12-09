@@ -210,6 +210,26 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
     {
         return vu_macro(0x3cu | (op & 3u), mask, fs, ft, op >> 2u);
     };
+    if (mode == "ir_arithmetic_combined")
+    {
+        const auto cop1 = [](uint32_t op, uint32_t fd)
+        {
+            return (0x11u << 26u) | (0x10u << 21u) | (2u << 16u) |
+                (1u << 11u) | (fd << 6u) | op;
+        };
+        words = {cop1(0x00u, 3u), cop1(0x01u, 4u), cop1(0x02u, 5u),
+            cop1(0x03u, 6u), cop1(0x04u, 7u), cop1(0x16u, 8u),
+            cop1(0x1au, 0u), cop1(0x1cu, 9u), cop1(0x1du, 10u),
+            vu_macro(0x28u, 15u, 1u, 2u, 3u),
+            vu_macro(0x2cu, 10u, 1u, 2u, 4u),
+            vu_special(0x2au, 15u, 1u, 2u),
+            vu_macro(0x29u, 15u, 1u, 2u, 5u),
+            vu_macro(0x2du, 8u, 1u, 2u, 6u),
+            vu_special(0x10u, 15u, 1u, 7u),
+            vu_special(0x14u, 10u, 7u, 8u),
+            make_jr(31u), 0u};
+        return true;
+    }
     if (mode == "ir_vitof" || mode == "ir_vftoi" || mode == "ir_vclip" ||
         mode == "ir_vabs" || mode == "ir_vmove_mask" || mode == "ir_vmr32_alias")
     {

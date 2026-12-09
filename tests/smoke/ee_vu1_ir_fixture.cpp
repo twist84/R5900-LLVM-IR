@@ -205,6 +205,8 @@ int main(int argc, char** argv)
         append((15u << 21u) | (27u << 16u) | 0x301u,
             upper(0x3cu, 0x14u >> 2u, 26u, 27u, 10u));
         append(k_nop, upper(0x3cu, 0x10u >> 2u, 27u, 0u, 15u));
+        append(k_nop, upper(0x3cu, 0x10u >> 2u, 26u, 27u, 8u));
+        append(k_nop, upper(0x3cu, 0x14u >> 2u, 27u, 26u, 4u));
     }
     const bool acc_case = std::strcmp(argv[2], "acc") == 0 ||
         std::strcmp(argv[2], "acc-branches") == 0;

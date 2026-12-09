@@ -320,3 +320,343 @@ Run `python tools/run_ps2autotests.py --list` to enumerate the pinned 55 origina
 ## Continuous integration
 
 This repository runs a standalone compilation check. The [parent repository's Actions](https://github.com/twist84/MIPS-To-LLVM-IR-To-C/actions) own full CTest, DMA, WebGPU, original ELF transcripts, OpenPS2BIOS, hardware timing, and PCSX2 differential validation. The local tests and tools remain available for standalone developer runs.
+
+## Experimental native arithmetic — current contract
+
+The default build remains strict. Use a separate build directory and
+`-DEE_APPROXIMATE_FMAC_PRODUCT=ON` to opt into the generated arithmetic
+experiment. This option name is retained for compatibility; it now
+selects the entire native arithmetic policy, not only product rounding.
+
+| Identity | Strict | Experimental |
+| --- | --- | --- |
+| Arithmetic policy | strict-booth-v1 | full-significand-native-root-conversion-add-mac-v5 |
+| VU1 AOT and replay ABI | 20 | 0x80000018 |
+| Default | Yes | No |
+
+All three production executables expose `--arithmetic-policy`; the
+VU1 translator and runner additionally expose `--vu1-aot-abi` (decimal).
+The runner checks a supplied PS2_EE_ARITHMETIC_POLICY before starting
+guest execution. New EE metadata carries the policy. The VU1 loader
+checks the ABI before consuming code bytes or publishing registrations.
+Use fresh separate EE IR, VU1 AOT, ORC and native generation directories.
+The parent must authenticate matching identities before integrated use.
+
+The experimental mode selects full-significand products, normalized
+native SQRT/RSQRT/DIV, native VU fixed-point conversions, guarded normal
+ADD/SUB and guarded non-fused MAC. Interpreter arithmetic, dispatch,
+Q scheduling, VU publication and runtime ABI layouts are not deliberately
+changed. Host round-to-nearest and masked FP exceptions are assumed.
+Numerical deviation from strict is intentional; exceptional and cancellation
+fallbacks retain their documented prior arithmetic contracts. The
+experimental policy is not a bit-exact replacement for strict mode.
+
+Standalone CI acceptance covers actual emitted modules, compiled
+differential probes, policy/ABI admission and VU runtime/pipeline
+regression in both builds. The historical experiment notes below describe
+each stage when introduced, rather than the current acceptance status.
+A green standalone run is not evidence of parent compatibility or retail
+performance. Full parent regression, matched retail replay and user
+authorization remain prerequisites to enabling this policy in the parent.
+
+### A5.4.1 — Experimental FMAC product approximation
+
+The default remains the strict generated arithmetic. Configure a separate
+build with `-DEE_APPROXIMATE_FMAC_PRODUCT=ON` to emit full significand
+integer multiplication for scalar COP1/VU and packed VU arithmetic,
+omitting the asymmetric truncated Booth correction and its branch.
+PS2 exponent interpretation, signed zero, saturation and non-fused MAC
+structure remain; individual rounded results can differ and at a range
+boundary even a flag can differ. MAC cancellation may amplify the error.
+Do not infer game accuracy or speed from the isolated product bound.
+No global fast-math or fused accumulation. Generate fresh EE/VU IR,
+native objects, and caches; do not reuse strict artifacts. Interpreter
+reference remains strict. This is an experimental source-lowering mode,
+not enabled in the normal parent pipeline. The initial unit test checks
+selection and arithmetic bounds using random and directed edge inputs;
+actual LLVM code generation, native size/timing, ps2autotests and retail
+validation remain required before adoption. 
+
+### A5.4.2 — Native FMAC helper comparison
+
+The development-only comparison compiles wrappers around the actual emitted
+COP1, scalar VU, packed VU and broadcast FMAC helpers (multiply, add and
+subtract forms). Both policies use the same target, optimisation and ISA
+settings; output bits, range flags and sticky events remain observable.
+Example from a developer command prompt with the LLVM SDK on PATH:
+
+```cmd
+python tests\tools\compare_fmac_codegen.py --output fmac-codegen --target x86_64-pc-windows-msvc --march x86-64-v3
+```
+
+Use a fresh output directory. The report includes raw IR, native object
+files, disassembly, section sizes, per-object static instruction counts,
+branches, calls, SIMD-register and stack-reference instruction counts,
+and toolchain identities. Stack references are not proof of spills;
+static instruction counts include retained cold helper bodies and do not
+measure dynamic execution. Wrapper overhead is shared within each matched
+pair. The hosted smoke uses its installed LLVM; production SDK and
+retail throughput must be qualified separately.
+
+Do not use the same canonical IR directory for strict and approximate
+builds: source-only provenance cannot distinguish changing a CMake
+definition without changing files. Explicit policy identity in the
+parent EE/VU1 generation and admission paths remains required before
+integration. No parent pin or production default has changed.
+
+Both recompiler executables expose a standalone `--arithmetic-policy`
+query. New EE function metadata includes the same `arithmetic_policy`
+field. Strict is `strict-booth-v1`; approximate is
+`full-significand-native-root-conversion-add-mac-v5`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000018 respectively, so existing runtime
+registration rejects the opposite policy before consuming program data.
+The compiler definition propagates through ee_core to linked targets.
+Parent source/metadata verification must explicitly bind the CLI policy
+before shared IR or native admission; the parent integration is not yet
+implemented. Existing strict VU1 artifacts retain the prior discriminator.
+
+The compiled qualification driver `tests/tools/qualify_fmac_native.py`
+consumes the matched comparison IR and recorded compiler settings.
+It checks all strict compiled result fields against the existing C++
+reference, records approximation result/flag/cancellation differences,
+and times both arms with independent inputs and bounded dependency chains
+using five alternating repeats. It keeps checksums and raw JSONL results.
+These are pointer-wrapper workloads (including output stores and checksum
+cost), not pure instruction latency, retail performance or ACC-latched
+qualification. The directed/random corpus is not a measured game operand
+distribution. Use an output directory that does not exist.
+
+### A5.4.3 — Guarded native ADD/SUB experiment
+
+Development-only `tests/tools/compare_native_add.py` uses the preceding
+matched codegen IR and toolchain on Linux. It compares the strict helper
+against two isolated host binary32 variants: normal inputs with biased
+exponents 25..253, and the same range plus exponent-zero inputs explicitly
+flushed to signed zero. This range guarantees that a nonzero sum/difference
+of admitted inputs is normal and finite, including cancellation; other
+inputs use the original noinline strict helper. Packed admission is
+all-lanes. No production emitter, policy identity or default changes.
+The experiment assumes ordinary host round-to-nearest, masked FP exceptions;
+native rounding may differ from the PS2 guarded/truncated arithmetic.
+It checks fallback results exactly, observes result/flag differences,
+verifies native ADD/SUB instruction selection, and records static object
+metrics. Cold fallback code is included in those metrics; timing and actual
+retail operand distributions are separate requirements. Neither variant
+is accepted merely because a host instruction exists.
+
+### A5.4.5 — Native SQRT/RSQRT/DIV experiment
+
+`tests/tools/compare_native_root.py` compares the actual production
+signed-digit IR to host SQRTSS, SQRTSS+DIVSS and DIVSS, plus RSQRTSS with
+one non-fused Newton refinement for the numerator/root result. Scale
+normal significands into safe host ranges and restore the guest exponent
+with integer arithmetic; exponent 255 is finite, exponent-zero inputs
+retain existing signed-zero/saturation priorities, and root sign is
+ignored in the result word as in the strict helper. No guest flag,
+Q/P scheduling, production emitter or policy changes. The experiment
+observes numerical, saturation/zero and static instruction differences;
+it assumes ordinary host RNE with masked exceptions. Host estimate
+quality is CPU-dependent. No dynamic timing or retail claim.
+
+### A5.4.4 — Guarded native FMA experiment
+
+Development-only `tests/tools/compare_native_fma.py` compares strict,
+product-only, native separate multiply/add and native fused multiply/add
+for scalar and packed VU MADD/MSUB. Native inputs admit exponent-zero
+payloads (flushed to signed zero) and biased exponents 100..154; all
+other inputs fall back to strict arithmetic. ACC overflow latch is false
+in this initial experiment. The narrow range avoids intermediate range
+exceptions but intentionally allows numerical differences from rounding
+and fusion. The test checks exact fallback, observes result/sign/flag
+and cancellation differences, and verifies FMA selection versus
+non-contracted operations. Static object metrics include fallback code.
+No production policy, guest scheduling or default changes.
+
+### Arithmetic experiment toolchain selection
+
+Hosted arithmetic experiments use the installed Clang/Clang++ pair
+(unversioned first, otherwise an available version-suffixed pair).
+LLVM 17 and newer are suitable candidates, subject to successful
+compilation of the IR. Use llvm-objdump when available, otherwise GNU
+objdump; no package installation or pinned LLVM release is required.
+Explicit --clang, --cxx and --objdump options remain supported.
+Record the executable paths and complete version strings in toolchain.json;
+all follow-on probes reuse that recorded toolchain. Compare strict and
+approximate variants within each run, not across unmatched compiler
+versions. This flexibility does not change production SDK requirements.
+
+The native RSQRT probe performs SQRT and DIV directly on normalized
+significands before restoring the guest quotient exponent; it does not
+repack and decode an intermediate guest root word. Instruction selection
+checks accept scalar or packed SSE/AVX forms of the required operation,
+and print the disassembly on a mismatch. Independent experiment steps
+run after successful codegen even when a different experiment fails;
+partial evidence is retained without suppressing the failed job status.
+
+### Native arithmetic timing
+
+After numerical qualification, `tests/tools/time_native_arithmetic.py`
+recompiles the retained ADD/SUB, MADD/MSUB and SQRT/RSQRT/DIV probe IR
+with distinct pointer-only entry points, using the recorded toolchain.
+A native C++23 executable measures each candidate over normal and mixed
+raw-word samples, with independent inputs and 32-operation dependency
+chains (ACC for MAC, root operand for SQRT, numerator/left operand
+otherwise). Five rotated repeats, warmup and deterministic checksums
+cover every result and flag word. Timing includes the common call,
+operand loads, result stores and checksum; it is not isolated hardware
+instruction latency or representative retail throughput. No production
+arithmetic policy changes. Compare medians within the same workload/run.
+
+### A5.4.6 — Native VU conversions
+
+The development-only conversion probe compares scalar and four-lane
+FTOI0/4/12/15 and ITOF0/4/12/15 against the production scalar
+fixed-point IR (applied independently per lane in the strict packed
+probe). FTOI classifies zero, underflow and saturation with guest
+exponents, substitutes safe operands before fptosi, and requires exact
+result parity. ITOF uses native sitofp and an integer exponent
+adjustment, accepting at most one magnitude-encoding step from guest
+truncation under ordinary host RNE; sign and zero must match. Directed
+boundary and deterministic random samples, code size and opcode checks
+are retained. No production policy or emitter changes; native timing
+and retail acceptance remain outstanding.
+
+### A5.4.7a — Opt-in production normalized root/division
+
+The existing experimental `EE_APPROXIMATE_FMAC_PRODUCT` option now
+selects normalized native SQRT, RSQRT (direct SQRT+DIV), and DIV in
+EE function/fragment emission and VU1 IR emission, including VU0 callers
+of the shared EE helpers. Strict default helper IR is unchanged.
+The native comparison consumes the production header and calls its
+actual public-to-module helper names. No reciprocal estimate, guest
+status logic, Q scheduling, or interpreter changes. Ordinary masked
+host FP exceptions and RNE are assumed. The experimental policy token
+and VU1 ABI change to invalidate earlier approximate generations;
+parent cache admission and retail validation are still required.
+
+### A5.4.7b — Opt-in production VU conversions
+
+The experimental policy selects shared native scalar and packed FTOI/ITOF
+helpers. VU0 retains its existing vector destination-mask commit; VU1
+uses a packed helper for multi-lane conversions and a scalar helper for
+single-lane conversions, retaining staged writeback. FTOI classifies zero
+and saturation before fptosi; ITOF accepts native rounding. The probes
+compile the production helper text and the native timing harness includes
+all eight conversions in scalar and packed shapes. The experimental ABI
+changes again; strict output and interpreter behavior remain unchanged.
+Compiled CI and retail qualification of this integration are pending.
+
+### A5.4.7c — Guarded native ADD/SUB
+
+The experimental mode selects native binary32 ADD/SUB for guest exponents
+25 through 253, with an out-of-line strict fallback at the call site.
+COP1 and plain scalar/packed VU ADD/SUB select these helpers; MAC
+accumulation still uses strict addition. Masked packed VU ADD/SUB uses
+normal dummy operands in inactive lanes to avoid unnecessary whole-vector
+fallback; existing active masks govern result/flag publication. The strict
+mode remains unchanged. The comparison compiles actual production helper
+text, retains the zero-friendly pilot separately and asserts sign, zero,
+range flags and a one-encoding-step bound for selected normal inputs.
+Policy/ABI advance to v4/0x80000017. Candidate validation and timing are
+pending; mixed active exceptional lanes can still trigger full fallback.
+
+### A5.4.7d — Guarded native MAC
+
+The opt-in mode attempts separate native binary32 multiply and add/subtract
+for COP1 and scalar/packed VU MAC. Inputs with exponent 100 through 154
+or exponent zero are eligible; zero payloads flush to signed zero. An
+ACC overflow latch or opposite-sign accumulation within one exponent
+step refuses the fast path, as do exceptional input exponents. Refused
+calls retain the previous full-significand product and strict accumulation
+contract, with the fallback marked noinline at the call site. Native
+accepted calls produce no range/sticky events. No fused operation is used.
+The production helper participates in the MAC differential and timing
+probes, with explicit fallback and latch comparisons against the product
+policy. Experimental ABI 0x80000018; strict default unchanged. Compiled
+qualification, COP1 instruction-level differential and retail tests pending.
+
+### A5.4.8 — Combined arithmetic acceptance fixture
+
+The approximate CI job emits a mixed COP1/VU0 function with the real
+LLVM builder, and VU1 conversion, accumulator and Q fixtures. It checks
+selected call sites and compiles the full emitted modules at O0 and O3.
+An isolated COP1 MAC differential extracts the actual emitted helper
+closure and compares admission, fallback and range flags with the prior
+product-policy helper. This qualifies emission and arithmetic, not a
+full guest runtime or retail replay. No additional arithmetic change or
+ABI revision; parent cache compatibility and retail testing remain open.
+
+### A5.4.9b — Runner arithmetic identity
+
+The game runner supports the same standalone `--arithmetic-policy` query
+as both translators. A supplied `PS2_EE_ARITHMETIC_POLICY` must exactly
+match the compiled runner before any guest initialization or library
+admission. An absent value preserves legacy invocation behavior. Standalone
+strict and approximate CI query all three actual binaries and exercise
+early rejection of the opposite runner policy. The existing VU1 AOT ABI
+admission remains mandatory and unchanged.
+
+### A5.4.9c — VU1 AOT arithmetic identity and loader admission
+
+The arithmetic token and corresponding VU1 AOT ABI live in one header.
+The VU1 translator and runner expose `--vu1-aot-abi` as a decimal
+integer query; the policy query is unchanged. Strict remains 20 and the
+approximate MAC v5 contract remains 0x80000018. The exported five-word
+metadata and registration table layouts are unchanged. Standalone Linux
+CI compiles a real VU1 capture with each configuration, loads the correct
+library, and refuses five variants of that module stamped with obsolete or
+opposite ABI values without publishing additional programs. These variants
+test the loader boundary, not execution of historical implementations.
+No runtime arithmetic change.
+
+### A5.4.10a — Guarded MAC assembly audit
+
+Standalone CI 243 (04ba649, job 148720172152) reports the following
+matched synthetic medians (ns/call, product-only -> guarded):
+
+| Case | Normal independent | Normal dependent | Mixed independent | Mixed dependent |
+| --- | ---: | ---: | ---: | ---: |
+| scalar MADD | 13.698 -> 11.704 | 14.553 -> 13.735 | 13.428 -> 14.483 | 13.244 -> 14.845 |
+| scalar MSUB | 14.040 -> 11.652 | 14.572 -> 13.826 | 13.659 -> 14.536 | 13.237 -> 15.002 |
+| packed MADD | 15.929 -> 8.420 | 16.781 -> 16.726 | 15.918 -> 13.280 | 16.832 -> 19.167 |
+| packed MSUB | 16.161 -> 8.439 | 17.103 -> 16.750 | 16.137 -> 13.202 | 17.021 -> 19.282 |
+
+Whole-object guarded instruction counts are 267/274/214/213 vs
+168/174/144/147 for product-only; these include the out-of-line fallback.
+Do not interpret them as executed fast-path counts. Packed guarded
+normal-independent improves markedly, while scalar mixed and packed
+mixed-dependent regress. No retail admission-frequency or speed claim.
+The new retained audit splits decoded entry and out-of-line symbols,
+checks totals against existing qualification, reports explicit stack
+references (not proven spills), scalar/packed FP arithmetic, contraction,
+and matched medians. Next evaluate an equivalent unsigned interval test
+for cancellation distance, preserving both guard decisions and fallback
+results, and avoid broadening the approximation before retail replay.
+
+### A5.4.10b — Equivalent cancellation interval
+
+Replace the scalar and packed exponent absolute-difference sequence
+(compare, two subtractions, select, compare) with a wrapping unsigned
+subtract, add and compare. For exponent fields p and a in [0,255]*2^23,
+(p-a+2^23) modulo 2^32 <= 2^24 iff abs(p-a) <= 2^23. No overflow flags
+or floating-point changes are introduced. The sign, input exponent,
+latch, all-lane refusal, and previous product fallback remain unchanged.
+The strict implementation is unchanged; v5 token and ABI are retained.
+The differential harness restores the previous predicate in an otherwise
+identical production helper, checks all 65,536 exponent pairs and exact
+compiled admission/results/latch agreement for the existing scalar and
+packed MAC sample corpus. The native timing and per-symbol audit now
+include the before variant as a matched control. No speed improvement
+claim until the before/after assembly and timings have actually run.
+
+### A5.4.10c — Final standalone acceptance preparation
+
+Compile the same real mixed EE/VU0 and three VU1 arithmetic modules at
+O0/O3 in the strict job as in the approximate job; reject opt-in helper
+symbols in strict output. Run VU0 runtime/macro/indexed tests and VU1
+pipeline/worker/IR-rejection regressions in both configurations. These
+interpreter and runtime tests complement, not replace, the compiled
+arithmetic differentials. Retain strict module evidence separately.
+The final acceptance is conditional on successful CI at the candidate
+revision, including the compiled cancellation before/after differential.
+No new approximation, policy token, ABI or parent pin change.

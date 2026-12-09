@@ -3,9 +3,11 @@
 #include "ee_vu1_dependency.h"
 #include "ee_vu1_ready_plan.h"
 #include "ee_vu1_aot.h"
-#include "../llvm/ee_cop1_rsqrt_ir.h"
-#include "../llvm/ee_cop1_add_ir.h"
+#include "../llvm/ee_native_root_ir.h"
+#include "../llvm/ee_native_conversion_ir.h"
+#include "../llvm/ee_native_add_ir.h"
 #include "../llvm/ee_cop1_mul_ir.h"
+#include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
@@ -197,13 +199,15 @@ public:
     explicit c_straight_line_emitter(uint32_t register_pilots)
         : m_register_pilots(register_pilots)
     {
-        m_ir = llvm::k_ee_cop1_rsqrt_ir;
-        m_ir += llvm::k_ee_cop1_add_ir;
-        m_ir += llvm::k_ee_cop1_mul_ir;
-        m_ir += llvm::k_vu_fmac_ir;
-        m_ir += llvm::k_vu_fmac4_ir;
+        m_ir.clear();
+        llvm::append_selected_cop1_root_ir(m_ir);
+        llvm::append_selected_cop1_add_ir(m_ir);
+        llvm::append_selected_cop1_mul_ir(m_ir);
+        llvm::append_selected_vu_fmac_ir(m_ir);
+        llvm::append_selected_vu_fmac4_with_add_ir(m_ir);
         m_ir += llvm::k_vu_q_status_ir;
         m_ir += llvm::k_vu_fixed_ir;
+        llvm::append_selected_native_conversion_ir(m_ir);
         m_ir += vu1_ir_detail::k_fp_ir;
         m_ir += "define dso_local i32 @ee_vu1_program(ptr %vi, ptr %i, "
             "ptr %tpc, i32 %top, i32 %itop, ptr %vf, ptr %q, "
@@ -1795,6 +1799,27 @@ private:
         std::array<std::string, 4> values{};
         // Stage all active lanes before lower execution. Single-lane FMAC
         // keeps scalar lowering; multi-lane FMAC uses integer vectors.
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        if (conversion && (write_mask & (write_mask - 1u)) != 0u)
+        {
+            constexpr uint32_t fractions[]{0u, 4u, 12u, 15u};
+            const std::string helper_name = op <= 0x13u ?
+                "native_vu_from_fixed4" : "native_vu_to_fixed4";
+            const auto source = vf_vector(fs);
+            const auto bits = operation("call <4 x i32> @" + helper_name +
+                "(<4 x i32> " + source + ", i32 " + std::to_string(fractions[op & 3u]) + ")");
+            m_upper_vector = bits;
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                if ((write_mask & (8u >> lane)) != 0u)
+                {
+                    values[lane] = operation("extractelement <4 x i32> " + bits +
+                        ", i32 " + std::to_string(lane));
+                }
+            }
+        }
+        else
+#endif
         if (flags && (write_mask & (write_mask - 1u)) != 0u)
         {
             const uint32_t kind = (cross && special) || mul ? 2u :
@@ -1835,9 +1860,24 @@ private:
                     active += (write_mask & (8u >> lane)) != 0u ? "i1 true" : "i1 false";
                 }
                 active += ">";
-                // Inactive lanes cannot enter the Booth correction path.
-                lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
-                    lhs + ", <4 x i32> zeroinitializer");
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+                if (kind < 2u)
+                {
+                    // Dummy normal operands prevent inactive lanes from
+                    // forcing a whole-vector strict ADD/SUB fallback.
+                    const std::string normal = "<i32 1065353216, i32 1065353216, i32 1065353216, i32 1065353216>";
+                    lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        lhs + ", <4 x i32> " + normal);
+                    rhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        rhs + ", <4 x i32> " + normal);
+                }
+                else
+#endif
+                {
+                    // Inactive lanes cannot enter the Booth correction path.
+                    lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        lhs + ", <4 x i32> zeroinitializer");
+                }
             }
             const auto acc_value = mac ? acc_vector() : std::string("zeroinitializer");
             std::string latched = "zeroinitializer";
@@ -1898,8 +1938,13 @@ private:
                 if (conversion)
                 {
                     constexpr uint32_t fractions[]{0u, 4u, 12u, 15u};
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+                    values[lane] = fp_binary(op <= 0x13u ? "native_vu_from_fixed" : "native_vu_to_fixed",
+                        lhs, std::to_string(fractions[op & 3u]));
+#else
                     values[lane] = fp_binary(op <= 0x13u ? "vu_from_fixed" : "vu_to_fixed",
                         lhs, std::to_string(fractions[op & 3u]));
+#endif
                 }
                 else if (abs)
                 {

@@ -1,5 +1,6 @@
 #pragma once
 #include "ee_runtime.h"
+#include "ee_native_conversion_ir.h"
 #include <cstddef>
 #include <cctype>
 #include <cstdio>
@@ -554,6 +555,37 @@ fail:
     substitute("OFF_MAC", offsetof(ee::s_ee_vu0_state, m_mac_flags));
     substitute("OFF_Q", offsetof(ee::s_ee_vu0_state, m_q));
     substitute("OFF_I", offsetof(ee::s_ee_vu0_state, m_vi) + 21 * sizeof(uint32_t));
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+    // Redirect only conversion calls, retaining mask and commit logic.
+    for (const auto* direction : {"from", "to"})
+    {
+        const std::string old_call = "call <4 x i32> @ee_vu0_ir_" + std::string(direction) + "_fixed4(";
+        const std::string new_call = "call <4 x i32> @native_vu_" + std::string(direction) + "_fixed4(";
+        const auto position = ir.find(old_call);
+        if (position == std::string::npos)
+        {
+            throw std::logic_error("missing VU0 conversion call");
+        }
+        ir.replace(position, old_call.size(), new_call);
+    }
+    const std::string inactive =
+        "  %safe_a = select <4 x i1> %active, <4 x i32> %av, <4 x i32> zeroinitializer\n"
+        "  %safe_b = select <4 x i1> %active, <4 x i32> %rhs, <4 x i32> zeroinitializer\n";
+    const std::string normal =
+        "  %plain_add = icmp ult i32 %kind, 2\n"
+        "  %inactive_value = select i1 %plain_add, <4 x i32> "
+        "<i32 1065353216, i32 1065353216, i32 1065353216, i32 1065353216>, "
+        "<4 x i32> zeroinitializer\n"
+        "  %safe_a = select <4 x i1> %active, <4 x i32> %av, <4 x i32> %inactive_value\n"
+        "  %safe_b = select <4 x i1> %active, <4 x i32> %rhs, <4 x i32> %inactive_value\n";
+    const auto inactive_pos = ir.find(inactive);
+    if (inactive_pos == std::string::npos)
+    {
+        throw std::logic_error("missing VU0 inactive lane template");
+    }
+    ir.replace(inactive_pos, inactive.size(), normal);
+    append_selected_native_conversion_ir(ir);
+#endif
     return ir;
 }
 

@@ -45,7 +45,11 @@ jobs:
           test ! -f build/CTestTestfile.cmake
 
       - name: Build
-        run: cmake --build build --parallel 2
+        run: cmake --build build --parallel 2 -- -k 0
+
+      - name: Verify strict arithmetic identity
+        run: |
+          python3 tests/tools/test_fmac_policy.py build/ee_recomp build/vu1_recomp strict-booth-v1 build/ee_game_runner
 
       - name: Verify address-taken zero-delay entry recovery
         run: python3 tests/tools/test_recomp_discovery_cache.py build/ee_recomp --zero-delay-boundary
@@ -56,8 +60,97 @@ jobs:
       - name: Verify COP0 guest write effects
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON
-          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb)$'
+          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test ee_vu1_aot_fixture ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation)$'
+      - name: Verify strict compiled VU1 library admission
+        run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
+      - name: Verify strict VU runtime and pipeline regression
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile strict combined production arithmetic modules
+        run: python3 tests/tools/test_combined_arithmetic.py --strict --ee build/ee_vu0_transfer_ir_fixture --vu build/ee_vu1_ir_fixture --output strict-combined-arithmetic
+      - name: Retain strict combined module evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-combined-arithmetic
+          path: strict-combined-arithmetic/
+          if-no-files-found: warn
+
+  fmac-approximate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure approximate build
+        run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
+      - name: Build approximate production targets and test
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+      - name: Verify approximate arithmetic identity
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-add-mac-v5 build-approx/ee_game_runner
+      - name: Verify approximate compiled VU1 library admission
+        run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018
+      - name: Verify approximation selection and product bounds
+        run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+
+      - name: Verify native VU1 conversion instruction emission
+        run: |
+          build-approx/ee_vu1_ir_fixture approximate-conversions.ll conversions > approximate-conversions-state.txt
+          grep -F 'call <4 x i32> @native_vu_to_fixed4(' approximate-conversions.ll
+          grep -F 'call <4 x i32> @native_vu_from_fixed4(' approximate-conversions.ll
+          grep -F 'call i32 @native_vu_to_fixed(' approximate-conversions.ll
+          grep -F 'call i32 @native_vu_from_fixed(' approximate-conversions.ll
+          grep -F '%sum = call { i32, i1, i1 } @ee_native_add_bits(' approximate-conversions.ll
+          grep -F '%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_native_add4(' approximate-conversions.ll
+          grep -F '%acc_sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(' approximate-conversions.ll
+          grep -F '@vu_fmac_prior(' approximate-conversions.ll
+          grep -F '@vu_fmac4_prior(' approximate-conversions.ll
+          grep -F 'fmul <4 x float>' approximate-conversions.ll
+
+      - name: Compare native FMAC helper code generation
+        id: fmac-codegen
+        run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
+      - name: Compile combined production EE/VU0 and VU1 arithmetic modules
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/test_combined_arithmetic.py --ee build-approx/ee_vu0_transfer_ir_fixture --vu build-approx/ee_vu1_ir_fixture --codegen fmac-codegen --output combined-arithmetic
+      - name: Qualify compiled FMAC and measure matched throughput
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
+      - name: Compare guarded native ADD/SUB pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
+      - name: Compare native SQRT, RSQRT and DIV pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
+      - name: Compare guarded native FMA pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
+      - name: Compare native VU fixed-point conversions
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
+      - name: Measure native arithmetic candidates
+        run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --conversion native-conversion --output native-timing
+      - name: Audit guarded MAC entry and fallback assembly
+        run: python3 tests/tools/audit_native_mac.py --fma native-fma --timing native-timing --output native-mac-audit
+      - name: Retain native FMAC comparison
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmac-codegen
+          path: |
+            fmac-codegen/
+            fmac-native/
+            native-add/
+            native-root/
+            native-fma/
+            native-timing/
+            native-mac-audit/
+            native-conversion/
+            combined-arithmetic/
+          if-no-files-found: error
 
   elf-symbol-strides:
     strategy:

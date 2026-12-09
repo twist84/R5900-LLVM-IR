@@ -4,6 +4,7 @@
 #include "ee_opcode.h"
 #include "ee_pcsx2_timing.h"
 #include "ee_vu0_macro_ir.h"
+#include "ee_native_add_ir.h"
 #include "ee_runtime.h"
 
 #include <cstdint>
@@ -1417,7 +1418,8 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                 }
                 else
                 {
-                    m_out += "  " + tuple + " = call { i32, i1, i1 } @ee_cop1_add_bits(i32 " +
+                    m_out += "  " + tuple + " = call { i32, i1, i1 } @" +
+                             selected_cop1_add_name() + "(i32 " +
                              lhs + ", i32 " + rhs + ", i1 " + (subtract ? "true" : "false") + ")\n";
                 }
                 m_out += "  " + bits + " = extractvalue { i32, i1, i1 } " + tuple + ", 0\n";
