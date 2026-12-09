@@ -405,3 +405,17 @@ verifies native ADD/SUB instruction selection, and records static object
 metrics. Cold fallback code is included in those metrics; timing and actual
 retail operand distributions are separate requirements. Neither variant
 is accepted merely because a host instruction exists.
+
+### A5.4.5 — Native SQRT/RSQRT/DIV experiment
+
+`tests/tools/compare_native_root.py` compares the actual production
+signed-digit IR to host SQRTSS, SQRTSS+DIVSS and DIVSS, plus RSQRTSS with
+one non-fused Newton refinement for the numerator/root result. Scale
+normal significands into safe host ranges and restore the guest exponent
+with integer arithmetic; exponent 255 is finite, exponent-zero inputs
+retain existing signed-zero/saturation priorities, and root sign is
+ignored in the result word as in the strict helper. No guest flag,
+Q/P scheduling, production emitter or policy changes. The experiment
+observes numerical, saturation/zero and static instruction differences;
+it assumes ordinary host RNE with masked exceptions. Host estimate
+quality is CPU-dependent. No dynamic timing or retail claim.

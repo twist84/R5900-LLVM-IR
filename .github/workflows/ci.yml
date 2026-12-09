@@ -93,6 +93,8 @@ jobs:
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
       - name: Compare guarded native ADD/SUB pilot
         run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
+      - name: Compare native SQRT, RSQRT and DIV pilot
+        run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
       - name: Retain native FMAC comparison
         uses: actions/upload-artifact@v4
         with:
@@ -101,6 +103,7 @@ jobs:
             fmac-codegen/
             fmac-native/
             native-add/
+            native-root/
           if-no-files-found: error
 
   elf-symbol-strides:
