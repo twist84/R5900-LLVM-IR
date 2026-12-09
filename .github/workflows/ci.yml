@@ -74,12 +74,20 @@ jobs:
       - name: Configure approximate build
         run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
       - name: Build approximate production targets and test
-        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test --parallel 2 -- -k 0
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test ee_vu1_ir_fixture --parallel 2 -- -k 0
       - name: Verify approximate arithmetic identity
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-v3
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
+
+      - name: Verify native VU1 conversion instruction emission
+        run: |
+          build-approx/ee_vu1_ir_fixture approximate-conversions.ll conversions > approximate-conversions-state.txt
+          grep -F 'call <4 x i32> @native_vu_to_fixed4(' approximate-conversions.ll
+          grep -F 'call <4 x i32> @native_vu_from_fixed4(' approximate-conversions.ll
+          grep -F 'call i32 @native_vu_to_fixed(' approximate-conversions.ll
+          grep -F 'call i32 @native_vu_from_fixed(' approximate-conversions.ll
 
       - name: Compare native FMAC helper code generation
         id: fmac-codegen

@@ -1,6 +1,7 @@
 #include "ee_fmac_approx_ir.h"
 #include "ee_native_root_ir.h"
 #include "ee_native_conversion_ir.h"
+#include "ee_vu0_macro_ir.h"
 #include "ee_vu_fmac_fp.h"
 #include "ee_vu1_aot.h"
 #include "ee_fmac_policy.h"
@@ -165,6 +166,16 @@ namespace
             "native conversion policy not selected");
 #else
         require(selected.empty(), "strict conversion default changed");
+#endif
+        const auto vu0 = llvm::make_vu0_macro_ir();
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(vu0.find("call <4 x i32> @native_vu_from_fixed4(") != vu0.npos &&
+            vu0.find("call <4 x i32> @native_vu_to_fixed4(") != vu0.npos,
+            "VU0 native conversion calls missing");
+#else
+        require(vu0.find("call <4 x i32> @ee_vu0_ir_from_fixed4(") != vu0.npos &&
+            vu0.find("call <4 x i32> @ee_vu0_ir_to_fixed4(") != vu0.npos &&
+            vu0.find("@native_vu_") == vu0.npos, "strict VU0 conversion changed");
 #endif
         std::uint64_t differences = 0;
         std::uint64_t range_differences = 0;
