@@ -45,7 +45,7 @@ jobs:
           test ! -f build/CTestTestfile.cmake
 
       - name: Build
-        run: cmake --build build --parallel 2
+        run: cmake --build build --parallel 2 -- -k 0
 
       - name: Verify strict arithmetic identity
         run: |
@@ -60,7 +60,7 @@ jobs:
       - name: Verify COP0 guest write effects
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON
-          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test --parallel 2
+          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test --parallel 2 -- -k 0
           ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation)$'
 
   fmac-approximate:
@@ -74,7 +74,7 @@ jobs:
       - name: Configure approximate build
         run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
       - name: Build approximate production targets and test
-        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test --parallel 2
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test --parallel 2 -- -k 0
       - name: Verify approximate arithmetic identity
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-product-v1
