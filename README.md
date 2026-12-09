@@ -419,3 +419,17 @@ Q/P scheduling, production emitter or policy changes. The experiment
 observes numerical, saturation/zero and static instruction differences;
 it assumes ordinary host RNE with masked exceptions. Host estimate
 quality is CPU-dependent. No dynamic timing or retail claim.
+
+### A5.4.4 — Guarded native FMA experiment
+
+Development-only `tests/tools/compare_native_fma.py` compares strict,
+product-only, native separate multiply/add and native fused multiply/add
+for scalar and packed VU MADD/MSUB. Native inputs admit exponent-zero
+payloads (flushed to signed zero) and biased exponents 100..154; all
+other inputs fall back to strict arithmetic. ACC overflow latch is false
+in this initial experiment. The narrow range avoids intermediate range
+exceptions but intentionally allows numerical differences from rounding
+and fusion. The test checks exact fallback, observes result/sign/flag
+and cancellation differences, and verifies FMA selection versus
+non-contracted operations. Static object metrics include fallback code.
+No production policy, guest scheduling or default changes.
