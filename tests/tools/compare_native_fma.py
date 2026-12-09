@@ -68,6 +68,35 @@ def production_guard(helpers, lanes):
     return helpers
 
 
+def restore_previous_cancellation(helpers, lanes):
+    # Recreate the accepted v5 distance predicate only. Everything else,
+    # including fallback and result assembly, comes from current production.
+    word, flag, _ = shape(lanes)
+    c = lambda n: constant(n, lanes)
+    new = (f"  %delta = sub {word} %pe, %acce\n"
+           f"  %biased = add {word} %delta, {c(8388608)}\n"
+           f"  %near = icmp ule {word} %biased, {c(16777216)}")
+    old = (f"  %higher = icmp uge {word} %pe, %acce\n"
+           f"  %d1 = sub {word} %pe, %acce\n"
+           f"  %d2 = sub {word} %acce, %pe\n"
+           f"  %distance = select {flag} %higher, {word} %d1, {word} %d2\n"
+           f"  %near = icmp ule {word} %distance, {c(8388608)}")
+    if helpers.count(new) != 1:
+        raise RuntimeError("production cancellation interval differs")
+    return helpers.replace(new, old, 1)
+
+
+def qualify_exponent_interval():
+    for pe in range(256):
+        for acce in range(256):
+            delta = (pe - acce) << 23
+            previous = abs(delta) <= (1 << 23)
+            current = ((delta + (1 << 23)) & 0xffffffff) <= (2 << 23)
+            if previous != current:
+                raise RuntimeError("cancellation exponent interval differs")
+    return 256 * 256
+
+
 def admission_probe(lanes, subtract):
     word, _, _ = shape(lanes)
     helper = "native_mac_try" if lanes == 1 else "native_mac_try4"
@@ -116,13 +145,15 @@ define void @entry(ptr %out, ptr %accp, ptr %ap, ptr %bp) {{
     return result
 
 def compile_case(root, out, case, lanes, subtract, policy, clang, objdump, flags):
-    helpers = (root / ("approximate" if policy in ("product", "native-guarded") else "strict") /
+    helpers = (root / ("approximate" if policy in ("product", "native-guarded", "native-guarded-before") else "strict") /
                (case + ".ll")).read_text().split("define void @probe(", 1)[0]
     native = policy in ("native-separate", "native-fused")
     if native:
         helpers = candidate(helpers, lanes, subtract, policy == "native-fused")
-    elif policy == "native-guarded":
+    elif policy in ("native-guarded", "native-guarded-before"):
         helpers = production_guard(helpers, lanes)
+        if policy == "native-guarded-before":
+            helpers = restore_previous_cancellation(helpers, lanes)
     ir = out / (policy + ".ll")
     ir.write_text(helpers + adapter(lanes, subtract, native))
     obj = ir.with_suffix(".o")
@@ -132,14 +163,14 @@ def compile_case(root, out, case, lanes, subtract, policy, clang, objdump, flags
     ir.with_suffix(".asm").write_text(asm)
     if policy == "native-fused" and not re.search(r"\bvfn?madd|\bvfm?sub", asm):
         raise RuntimeError("FMA instruction missing")
-    if policy in ("native-separate", "native-guarded") and re.search(r"\bvfn?madd|\bvfm?sub", asm):
+    if policy in ("native-separate", "native-guarded", "native-guarded-before") and re.search(r"\bvfn?madd|\bvfm?sub", asm):
         raise RuntimeError("unexpected contraction")
     so = ir.with_suffix(".so")
     link_obj = obj
-    if policy in ("product", "native-guarded"):
+    if policy in ("product", "native-guarded", "native-guarded-before"):
         qualification = out / (policy + "-qualification.ll")
         extra = adapter(lanes, subtract, False, latched=True)
-        if policy == "native-guarded":
+        if policy in ("native-guarded", "native-guarded-before"):
             extra += admission_probe(lanes, subtract)
         qualification.write_text(ir.read_text() + extra)
         link_obj = qualification.with_suffix(".o")
@@ -163,14 +194,18 @@ def qualify(compiled, lanes, count, subtract):
                      sign_changed=0, cancellation_changed=0, max_encoding_steps=0)
              for p in compiled if p != "strict"}
     guarded = compiled["native-guarded"][0]
-    guarded.admission.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 3
-    guarded.admission.restype = ctypes.c_uint32
-    for policy in ("product", "native-guarded"):
+    before = compiled["native-guarded-before"][0]
+    for dll in (guarded, before):
+        dll.admission.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 3
+        dll.admission.restype = ctypes.c_uint32
+    for policy in ("product", "native-guarded", "native-guarded-before"):
         latched = compiled[policy][0].entry_latched
         latched.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 4
         latched.restype = None
     guarded_stats = stats["native-guarded"]
-    guarded_stats.update(fallback_calls=0, latch_checks=0, max_admitted_product_steps=0)
+    for name in ("native-guarded", "native-guarded-before"):
+        stats[name].update(fallback_calls=0, latch_checks=0, max_admitted_product_steps=0,
+                           equivalent_calls=0)
     for i in range(count):
         values = [[rng.getrandbits(32) for _ in range(lanes)] for _ in range(3)]
         if i % 4:
@@ -187,6 +222,15 @@ def qualify(compiled, lanes, count, subtract):
         compiled["strict"][1](strict, *args)
         admitted = all(eligible(x) for v in values for x in v)
         guard_admitted = bool(guarded.admission(*args))
+        if guard_admitted != bool(before.admission(*args)):
+            raise RuntimeError("cancellation guard admission changed")
+        before_result, after_result = outputs(), outputs()
+        compiled["native-guarded-before"][1](before_result, *args)
+        compiled["native-guarded"][1](after_result, *args)
+        if list(before_result) != list(after_result):
+            raise RuntimeError("cancellation guard result changed")
+        for name in ("native-guarded", "native-guarded-before"):
+            stats[name]["equivalent_calls"] += 1
         if guard_admitted and not admitted:
             raise RuntimeError("guard admitted an invalid exponent")
         prior = outputs()
@@ -194,14 +238,15 @@ def qualify(compiled, lanes, count, subtract):
         if i % 16 == 0:
             old_latched, new_latched = outputs(), outputs()
             compiled["product"][0].entry_latched(old_latched, *args)
-            guarded.entry_latched(new_latched, *args)
-            if list(old_latched) != list(new_latched):
-                raise RuntimeError("latched MAC fallback differs")
-            guarded_stats["latch_checks"] += 1
+            for name in ("native-guarded", "native-guarded-before"):
+                compiled[name][0].entry_latched(new_latched, *args)
+                if list(old_latched) != list(new_latched):
+                    raise RuntimeError("latched MAC fallback differs")
+                stats[name]["latch_checks"] += 1
         for p, row in stats.items():
             result = outputs()
             compiled[p][1](result, *args)
-            if p == "native-guarded":
+            if p in ("native-guarded", "native-guarded-before"):
                 if not guard_admitted:
                     row["fallback_calls"] += 1
                     if list(result) != list(prior):
@@ -217,7 +262,7 @@ def qualify(compiled, lanes, count, subtract):
                             raise RuntimeError(f"admitted MAC differs from product policy: {old:08x} -> {new:08x}")
             elif p.startswith("native") and not admitted and list(result) != list(strict):
                 raise RuntimeError("strict fallback changed")
-            row["eligible_calls"] += guard_admitted if p == "native-guarded" else admitted
+            row["eligible_calls"] += guard_admitted if p in ("native-guarded", "native-guarded-before") else admitted
             for lane in range(lanes):
                 a, b = strict[lane], result[lane]
                 row["tested"] += 1
@@ -250,13 +295,14 @@ def main():
     flags = ["--target=" + info["target"], "-march=" + info["march"], "-O" + info["opt"], "-ffp-contract=off"]
     args.output.mkdir(parents=True, exist_ok=False)
     rows = []
+    print(f"Exhaustive cancellation exponent pairs: {qualify_exponent_interval()}")
     for lanes in (1, 4):
         for subtract in (False, True):
             case = ("scalar" if lanes == 1 else "packed") + ("_msub" if subtract else "_madd")
             out = args.output / case
             out.mkdir()
             compiled = {p: compile_case(args.codegen, out, case, lanes, subtract, p, clang, objdump, flags)
-                        for p in ("strict", "product", "native-separate", "native-fused", "native-guarded")}
+                        for p in ("strict", "product", "native-separate", "native-fused", "native-guarded-before", "native-guarded")}
             stats = qualify(compiled, lanes, args.samples, subtract)
             for p, (_, _, metrics) in compiled.items():
                 row = dict(case=case, policy=p, **metrics, **stats.get(p, {}))

@@ -13,7 +13,7 @@ import re
 import statistics
 
 CASES = ("scalar_madd", "scalar_msub", "packed_madd", "packed_msub")
-POLICIES = ("strict", "product", "native-separate", "native-fused", "native-guarded")
+POLICIES = ("strict", "product", "native-separate", "native-fused", "native-guarded-before", "native-guarded")
 SYMBOL = re.compile(r"^\s*[0-9a-fA-F]+\s+<([^>]+)>:\s*$")
 INSN = re.compile(r"^\s*[0-9a-fA-F]+:[ \t]+([a-zA-Z][\w.]*)[ \t]*([^\n]*)")
 METRICS = ("instructions", "conditional_branches", "jumps", "calls",
@@ -108,7 +108,7 @@ def main():
                            "simd_register_insns", "stack_reference_insns"):
                 if total[metric] != prior[case, policy][metric]:
                     raise RuntimeError(f"assembly accounting differs: {case}/{policy}/{metric}")
-            if policy == "native-guarded":
+            if policy in ("native-guarded", "native-guarded-before"):
                 if total["fused_fp_arithmetic"] or not total["calls"]:
                     raise RuntimeError("guarded MAC contraction or fallback boundary differs")
                 if case.startswith("packed") and not total["packed_fp_arithmetic"]:
@@ -118,9 +118,12 @@ def main():
                 for mode in ("independent", "dependent"):
                     ns = medians[case, policy, workload, mode]
                     baseline = medians[case, "product", workload, mode]
+                    before = medians[case, "native-guarded-before", workload, mode]
                     timing.append(dict(workload=workload, mode=mode, median_ns=ns,
                                        product_median_ns=baseline,
-                                       speedup_vs_product=baseline / ns))
+                                       speedup_vs_product=baseline / ns,
+                                       previous_guard_median_ns=before,
+                                       speedup_vs_previous_guard=before / ns))
             rows.append(dict(case=case, policy=policy, text_bytes=prior[case, policy]["text_bytes"],
                              total=total, entry=symbols["entry"],
                              out_of_line={k: v for k, v in symbols.items() if k != "entry"},

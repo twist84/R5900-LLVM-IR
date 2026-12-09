@@ -8,6 +8,9 @@ namespace llvm
     // existing product-policy semantics on exponent, latch or cancellation
     // refusal. Exponent-zero payloads become signed zero. Opposite-sign
     // operands within one exponent step use the prior integer accumulation.
+    // Exponent fields are in [0, 0x7f800000]. The wrapping unsigned
+    // interval (pe - acce + 2^23) <= 2^24 is equivalent to |pe-acce| <= 2^23;
+    // no signed overflow promises or absolute-value select are needed.
     inline constexpr char k_native_mac_scalar_ir[] = R"IR(
 define internal { i32, i1 } @native_mac_try(i32 %acc, i32 %a, i32 %b, i1 %subtract, i1 %blocked) alwaysinline {
 entry:
@@ -48,11 +51,9 @@ multiply:
   %signed_product = xor i32 %pb, %sign_change
   %sign_difference = xor i32 %signed_product, %accbits
   %opposite = icmp slt i32 %sign_difference, zeroinitializer
-  %higher = icmp uge i32 %pe, %acce
-  %d1 = sub i32 %pe, %acce
-  %d2 = sub i32 %acce, %pe
-  %distance = select i1 %higher, i32 %d1, i32 %d2
-  %near = icmp ule i32 %distance, 8388608
+  %delta = sub i32 %pe, %acce
+  %biased = add i32 %delta, 8388608
+  %near = icmp ule i32 %biased, 16777216
   %cancel = and i1 %opposite, %near
   br i1 %cancel, label %reject, label %accumulate
 accumulate:
@@ -115,11 +116,9 @@ multiply:
   %signed_product = xor <4 x i32> %pb, %sign_change
   %sign_difference = xor <4 x i32> %signed_product, %accbits
   %opposite = icmp slt <4 x i32> %sign_difference, zeroinitializer
-  %higher = icmp uge <4 x i32> %pe, %acce
-  %d1 = sub <4 x i32> %pe, %acce
-  %d2 = sub <4 x i32> %acce, %pe
-  %distance = select <4 x i1> %higher, <4 x i32> %d1, <4 x i32> %d2
-  %near = icmp ule <4 x i32> %distance, <i32 8388608, i32 8388608, i32 8388608, i32 8388608>
+  %delta = sub <4 x i32> %pe, %acce
+  %biased = add <4 x i32> %delta, <i32 8388608, i32 8388608, i32 8388608, i32 8388608>
+  %near = icmp ule <4 x i32> %biased, <i32 16777216, i32 16777216, i32 16777216, i32 16777216>
   %cancel = and <4 x i1> %opposite, %near
   %cancel_mask = bitcast <4 x i1> %cancel to i4
   %any_cancel = icmp ne i4 %cancel_mask, 0

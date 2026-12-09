@@ -65,7 +65,7 @@ def main():
         for case in cases:
             policies = [r["policy"] for r in results if r["case"] == case]
             expected = (["strict", "native-normal", "native-zero"] if group == "add"
-                        else ["strict", "product", "native-separate", "native-fused", "native-guarded"]
+                        else ["strict", "product", "native-separate", "native-fused", "native-guarded-before", "native-guarded"]
                         if group == "fma" else ["strict", "native", "estimate"]
                         if case == "rsqrt" else ["strict", "native"])
             if sorted(policies) != sorted(expected):

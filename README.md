@@ -594,3 +594,19 @@ references (not proven spills), scalar/packed FP arithmetic, contraction,
 and matched medians. Next evaluate an equivalent unsigned interval test
 for cancellation distance, preserving both guard decisions and fallback
 results, and avoid broadening the approximation before retail replay.
+
+### A5.4.10b — Equivalent cancellation interval
+
+Replace the scalar and packed exponent absolute-difference sequence
+(compare, two subtractions, select, compare) with a wrapping unsigned
+subtract, add and compare. For exponent fields p and a in [0,255]*2^23,
+(p-a+2^23) modulo 2^32 <= 2^24 iff abs(p-a) <= 2^23. No overflow flags
+or floating-point changes are introduced. The sign, input exponent,
+latch, all-lane refusal, and previous product fallback remain unchanged.
+The strict implementation is unchanged; v5 token and ABI are retained.
+The differential harness restores the previous predicate in an otherwise
+identical production helper, checks all 65,536 exponent pairs and exact
+compiled admission/results/latch agreement for the existing scalar and
+packed MAC sample corpus. The native timing and per-symbol audit now
+include the before variant as a matched control. No speed improvement
+claim until the before/after assembly and timings have actually run.
