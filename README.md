@@ -454,3 +454,17 @@ checks accept scalar or packed SSE/AVX forms of the required operation,
 and print the disassembly on a mismatch. Independent experiment steps
 run after successful codegen even when a different experiment fails;
 partial evidence is retained without suppressing the failed job status.
+
+### Native arithmetic timing
+
+After numerical qualification, `tests/tools/time_native_arithmetic.py`
+recompiles the retained ADD/SUB, MADD/MSUB and SQRT/RSQRT/DIV probe IR
+with distinct pointer-only entry points, using the recorded toolchain.
+A native C++23 executable measures each candidate over normal and mixed
+raw-word samples, with independent inputs and 32-operation dependency
+chains (ACC for MAC, root operand for SQRT, numerator/left operand
+otherwise). Five rotated repeats, warmup and deterministic checksums
+cover every result and flag word. Timing includes the common call,
+operand loads, result stores and checksum; it is not isolated hardware
+instruction latency or representative retail throughput. No production
+arithmetic policy changes. Compare medians within the same workload/run.

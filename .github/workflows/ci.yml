@@ -96,6 +96,8 @@ jobs:
       - name: Compare guarded native FMA pilot
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
+      - name: Measure native arithmetic candidates
+        run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --output native-timing
       - name: Retain native FMAC comparison
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -107,6 +109,7 @@ jobs:
             native-add/
             native-root/
             native-fma/
+            native-timing/
           if-no-files-found: error
 
   elf-symbol-strides:
