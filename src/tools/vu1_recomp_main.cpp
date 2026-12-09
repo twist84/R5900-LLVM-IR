@@ -1,4 +1,5 @@
 #include "ee_vu1_ir.h"
+#include "ee_fmac_policy.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -45,6 +46,11 @@ void print_admission(const ee::s_ee_vu1_cfg_admission& a, bool supported)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--arithmetic-policy") == 0)
+    {
+        std::puts(ee::k_fmac_arithmetic_policy);
+        return 0;
+    }
     bool scalar_readiness = false;
     bool cfg_admission = false;
     uint32_t register_pilots = 0u;

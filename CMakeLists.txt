@@ -362,7 +362,7 @@ endif()
 # Full-game static recompiler: load an EE ELF, discover functions, build CFGs,
 # lift every instruction, emit per-function LLVM IR text + coverage metadata.
 if(EE_APPROXIMATE_FMAC_PRODUCT)
-    target_compile_definitions(ee_core PRIVATE EE_APPROXIMATE_FMAC_PRODUCT=1)
+    target_compile_definitions(ee_core PUBLIC EE_APPROXIMATE_FMAC_PRODUCT=1)
     message(WARNING "Experimental FMAC approximation enabled: use fresh EE/VU IR and native generations")
 endif()
 add_executable(ee_recomp

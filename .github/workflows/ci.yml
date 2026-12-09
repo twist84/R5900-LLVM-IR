@@ -47,6 +47,11 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
 
+      - name: Verify strict arithmetic identity
+        run: |
+          test "$(build/ee_recomp --arithmetic-policy)" = strict-booth-v1
+          test "$(build/vu1_recomp --arithmetic-policy)" = strict-booth-v1
+
       - name: Verify address-taken zero-delay entry recovery
         run: python3 tests/tools/test_recomp_discovery_cache.py build/ee_recomp --zero-delay-boundary
 
@@ -70,14 +75,22 @@ jobs:
       - name: Configure approximate build
         run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
       - name: Build approximate production targets and test
-        run: cmake --build build-approx --target ee_recomp ee_fmac_approximation_test --parallel 2
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_fmac_approximation_test --parallel 2
+      - name: Verify approximate arithmetic identity
+        run: |
+          test "$(build-approx/ee_recomp --arithmetic-policy)" = full-significand-product-v1
+          test "$(build-approx/vu1_recomp --arithmetic-policy)" = full-significand-product-v1
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
 
-      - name: Compare native FMAC helper code generation
+      - name: Install matched LLVM comparison tools
         run: |
-          objdump=$(command -v llvm-objdump || command -v llvm-objdump-18 || command -v llvm-objdump-19)
-          python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen --objdump "$objdump"
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18
+          clang-18 --version
+          llvm-objdump-18 --version
+      - name: Compare native FMAC helper code generation
+        run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen --clang clang-18 --cxx clang++-18 --objdump llvm-objdump-18
       - name: Retain native FMAC comparison
         uses: actions/upload-artifact@v4
         with:

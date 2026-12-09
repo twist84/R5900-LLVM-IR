@@ -365,3 +365,14 @@ builds: source-only provenance cannot distinguish changing a CMake
 definition without changing files. Explicit policy identity in the
 parent EE/VU1 generation and admission paths remains required before
 integration. No parent pin or production default has changed.
+
+Both recompiler executables expose a standalone `--arithmetic-policy`
+query. New EE function metadata includes the same `arithmetic_policy`
+field. Strict is `strict-booth-v1`; approximate is
+`full-significand-product-v1`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000014 respectively, so existing runtime
+registration rejects the opposite policy before consuming program data.
+The compiler definition propagates through ee_core to linked targets.
+Parent source/metadata verification must explicitly bind the CLI policy
+before shared IR or native admission; the parent integration is not yet
+implemented. Existing strict VU1 artifacts retain the prior discriminator.

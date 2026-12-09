@@ -1,4 +1,5 @@
 #include "ee_recomp.h"
+#include "ee_fmac_policy.h"
 #include "ee_jump_table_pilot.h"
 #include "ee_instruction.h"
 #include "ee_isa_inventory.h"
@@ -1573,6 +1574,7 @@ static bool ee_recomp_impl(const char* elf_path,
         os << "{\n";
         os << "  \"elf\": \"" << json_escape(elf_path) << "\",\n";
         os << "  \"entry_point\": \"" << u32hex(result->entry_point) << "\",\n";
+        os << "  \"arithmetic_policy\": \"" << k_fmac_arithmetic_policy << "\",\n";
         os << "  \"machine\": " << result->machine << ",\n";
         os << "  \"segment_count\": " << result->segment_count << ",\n";
         os << "  \"function_count\": " << result->function_count << ",\n";

@@ -1,4 +1,5 @@
 #include "ee_recomp.h"
+#include "ee_fmac_policy.h"
 #include "module_builder.h"
 #include <cerrno>
 #include <cstdio>
@@ -25,6 +26,7 @@ static void print_usage(const char* argv0)
         "  --jump-table-pilot  Experimental bounded JR CFG hints (fresh full output only)\n"
         "  --discovery-cache=FILE   Reuse matching full-ELF discovery for explicit entries\n"
         "  --serve-reconstruction  Persistent isolated batch session (ELF only)\n"
+        "  --arithmetic-policy  Print the compiled arithmetic policy (standalone query)\n"
         "  -h, --help          Show this help\n",
         argv0);
 }
@@ -140,6 +142,11 @@ static int serve_reconstruction(const char* elf_path, uint32_t ir_jobs)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--arithmetic-policy") == 0)
+    {
+        std::puts(ee::k_fmac_arithmetic_policy);
+        return 0;
+    }
     if (argc < 2) {
         print_usage(argv[0]);
         return 2;
