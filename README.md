@@ -369,8 +369,8 @@ integration. No parent pin or production default has changed.
 Both recompiler executables expose a standalone `--arithmetic-policy`
 query. New EE function metadata includes the same `arithmetic_policy`
 field. Strict is `strict-booth-v1`; approximate is
-`full-significand-native-root-conversion-v3`. The VU1 AOT metadata and replay ABI
-discriminators are 20 and 0x80000016 respectively, so existing runtime
+`full-significand-native-root-conversion-add-v4`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000017 respectively, so existing runtime
 registration rejects the opposite policy before consuming program data.
 The compiler definition propagates through ee_core to linked targets.
 Parent source/metadata verification must explicitly bind the CLI policy
@@ -507,3 +507,17 @@ compile the production helper text and the native timing harness includes
 all eight conversions in scalar and packed shapes. The experimental ABI
 changes again; strict output and interpreter behavior remain unchanged.
 Compiled CI and retail qualification of this integration are pending.
+
+### A5.4.7c — Guarded native ADD/SUB
+
+The experimental mode selects native binary32 ADD/SUB for guest exponents
+25 through 253, with an out-of-line strict fallback at the call site.
+COP1 and plain scalar/packed VU ADD/SUB select these helpers; MAC
+accumulation still uses strict addition. Masked packed VU ADD/SUB uses
+normal dummy operands in inactive lanes to avoid unnecessary whole-vector
+fallback; existing active masks govern result/flag publication. The strict
+mode remains unchanged. The comparison compiles actual production helper
+text, retains the zero-friendly pilot separately and asserts sign, zero,
+range flags and a one-encoding-step bound for selected normal inputs.
+Policy/ABI advance to v4/0x80000017. Candidate validation and timing are
+pending; mixed active exceptional lanes can still trigger full fallback.

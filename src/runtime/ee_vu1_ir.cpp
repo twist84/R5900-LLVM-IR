@@ -5,7 +5,7 @@
 #include "ee_vu1_aot.h"
 #include "../llvm/ee_native_root_ir.h"
 #include "../llvm/ee_native_conversion_ir.h"
-#include "../llvm/ee_cop1_add_ir.h"
+#include "../llvm/ee_native_add_ir.h"
 #include "../llvm/ee_cop1_mul_ir.h"
 #include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
@@ -201,10 +201,10 @@ public:
     {
         m_ir.clear();
         llvm::append_selected_cop1_root_ir(m_ir);
-        m_ir += llvm::k_ee_cop1_add_ir;
+        llvm::append_selected_cop1_add_ir(m_ir);
         llvm::append_selected_cop1_mul_ir(m_ir);
-        m_ir += llvm::k_vu_fmac_ir;
-        llvm::append_selected_vu_fmac4_ir(m_ir);
+        llvm::append_selected_vu_fmac_ir(m_ir);
+        llvm::append_selected_vu_fmac4_with_add_ir(m_ir);
         m_ir += llvm::k_vu_q_status_ir;
         m_ir += llvm::k_vu_fixed_ir;
         llvm::append_selected_native_conversion_ir(m_ir);
@@ -1860,9 +1860,24 @@ private:
                     active += (write_mask & (8u >> lane)) != 0u ? "i1 true" : "i1 false";
                 }
                 active += ">";
-                // Inactive lanes cannot enter the Booth correction path.
-                lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
-                    lhs + ", <4 x i32> zeroinitializer");
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+                if (kind < 2u)
+                {
+                    // Dummy normal operands prevent inactive lanes from
+                    // forcing a whole-vector strict ADD/SUB fallback.
+                    const std::string normal = "<i32 1065353216, i32 1065353216, i32 1065353216, i32 1065353216>";
+                    lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        lhs + ", <4 x i32> " + normal);
+                    rhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        rhs + ", <4 x i32> " + normal);
+                }
+                else
+#endif
+                {
+                    // Inactive lanes cannot enter the Booth correction path.
+                    lhs = operation("select <4 x i1> " + active + ", <4 x i32> " +
+                        lhs + ", <4 x i32> zeroinitializer");
+                }
             }
             const auto acc_value = mac ? acc_vector() : std::string("zeroinitializer");
             std::string latched = "zeroinitializer";

@@ -6,7 +6,7 @@ namespace ee
     // Change the approximate token when its arithmetic contract changes.
     inline constexpr char k_fmac_arithmetic_policy[] =
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        "full-significand-native-root-conversion-v3";
+        "full-significand-native-root-conversion-add-v4";
 #else
         "strict-booth-v1";
 #endif

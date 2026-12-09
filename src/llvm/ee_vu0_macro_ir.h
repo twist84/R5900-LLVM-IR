@@ -568,6 +568,22 @@ fail:
         }
         ir.replace(position, old_call.size(), new_call);
     }
+    const std::string inactive =
+        "  %safe_a = select <4 x i1> %active, <4 x i32> %av, <4 x i32> zeroinitializer\n"
+        "  %safe_b = select <4 x i1> %active, <4 x i32> %rhs, <4 x i32> zeroinitializer\n";
+    const std::string normal =
+        "  %plain_add = icmp ult i32 %kind, 2\n"
+        "  %inactive_value = select i1 %plain_add, <4 x i32> "
+        "<i32 1065353216, i32 1065353216, i32 1065353216, i32 1065353216>, "
+        "<4 x i32> zeroinitializer\n"
+        "  %safe_a = select <4 x i1> %active, <4 x i32> %av, <4 x i32> %inactive_value\n"
+        "  %safe_b = select <4 x i1> %active, <4 x i32> %rhs, <4 x i32> %inactive_value\n";
+    const auto inactive_pos = ir.find(inactive);
+    if (inactive_pos == std::string::npos)
+    {
+        throw std::logic_error("missing VU0 inactive lane template");
+    }
+    ir.replace(inactive_pos, inactive.size(), normal);
     append_selected_native_conversion_ir(ir);
 #endif
     return ir;

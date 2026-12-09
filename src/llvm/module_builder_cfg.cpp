@@ -1,7 +1,7 @@
 #include "module_builder.h"
 #include "ee_opcode.h"
 #include "ee_native_root_ir.h"
-#include "ee_cop1_add_ir.h"
+#include "ee_native_add_ir.h"
 #include "ee_cop1_mul_ir.h"
 #include "ee_fmac_approx_ir.h"
 #include "ee_vu_fmac_ir.h"
@@ -637,8 +637,8 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
         m_out.find("call i32 @ee_vu0_ir_misc(") != std::string::npos)
     {
         append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
-        m_out += k_vu_fmac_ir;
-        append_selected_vu_fmac4_ir(m_out);
+        append_selected_vu_fmac_ir(m_out);
+        append_selected_vu_fmac4_with_add_ir(m_out);
         m_out += k_vu_q_status_ir;
         m_out += k_vu_fixed_ir;
     }
@@ -652,9 +652,10 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
     {
         m_out += k_ee_cop1_mac_ir;
     }
-    if (m_out.find("@ee_cop1_add_bits(") != std::string::npos)
+    if (m_out.find("@ee_cop1_add_bits(") != std::string::npos ||
+        m_out.find("@ee_native_add_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_add_ir;
+        append_selected_cop1_add_ir(m_out);
     }
     if (m_out.find("@ee_cop1_mul_bits(") != std::string::npos)
     {
@@ -1010,8 +1011,8 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
         m_out.find("call i32 @ee_vu0_ir_misc(") != std::string::npos)
     {
         append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
-        m_out += k_vu_fmac_ir;
-        append_selected_vu_fmac4_ir(m_out);
+        append_selected_vu_fmac_ir(m_out);
+        append_selected_vu_fmac4_with_add_ir(m_out);
         m_out += k_vu_q_status_ir;
         m_out += k_vu_fixed_ir;
     }
@@ -1025,9 +1026,10 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
     {
         m_out += k_ee_cop1_mac_ir;
     }
-    if (m_out.find("@ee_cop1_add_bits(") != std::string::npos)
+    if (m_out.find("@ee_cop1_add_bits(") != std::string::npos ||
+        m_out.find("@ee_native_add_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_add_ir;
+        append_selected_cop1_add_ir(m_out);
     }
     if (m_out.find("@ee_cop1_mul_bits(") != std::string::npos)
     {

@@ -1,8 +1,4 @@
-"""Development-only A5.4.3 native scalar/packed ADD/SUB experiment.
-
-Compare strict integer lowering to guarded host binary32 arithmetic. The
-pilot is not selected by the recompiler or any production arithmetic policy.
-"""
+"""Compare the selected native ADD/SUB helpers and zero-friendly pilot."""
 import argparse
 import ctypes
 import json
@@ -11,7 +7,7 @@ import random
 import re
 import sys
 
-from compare_fmac_codegen import object_metrics, run, recorded_tools
+from compare_fmac_codegen import ROOT, object_metrics, run, recorded_tools
 
 
 def shape(lanes):
@@ -22,6 +18,25 @@ def shape(lanes):
 def constant(value, lanes):
     return str(value) if lanes == 1 else "<" + ", ".join(
         f"i32 {value}" for _ in range(lanes)) + ">"
+
+
+def production_native_add(lanes, subtract):
+    source = (ROOT / "src/llvm/ee_native_add_ir.h").read_text()
+    name = "k_ee_native_add_ir" if lanes == 1 else "k_vu_native_add4_ir"
+    marker = name + '[] = R"IR('
+    if source.count(marker) != 1:
+        raise RuntimeError("production native ADD/SUB helper differs")
+    body = source.split(marker, 1)[1].split(')IR"', 1)[0]
+    word, flag, _ = shape(lanes)
+    aggregate = "{ " + ", ".join((word, flag, flag)) + " }"
+    helper = "ee_native_add_bits" if lanes == 1 else "vu_native_add4"
+    boolean = "true" if subtract else "false"
+    return body + f"""
+define internal {aggregate} @native_add({word} %a, {word} %b) alwaysinline {{
+  %r = call {aggregate} @{helper}({word} %a, {word} %b, i1 {boolean})
+  ret {aggregate} %r
+}}
+"""
 
 
 def guard_native_add(helpers, lanes, subtract, zero_friendly):
@@ -100,8 +115,10 @@ def probe(lanes, subtract, native):
 
 def compile_probe(helpers, lanes, subtract, policy, directory, clang, objdump, flags):
     native = policy != "strict"
-    if native:
-        helpers = guard_native_add(helpers, lanes, subtract, policy == "native-zero")
+    if policy == "native-normal":
+        helpers += production_native_add(lanes, subtract)
+    elif policy == "native-zero":
+        helpers = guard_native_add(helpers, lanes, subtract, True)
     ir = directory / (policy + ".ll")
     ir.write_text(helpers + "\n" + probe(lanes, subtract, native), encoding="utf-8")
     obj = ir.with_suffix(".o")
@@ -137,6 +154,18 @@ def inputs(count, lanes):
     for a in edge:
         for b in edge:
             yield [a] * lanes, [b] * lanes
+    # Cancellation at the lower admission edge, adjacent exponent
+    # boundaries, large alignment gaps, and rounding ties.
+    for exponent in (25, 26, 126, 127, 252, 253):
+        for gap in (0, 1, 2, 3, 23, 24, 25):
+            if exponent - gap < 25:
+                continue
+            for x in (0, 1, 2, 0x7ffffe, 0x7fffff):
+                for y in (0, 1, 2, 0x7ffffe, 0x7fffff):
+                    a = (exponent << 23) | x
+                    b = ((exponent - gap) << 23) | y
+                    for sign in (0, 0x80000000):
+                        yield [a] * lanes, [b | sign] * lanes
     for i in range(count):
         a, b = [], []
         for lane in range(lanes):
@@ -181,9 +210,13 @@ def qualify(compiled, lanes, count):
                 if admitted and (candidate[lanes + lane] or candidate[2 * lanes + lane]
                                  or flag_changed):
                     raise RuntimeError("admitted range flag differs")
+                delta = abs((x & 0x7fffffff) - (y & 0x7fffffff))
                 row["max_magnitude_encoding_steps"] = max(
-                    row["max_magnitude_encoding_steps"],
-                    abs((x & 0x7fffffff) - (y & 0x7fffffff)))
+                    row["max_magnitude_encoding_steps"], delta)
+                if policy == "native-normal" and admitted and (
+                        delta > 1 or (x ^ y) & 0x80000000 or
+                        (x & 0x7fffffff == 0) != (y & 0x7fffffff == 0)):
+                    raise RuntimeError(f"selected native ADD/SUB differs: {a!r} {b!r}: {x:08x} -> {y:08x}")
     return stats
 
 

@@ -16,7 +16,7 @@ namespace ee
 // for the approximate arithmetic contract so the existing native admission
 // and replay checks reject cross-policy artifacts without changing layout.
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-inline constexpr uint32_t k_vu1_aot_abi = 0x80000016u;
+inline constexpr uint32_t k_vu1_aot_abi = 0x80000017u;
 #else
 inline constexpr uint32_t k_vu1_aot_abi = 20u;
 #endif

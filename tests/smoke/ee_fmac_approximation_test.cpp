@@ -1,6 +1,7 @@
 #include "ee_fmac_approx_ir.h"
 #include "ee_native_root_ir.h"
 #include "ee_native_conversion_ir.h"
+#include "ee_native_add_ir.h"
 #include "ee_vu0_macro_ir.h"
 #include "ee_vu_fmac_fp.h"
 #include "ee_vu1_aot.h"
@@ -63,7 +64,7 @@ namespace
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
         static constexpr std::uint32_t opposite = 20u;
 #else
-        static constexpr std::uint32_t opposite = 0x80000016u;
+        static constexpr std::uint32_t opposite = 0x80000017u;
 #endif
         return &opposite;
     }
@@ -76,9 +77,9 @@ namespace
     void test_policy_admission()
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        require(ee::k_vu1_aot_abi == 0x80000016u, "approximate ABI differs");
+        require(ee::k_vu1_aot_abi == 0x80000017u, "approximate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
-            "full-significand-native-root-conversion-v3", "approximate policy differs");
+            "full-significand-native-root-conversion-add-v4", "approximate policy differs");
 #else
         require(ee::k_vu1_aot_abi == 20u, "strict ABI changed");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
@@ -98,6 +99,17 @@ namespace
         require(!backend.register_table(&table, &error), "opposite policy admitted");
         require(error == "VU1 AOT ABI mismatch", "wrong admission rejection");
         require(backend.program_count() == 0u, "opposite policy published");
+        const ee::s_vu1_aot_exports conversion_exports{
+            []() -> const std::uint32_t*
+            {
+                static constexpr std::uint32_t previous = 0x80000016u;
+                return &previous;
+            }, unexpected_code, unexpected_entry, nullptr
+        };
+        const ee::s_vu1_aot_table conversion_table{ee::k_vu1_aot_table_version, 1u, &conversion_exports};
+        require(!backend.register_table(&conversion_table, &error) &&
+            error == "VU1 AOT ABI mismatch" && backend.program_count() == 0u,
+            "previous conversion ABI admitted");
         const ee::s_vu1_aot_exports root_exports{
             []() -> const std::uint32_t*
             {
@@ -176,6 +188,27 @@ namespace
         require(vu0.find("call <4 x i32> @ee_vu0_ir_from_fixed4(") != vu0.npos &&
             vu0.find("call <4 x i32> @ee_vu0_ir_to_fixed4(") != vu0.npos &&
             vu0.find("@native_vu_") == vu0.npos, "strict VU0 conversion changed");
+#endif
+        selected.clear();
+        llvm::append_selected_cop1_add_ir(selected);
+        std::string selected_scalar, selected_packed;
+        llvm::append_selected_vu_fmac_ir(selected_scalar);
+        llvm::append_selected_vu_fmac4_with_add_ir(selected_packed);
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(std::string_view(llvm::selected_cop1_add_name()) == "ee_native_add_bits" &&
+            selected.find("fadd float") != selected.npos &&
+            selected.find("fsub float") != selected.npos &&
+            selected_scalar.find("%sum = call { i32, i1, i1 } @ee_native_add_bits(") != selected_scalar.npos &&
+            selected_scalar.find("%acc_sum = call { i32, i1, i1 } @ee_cop1_add_bits(") != selected_scalar.npos &&
+            selected_packed.find("fadd <4 x float>") != selected_packed.npos &&
+            selected_packed.find("%acc_sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(") != selected_packed.npos &&
+            vu0.find("%inactive_value = select i1 %plain_add") != vu0.npos,
+            "native ADD/SUB selection or strict MAC differs");
+#else
+        require(std::string_view(llvm::selected_cop1_add_name()) == "ee_cop1_add_bits" &&
+            selected == llvm::k_ee_cop1_add_ir && selected_scalar == llvm::k_vu_fmac_ir &&
+            selected_packed == llvm::k_vu_fmac4_ir &&
+            vu0.find("%inactive_value") == vu0.npos, "strict ADD/SUB default changed");
 #endif
         std::uint64_t differences = 0;
         std::uint64_t range_differences = 0;
