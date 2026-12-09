@@ -156,7 +156,7 @@ def inputs(count, lanes):
 def qualify(compiled, lanes, count):
     words = ctypes.c_uint32 * lanes
     outputs = ctypes.c_uint32 * (3 * lanes)
-    stats = {p: dict(calls=0, eligible_calls=0, changed_lanes=0,
+    stats = {p: dict(sample_calls=0, eligible_calls=0, changed_lanes=0,
                      sign_changed=0, flag_changed=0, max_magnitude_encoding_steps=0)
              for p in compiled if p != "strict"}
     for a, b in inputs(count, lanes):
@@ -167,7 +167,7 @@ def qualify(compiled, lanes, count):
             candidate = outputs()
             compiled[policy][1](candidate, aa, bb)
             admitted = all(eligible(x, policy == "native-zero") for x in a + b)
-            row["calls"] += 1
+            row["sample_calls"] += 1
             row["eligible_calls"] += admitted
             if not admitted and list(candidate) != list(strict):
                 raise RuntimeError("strict fallback differs")
