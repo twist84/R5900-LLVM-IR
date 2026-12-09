@@ -320,3 +320,21 @@ Run `python tools/run_ps2autotests.py --list` to enumerate the pinned 55 origina
 ## Continuous integration
 
 This repository runs a standalone compilation check. The [parent repository's Actions](https://github.com/twist84/MIPS-To-LLVM-IR-To-C/actions) own full CTest, DMA, WebGPU, original ELF transcripts, OpenPS2BIOS, hardware timing, and PCSX2 differential validation. The local tests and tools remain available for standalone developer runs.
+
+### A5.4.1 — Experimental FMAC product approximation
+
+The default remains the strict generated arithmetic. Configure a separate
+build with `-DEE_APPROXIMATE_FMAC_PRODUCT=ON` to emit full significand
+integer multiplication for scalar COP1/VU and packed VU arithmetic,
+omitting the asymmetric truncated Booth correction and its branch.
+PS2 exponent interpretation, signed zero, saturation and non-fused MAC
+structure remain; individual rounded results can differ and at a range
+boundary even a flag can differ. MAC cancellation may amplify the error.
+Do not infer game accuracy or speed from the isolated product bound.
+No global fast-math or fused accumulation. Generate fresh EE/VU IR,
+native objects, and caches; do not reuse strict artifacts. Interpreter
+reference remains strict. This is an experimental source-lowering mode,
+not enabled in the normal parent pipeline. The initial unit test checks
+selection and arithmetic bounds using random and directed edge inputs;
+actual LLVM code generation, native size/timing, ps2autotests and retail
+validation remain required before adoption. 

@@ -3,6 +3,7 @@
 #include "ee_cop1_rsqrt_ir.h"
 #include "ee_cop1_add_ir.h"
 #include "ee_cop1_mul_ir.h"
+#include "ee_fmac_approx_ir.h"
 #include "ee_vu_fmac_ir.h"
 #include "../runtime/ee_vu_fmac4_ir.h"
 #include "ee_vu0_macro_ir.h"
@@ -637,7 +638,7 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
     {
         append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
         m_out += k_vu_fmac_ir;
-        m_out += k_vu_fmac4_ir;
+        append_selected_vu_fmac4_ir(m_out);
         m_out += k_vu_q_status_ir;
         m_out += k_vu_fixed_ir;
     }
@@ -657,7 +658,7 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
     }
     if (m_out.find("@ee_cop1_mul_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_mul_ir;
+        append_selected_cop1_mul_ir(m_out);
     }
     m_ctx.ir(optimize_ir(m_out, m_opt_level));
   }
@@ -1010,7 +1011,7 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
     {
         append_vu0_macro_ir(m_out, (m_execution_pilots & 2u) != 0u);
         m_out += k_vu_fmac_ir;
-        m_out += k_vu_fmac4_ir;
+        append_selected_vu_fmac4_ir(m_out);
         m_out += k_vu_q_status_ir;
         m_out += k_vu_fixed_ir;
     }
@@ -1030,7 +1031,7 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
     }
     if (m_out.find("@ee_cop1_mul_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_mul_ir;
+        append_selected_cop1_mul_ir(m_out);
     }
     m_ctx.ir(optimize_ir(m_out, m_opt_level));
 }

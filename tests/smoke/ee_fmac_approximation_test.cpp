@@ -1,0 +1,153 @@
+#include "ee_fmac_approx_ir.h"
+#include "ee_vu_fmac_fp.h"
+
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace
+{
+    using ee::vu_fmac_fp::s_fmac_result;
+
+    void require(bool value, const char* message)
+    {
+        if (!value)
+        {
+            throw std::runtime_error(message);
+        }
+    }
+
+    s_fmac_result approximate(std::uint32_t a, std::uint32_t b)
+    {
+        const int ea = static_cast<int>((a >> 23u) & 255u);
+        const int eb = static_cast<int>((b >> 23u) & 255u);
+        const auto sign = (a ^ b) & 0x80000000u;
+        if (ea == 0 || eb == 0)
+        {
+            return {sign, false, false};
+        }
+        const auto ma = (a & 0x7fffffu) | 0x800000u;
+        const auto mb = (b & 0x7fffffu) | 0x800000u;
+        const auto product = static_cast<std::uint64_t>(ma) * mb;
+        const bool wide = (product >> 47u) != 0;
+        const int exponent = ea + eb - 127 + static_cast<int>(wide);
+        if (exponent > 255)
+        {
+            return {sign | 0x7fffffffu, true, false};
+        }
+        if (exponent <= 0)
+        {
+            return {sign, false, true};
+        }
+        const auto fraction = static_cast<std::uint32_t>(product >> (wide ? 24u : 23u)) & 0x7fffffu;
+        return {sign | (static_cast<std::uint32_t>(exponent) << 23u) | fraction, false, false};
+    }
+
+    std::uint32_t next(std::uint32_t& seed)
+    {
+        seed ^= seed << 13u;
+        seed ^= seed >> 17u;
+        seed ^= seed << 5u;
+        return seed;
+    }
+
+    void test()
+    {
+        const auto scalar = llvm::approximate_cop1_mul_ir();
+        const auto packed = llvm::approximate_vu_fmac4_ir();
+        require(scalar.find("call i64 @ee_cop1_mul_correct(") == scalar.npos &&
+            packed.find("call <4 x i64> @vu_mul_correct4(") == packed.npos &&
+            scalar.find("%product = or i64 %full, 0") != scalar.npos &&
+            packed.find("%product = or <4 x i64> %full, zeroinitializer") != packed.npos,
+            "approximate IR retains the correction branch");
+        std::string selected;
+        llvm::append_selected_cop1_mul_ir(selected);
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(selected == scalar, "approximate mode not selected");
+#else
+        require(selected == llvm::k_ee_cop1_mul_ir, "strict default changed");
+#endif
+        std::uint64_t differences = 0;
+        std::uint64_t range_differences = 0;
+        std::uint64_t tested = 0;
+        const auto compare = [&](std::uint32_t a, std::uint32_t b)
+        {
+            const auto exact = ee::vu_fmac_fp::mul(a, b);
+            const auto fast = approximate(a, b);
+            ++tested;
+            require(((exact.m_bits ^ fast.m_bits) & 0x80000000u) == 0u, "product sign differs");
+            if (exact.m_bits != fast.m_bits)
+            {
+                ++differences;
+            }
+            if (exact.m_overflow != fast.m_overflow || exact.m_underflow != fast.m_underflow)
+            {
+                ++range_differences;
+                // Only a normalization-boundary rounding difference may
+                // alter the range classification; report, never hide it.
+                const int ea = static_cast<int>((a >> 23u) & 255u);
+                const int eb = static_cast<int>((b >> 23u) & 255u);
+                require(ea + eb == 127 || ea + eb == 382, "unexpected range difference");
+            }
+            else if (!exact.m_overflow && !exact.m_underflow)
+            {
+                const auto left = exact.m_bits & 0x7fffffffu;
+                const auto right = fast.m_bits & 0x7fffffffu;
+                require(right >= left && right - left <= 1u, "product differs by more than one encoding step");
+            }
+        };
+        const std::array<std::uint32_t, 12> edges{0u, 1u, 0x80000000u, 0x007fffffu,
+            0x00800000u, 0x00800001u, 0x3f800000u, 0x3f800001u, 0x7f7fffffu,
+            0x7f800000u, 0x7fffffffu, 0xffffffffu};
+        for (const auto a : edges)
+        {
+            for (const auto b : edges)
+            {
+                compare(a, b);
+            }
+        }
+        std::uint32_t seed = 5900u;
+        for (std::size_t i = 0; i < 1000000u; ++i)
+        {
+            const auto a = next(seed);
+            const auto b = next(seed);
+            compare(a, b);
+            compare((a & 0x807fffffu) | 0x3f800000u, (b & 0x807fffffu) | 0x3f800000u);
+        }
+        // Deliberately exercise normalization thresholds at both range
+        // boundaries, rather than expecting uniform random inputs to hit them.
+        for (std::uint32_t ma = 0x800001u; ma < 0x1000000u; ma += 127u)
+        {
+            const auto mb = static_cast<std::uint32_t>((1ull << 47u) / ma);
+            if (mb >= 0x800000u && mb < 0xffffffu)
+            {
+                for (const std::uint32_t delta : {0u, 1u})
+                {
+                    compare((63u << 23u) | (ma & 0x7fffffu),
+                        (64u << 23u) | ((mb + delta) & 0x7fffffu));
+                    compare((191u << 23u) | (ma & 0x7fffffu),
+                        (191u << 23u) | ((mb + delta) & 0x7fffffu));
+                }
+            }
+        }
+        require(differences > 0u, "test did not exercise approximation");
+        std::cout << "FMAC product observation: tested=" << tested << " changed=" << differences
+            << " range_changed=" << range_differences << '\n';
+    }
+}
+
+int main()
+{
+    try
+    {
+        test();
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

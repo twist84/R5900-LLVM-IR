@@ -6,6 +6,7 @@
 #include "../llvm/ee_cop1_rsqrt_ir.h"
 #include "../llvm/ee_cop1_add_ir.h"
 #include "../llvm/ee_cop1_mul_ir.h"
+#include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
@@ -199,9 +200,9 @@ public:
     {
         m_ir = llvm::k_ee_cop1_rsqrt_ir;
         m_ir += llvm::k_ee_cop1_add_ir;
-        m_ir += llvm::k_ee_cop1_mul_ir;
+        llvm::append_selected_cop1_mul_ir(m_ir);
         m_ir += llvm::k_vu_fmac_ir;
-        m_ir += llvm::k_vu_fmac4_ir;
+        llvm::append_selected_vu_fmac4_ir(m_ir);
         m_ir += llvm::k_vu_q_status_ir;
         m_ir += llvm::k_vu_fixed_ir;
         m_ir += vu1_ir_detail::k_fp_ir;

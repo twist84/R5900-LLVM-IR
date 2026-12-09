@@ -60,6 +60,8 @@ endif()
 
 include_directories(include include/ee src/llvm src/lift src/runtime)
 
+option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: omit hardware Booth product correction in emitted EE/VU IR" OFF)
+
 add_library(ee_core STATIC
     src/ee/decoder.cpp
     src/ee/opcode_tables.cpp
@@ -268,6 +270,12 @@ if(BUILD_TESTING)
     target_link_libraries(ee_vu0_runtime_test PRIVATE ee_core)
 
     # Authentic SDBZ US COP2 matrix macro and VU0 FMAC regression.
+    add_executable(ee_fmac_approximation_test ${R5900_TESTS_DIR}/smoke/ee_fmac_approximation_test.cpp)
+    if(EE_APPROXIMATE_FMAC_PRODUCT)
+        target_compile_definitions(ee_fmac_approximation_test PRIVATE EE_APPROXIMATE_FMAC_PRODUCT=1)
+    endif()
+    add_test(NAME ee_fmac_approximation COMMAND ee_fmac_approximation_test)
+
     add_executable(ee_vu0_macro_fmac_test ${R5900_TESTS_DIR}/smoke/vu0_macro_fmac_test.cpp)
     target_link_libraries(ee_vu0_macro_fmac_test PRIVATE ee_core)
 
@@ -353,6 +361,10 @@ if(BUILD_TESTING)
 endif()
 # Full-game static recompiler: load an EE ELF, discover functions, build CFGs,
 # lift every instruction, emit per-function LLVM IR text + coverage metadata.
+if(EE_APPROXIMATE_FMAC_PRODUCT)
+    target_compile_definitions(ee_core PRIVATE EE_APPROXIMATE_FMAC_PRODUCT=1)
+    message(WARNING "Experimental FMAC approximation enabled: use fresh EE/VU IR and native generations")
+endif()
 add_executable(ee_recomp
     src/tools/ee_recomp_main.cpp
     src/ee/ee_recomp.cpp

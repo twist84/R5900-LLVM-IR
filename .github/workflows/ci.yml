@@ -56,8 +56,24 @@ jobs:
       - name: Verify COP0 guest write effects
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON
-          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test --parallel 2
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb)$'
+          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test --parallel 2
+          ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation)
+
+  elf-symbol-strides:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure focused loader test
+        run: cmake -S tests/elf -B build-elf -DCMAKE_BUILD_TYPE=Release
+      - name: Build focused loader test
+        run: cmake --build build-elf --config Release --parallel 2
+      - name: Test ELF symbol strides
+        run: ctest --test-dir build-elf -C Release --verbose --output-on-failure --no-tests=error
+
 
   elf-symbol-strides:
     strategy:
