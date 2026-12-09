@@ -547,3 +547,13 @@ closure and compares admission, fallback and range flags with the prior
 product-policy helper. This qualifies emission and arithmetic, not a
 full guest runtime or retail replay. No additional arithmetic change or
 ABI revision; parent cache compatibility and retail testing remain open.
+
+### A5.4.9b — Runner arithmetic identity
+
+The game runner supports the same standalone `--arithmetic-policy` query
+as both translators. A supplied `PS2_EE_ARITHMETIC_POLICY` must exactly
+match the compiled runner before any guest initialization or library
+admission. An absent value preserves legacy invocation behavior. Standalone
+strict and approximate CI query all three actual binaries and exercise
+early rejection of the opposite runner policy. The existing VU1 AOT ABI
+admission remains mandatory and unchanged.

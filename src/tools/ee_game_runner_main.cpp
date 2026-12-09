@@ -5,6 +5,7 @@
 #include "ee_runner_boot_image.h"
 #include "ee_runner_host_file.h"
 #include "ee_runtime.h"
+#include "ee_fmac_policy.h"
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
 #include "ee_native_successor_links.h"
@@ -855,6 +856,20 @@ uint32_t kernel_remove_interrupt_handler(
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--arithmetic-policy") == 0)
+    {
+        std::puts(ee::k_fmac_arithmetic_policy);
+        return 0;
+    }
+    std::string arithmetic_identity_environment;
+    const char* expected_arithmetic_identity = read_host_environment(
+        "PS2_EE_ARITHMETIC_POLICY", &arithmetic_identity_environment);
+    if (expected_arithmetic_identity != nullptr &&
+        std::strcmp(expected_arithmetic_identity, ee::k_fmac_arithmetic_policy) != 0)
+    {
+        std::fprintf(stderr, "EE arithmetic policy differs from selected runner\n");
+        return 2;
+    }
     std::string vu1_identity_environment;
     const char* expected_vu1_identity = read_host_environment(
         "PS2_VU1_STATIC_IDENTITY", &vu1_identity_environment);
