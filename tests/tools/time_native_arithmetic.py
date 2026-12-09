@@ -13,6 +13,8 @@ GROUPS = {
     "add": ("scalar_add", "scalar_sub", "packed_add", "packed_sub"),
     "root": ("sqrt", "rsqrt", "div"),
     "fma": ("scalar_madd", "scalar_msub", "packed_madd", "packed_msub"),
+    "conversion": tuple(f"{shape}_{op}{fraction}" for shape in ("scalar", "packed")
+                        for op in ("ftoi", "itof") for fraction in (0, 4, 12, 15)),
 }
 
 
@@ -26,6 +28,7 @@ def adapt(src, group, symbol):
     src = src.replace("define void @timed_probe(", "define internal void @timed_probe(", 1)
     body = {
         "add": "  call void @timed_probe(ptr %out, ptr %a, ptr %b)\n",
+        "conversion": "  call void @timed_probe(ptr %out, ptr %a)\n",
         "fma": "  call void @timed_probe(ptr %out, ptr %acc, ptr %a, ptr %b)\n",
         "root": "  %av = load i32, ptr %a, align 4\n"
                 "  %bv = load i32, ptr %b, align 4\n"
@@ -68,7 +71,7 @@ def main():
             if sorted(policies) != sorted(expected):
                 raise RuntimeError(f"incomplete qualification for {case}")
             lanes = 4 if case.startswith("packed") else 1
-            fields = {"root": 1, "add": 3, "fma": 4}[group]
+            fields = {"root": 1, "add": 3, "fma": 4, "conversion": 1}[group]
             for policy in expected:
                 symbol = "timed_" + case + "_" + policy.replace("-", "_")
                 ir = out / (symbol + ".ll")

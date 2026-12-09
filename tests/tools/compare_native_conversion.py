@@ -7,7 +7,7 @@ import random
 import re
 
 from compare_fmac_codegen import ROOT, object_metrics, recorded_tools, run
-from compare_native_add import shape, constant
+from compare_native_add import shape
 
 FRACTIONS = (0, 4, 12, 15)
 
@@ -21,43 +21,12 @@ def strict_helpers():
             source.split(marker, 1)[1].split(')IR"', 1)[0])
 
 
-def native_helper(lanes, fraction, to_fixed):
-    word, flag, fp = shape(lanes)
-    c = lambda v: constant(v, lanes)
-    lines = [f"define internal {word} @convert({word} %x) alwaysinline {{", "entry:"]
-    if to_fixed:
-        # Only pass safe, normal, representable inputs to fptosi.
-        # All others are classified using guest exponent/sign bits.
-        lines += [
-            f"  %shift = lshr {word} %x, {c(23)}",
-            f"  %exp = and {word} %shift, {c(255)}",
-            f"  %e = add {word} %exp, {c(fraction)}",
-            f"  %denormal = icmp eq {word} %exp, zeroinitializer",
-            f"  %small = icmp ult {word} %e, {c(127)}",
-            f"  %zero = or {flag} %denormal, %small",
-            f"  %large = icmp uge {word} %e, {c(158)}",
-            f"  %invalid = or {flag} %zero, %large",
-            f"  %negative = icmp slt {word} %x, zeroinitializer",
-            f"  %limit = select {flag} %negative, {word} {c(-2147483648)}, {word} {c(2147483647)}",
-            f"  %scaled = add {word} %x, {c(fraction << 23)}",
-            f"  %safe = select {flag} %invalid, {word} zeroinitializer, {word} %scaled",
-            f"  %float = bitcast {word} %safe to {fp}",
-            f"  %integer = fptosi {fp} %float to {word}",
-            f"  %saturated = select {flag} %large, {word} %limit, {word} %integer",
-            f"  %result = select {flag} %zero, {word} zeroinitializer, {word} %saturated",
-        ]
-    else:
-        # Ordinary round-to-nearest host conversion, not guest truncation.
-        # All signed i32 inputs remain representable finite values after scaling.
-        # A power-of-two exponent adjustment is exact and avoids another FP op.
-        lines += [
-            f"  %float = sitofp {word} %x to {fp}",
-            f"  %bits = bitcast {fp} %float to {word}",
-            f"  %scaled = sub {word} %bits, {c(fraction << 23)}",
-            f"  %zero = icmp eq {word} %x, zeroinitializer",
-            f"  %result = select {flag} %zero, {word} zeroinitializer, {word} %scaled",
-        ]
-    return "\n".join(lines + [f"  ret {word} %result", "}", ""])
+def native_helpers():
+    source = (ROOT / "src/llvm/ee_native_conversion_ir.h").read_text()
+    marker = 'k_ee_native_conversion_ir[] = R"IR('
+    if source.count(marker) != 1:
+        raise RuntimeError("native conversion helper definition differs")
+    return source.split(marker, 1)[1].split(')IR"', 1)[0]
 
 
 def probe(lanes, fraction, to_fixed, native):
@@ -66,7 +35,8 @@ def probe(lanes, fraction, to_fixed, native):
     lines = ["define void @probe(ptr %out, ptr %in) {", "entry:",
              f"  %x = load {word}, ptr %in, align 4"]
     if native:
-        lines += [f"  %result = call {word} @convert({word} %x)"]
+        suffix = "4" if lanes == 4 else ""
+        lines += [f"  %result = call {word} @native_{helper}{suffix}({word} %x, i32 {fraction})"]
     elif lanes == 1:
         lines += [f"  %result = call i32 @{helper}(i32 %x, i32 {fraction})"]
     else:
@@ -85,7 +55,7 @@ def probe(lanes, fraction, to_fixed, native):
 def compile_probe(helpers, lanes, fraction, to_fixed, policy, directory, clang, objdump, flags):
     native = policy == "native"
     ir = directory / (policy + ".ll")
-    ir.write_text(helpers + (native_helper(lanes, fraction, to_fixed) if native else "") +
+    ir.write_text(helpers + (native_helpers() if native else "") +
                   probe(lanes, fraction, to_fixed, native), encoding="utf-8")
     obj = ir.with_suffix(".o")
     run([clang, *flags, "-fPIC", "-x", "ir", "-c", ir, "-o", obj])

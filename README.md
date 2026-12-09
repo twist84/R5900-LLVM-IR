@@ -369,8 +369,8 @@ integration. No parent pin or production default has changed.
 Both recompiler executables expose a standalone `--arithmetic-policy`
 query. New EE function metadata includes the same `arithmetic_policy`
 field. Strict is `strict-booth-v1`; approximate is
-`full-significand-native-root-v2`. The VU1 AOT metadata and replay ABI
-discriminators are 20 and 0x80000015 respectively, so existing runtime
+`full-significand-native-root-conversion-v3`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000016 respectively, so existing runtime
 registration rejects the opposite policy before consuming program data.
 The compiler definition propagates through ee_core to linked targets.
 Parent source/metadata verification must explicitly bind the CLI policy
@@ -495,3 +495,15 @@ status logic, Q scheduling, or interpreter changes. Ordinary masked
 host FP exceptions and RNE are assumed. The experimental policy token
 and VU1 ABI change to invalidate earlier approximate generations;
 parent cache admission and retail validation are still required.
+
+### A5.4.7b — Opt-in production VU conversions
+
+The experimental policy selects shared native scalar and packed FTOI/ITOF
+helpers. VU0 retains its existing vector destination-mask commit; VU1
+uses a packed helper for multi-lane conversions and a scalar helper for
+single-lane conversions, retaining staged writeback. FTOI classifies zero
+and saturation before fptosi; ITOF accepts native rounding. The probes
+compile the production helper text and the native timing harness includes
+all eight conversions in scalar and packed shapes. The experimental ABI
+changes again; strict output and interpreter behavior remain unchanged.
+Compiled CI and retail qualification of this integration are pending.
