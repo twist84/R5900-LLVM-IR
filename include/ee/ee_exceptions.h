@@ -167,7 +167,7 @@ uint32_t ee_check_interrupts(s_ee_cpu_state* cpu,
                              uint32_t pc,
                              uint32_t in_bd_slot);
 
-// Advance COP0 Count by `cycles`. If Count wraps past Compare, assert IP7.
+// Advance COP0 Count by `cycles`; latch IP7 on positive-increment equality.
 void ee_timer_tick(s_ee_cpu_state* cpu, uint32_t cycles);
 
 #ifdef __cplusplus

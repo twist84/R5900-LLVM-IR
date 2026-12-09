@@ -472,6 +472,26 @@ int main()
           cpu.m_cop0[ee::COP0_Count] == 6u,
           "Compare write acknowledges even when Count equals Compare");
 
+    // Starting equal must not match until the next full 32-bit wrap.
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 5u &&
+          cpu.m_cop0[ee::COP0_Cause] == k_other_cause,
+          "maximum interval stops one cycle before equal Compare");
+    ee::ee_timer_tick(&cpu, 1u);
+    check(cpu.m_cop0[ee::COP0_Count] == 6u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "final increment reaches Compare and sets IP7");
+    ee::ee_timer_tick(&cpu, 0u);
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 5u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "zero and maximum intervals preserve pending IP7");
+    ee::ee_cop0_write(&cpu, ee::COP0_Compare, 4u);
+    ee::ee_timer_tick(&cpu, 0xffffffffu);
+    check(cpu.m_cop0[ee::COP0_Count] == 4u &&
+          cpu.m_cop0[ee::COP0_Cause] == (k_other_cause | k_timer_ip),
+          "maximum interval reaches a distinct Compare through wrap");
+
     const ee::s_ee_cpu_state before_invalid = cpu;
     ee::ee_cop0_write(&cpu, 32u, 0xffffffffu);
     ee::ee_cop0_write(&cpu, 0xffffffffu, 0xffffffffu);
