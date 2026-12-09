@@ -1,5 +1,7 @@
 #include "ee_fmac_approx_ir.h"
 #include "ee_vu_fmac_fp.h"
+#include "ee_vu1_aot.h"
+#include "ee_fmac_policy.h"
 
 #include <array>
 #include <cstdint>
@@ -53,8 +55,51 @@ namespace
         return seed;
     }
 
+    const std::uint32_t* opposite_metadata()
+    {
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        static constexpr std::uint32_t opposite = 20u;
+#else
+        static constexpr std::uint32_t opposite = 0x80000014u;
+#endif
+        return &opposite;
+    }
+
+    const std::uint8_t* unexpected_code()
+    {
+        throw std::runtime_error("opposite policy code was read");
+    }
+
+    void test_policy_admission()
+    {
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(ee::k_vu1_aot_abi == 0x80000014u, "approximate ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "full-significand-product-v1", "approximate policy differs");
+#else
+        require(ee::k_vu1_aot_abi == 20u, "strict ABI changed");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "strict-booth-v1", "strict policy differs");
+#endif
+        const ee::t_vu1_aot_entry unexpected_entry =
+            [](auto...) -> std::uint32_t
+            {
+                throw std::runtime_error("opposite policy entry was invoked");
+            };
+        const ee::s_vu1_aot_exports exports{
+            opposite_metadata, unexpected_code, unexpected_entry, nullptr
+        };
+        const ee::s_vu1_aot_table table{ee::k_vu1_aot_table_version, 1u, &exports};
+        ee::c_ee_vu1_aot backend;
+        std::string error;
+        require(!backend.register_table(&table, &error), "opposite policy admitted");
+        require(error == "VU1 AOT ABI mismatch", "wrong admission rejection");
+        require(backend.program_count() == 0u, "opposite policy published");
+    }
+
     void test()
     {
+        test_policy_admission();
         const auto scalar = llvm::approximate_cop1_mul_ir();
         const auto packed = llvm::approximate_vu_fmac4_ir();
         require(scalar.find("call i64 @ee_cop1_mul_correct(") == scalar.npos &&

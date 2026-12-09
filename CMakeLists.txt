@@ -271,9 +271,7 @@ if(BUILD_TESTING)
 
     # Authentic SDBZ US COP2 matrix macro and VU0 FMAC regression.
     add_executable(ee_fmac_approximation_test ${R5900_TESTS_DIR}/smoke/ee_fmac_approximation_test.cpp)
-    if(EE_APPROXIMATE_FMAC_PRODUCT)
-        target_compile_definitions(ee_fmac_approximation_test PRIVATE EE_APPROXIMATE_FMAC_PRODUCT=1)
-    endif()
+    target_link_libraries(ee_fmac_approximation_test PRIVATE ee_core)
     add_test(NAME ee_fmac_approximation COMMAND ee_fmac_approximation_test)
 
     add_executable(ee_vu0_macro_fmac_test ${R5900_TESTS_DIR}/smoke/vu0_macro_fmac_test.cpp)
