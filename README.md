@@ -660,3 +660,25 @@ arithmetic differentials. Retain strict module evidence separately.
 The final acceptance is conditional on successful CI at the candidate
 revision, including the compiled cancellation before/after differential.
 No new approximation, policy token, ABI or parent pin change.
+
+
+### Experimental ordinary ORC training export
+
+The game runner accepts `--ee-orc-training-profile=FILE` only for an
+unpatched, direct-dispatch replay with ordinary hot expansion, a stopped
+report and a fresh absolute output path. It requires the experimental
+bridge's training creation/export ABI; normal bridges and normal sessions
+remain unchanged. The runner exports once only after successful dispatch
+budget termination and final report/diagnostics, before destroying the
+session. Export failure changes the exit status to failure. This is a
+runner-side opt-in, not profile qualification or automatic training
+launch support. The parent supervisor must independently bind the bridge,
+profile output and stopped replay evidence. Standalone mock regression
+checks loader mode selection, absolute/fresh output and one-shot export.
+
+This runner-side export is independent of the selected arithmetic policy.
+The arithmetic-policy and VU1 ABI queries and admission checks remain
+available. Train and consume profiles only for a matching authenticated
+policy/build. Standalone CI runs the mock export regression in strict and
+approximate builds. Parent supervisor binding and real replay qualification
+remain outstanding.

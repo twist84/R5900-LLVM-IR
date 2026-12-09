@@ -441,6 +441,14 @@ if(BUILD_TESTING)
         ${PROJECT_SOURCE_DIR}/src/tools)
     add_test(NAME ee_hot_expand_protocol COMMAND ee_hot_expand_protocol_test)
 
+    # Exercise the optional loader/export ABI without an LLVM SDK or game.
+    add_library(ee_orc_training_mock SHARED ${R5900_TESTS_DIR}/smoke/ee_orc_training_mock.cpp)
+    add_executable(ee_orc_training_export_test ${R5900_TESTS_DIR}/smoke/ee_orc_training_export_test.cpp)
+    target_include_directories(ee_orc_training_export_test PRIVATE ${PROJECT_SOURCE_DIR}/src/tools)
+    target_link_libraries(ee_orc_training_export_test PRIVATE ee_core iop_cpu ${CMAKE_DL_LIBS})
+    add_dependencies(ee_orc_training_export_test ee_orc_training_mock)
+    add_test(NAME ee_orc_training_export COMMAND ee_orc_training_export_test $<TARGET_FILE:ee_orc_training_mock>)
+
     add_executable(ee_kernel_thread_status_test
         ${R5900_TESTS_DIR}/smoke/ee_kernel_thread_status_test.cpp)
     target_include_directories(ee_kernel_thread_status_test PRIVATE

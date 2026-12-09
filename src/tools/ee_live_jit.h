@@ -41,6 +41,7 @@ class c_ee_live_jit
     using t_create = void* (*)(unsigned, const s_import*, size_t, char*, size_t);
     using t_compile = uintptr_t (*)(void*, uint32_t, const char*, const char*, size_t, char*, size_t);
     using t_destroy = void (*)(void*);
+    using t_write_training_profile = int (*)(void*, const char*, char*, size_t);
     struct s_entry
     {
         t_ee_translated_entry m_target;
@@ -55,6 +56,8 @@ class c_ee_live_jit
     void* m_session = nullptr;
     t_compile m_compile = nullptr;
     t_destroy m_destroy = nullptr;
+    t_write_training_profile m_write_training_profile = nullptr;
+    bool m_training_export_attempted = false;
     using t_overlay_resolve = t_ee_translated_entry (*)(uint32_t);
     using t_overlay_owner = uint32_t (*)(uint32_t, t_ee_translated_entry);
     t_overlay_resolve m_overlay_resolve = nullptr;
@@ -106,7 +109,7 @@ public:
         }
     }
 
-    bool open(const char* path, std::string& error)
+    bool open(const char* path, std::string& error, bool training = false)
     {
         if (m_library != nullptr || path == nullptr || !std::filesystem::path(path).is_absolute())
         {
@@ -123,7 +126,16 @@ public:
             error = "cannot load native ORC library";
             return false;
         }
-        const auto create = symbol<t_create>("ee_orc_create");
+        const auto create = symbol<t_create>(training ? "ee_orc_create_training" : "ee_orc_create");
+        if (training)
+        {
+            m_write_training_profile = symbol<t_write_training_profile>("ee_orc_write_training_profile");
+            if (m_write_training_profile == nullptr)
+            {
+                error = "native ORC training export unavailable";
+                return false;
+            }
+        }
         m_compile = symbol<t_compile>("ee_orc_compile");
         m_destroy = symbol<t_destroy>("ee_orc_destroy");
         if (create == nullptr || m_compile == nullptr || m_destroy == nullptr)
@@ -191,6 +203,33 @@ public:
     }
 
     bool active() const { return m_session != nullptr || m_overlay_resolve != nullptr; }
+
+    // Caller must have stopped executing guest entries and completed all
+    // pending ORC materialization. Normal and overlay sessions cannot export.
+    bool write_training_profile(const char* path, std::string& error)
+    {
+        if (m_session == nullptr || m_write_training_profile == nullptr ||
+            m_training_export_attempted || path == nullptr || *path == '\0')
+        {
+            error = "no unexported ORC training session";
+            return false;
+        }
+        const std::filesystem::path output(path);
+        std::error_code status_error;
+        const auto status = std::filesystem::symlink_status(output, status_error);
+        if (!output.is_absolute() ||
+            (status_error && status_error != std::errc::no_such_file_or_directory) ||
+            status.type() != std::filesystem::file_type::not_found)
+        {
+            error = "ORC training output must be fresh and absolute";
+            return false;
+        }
+        m_training_export_attempted = true;
+        char message[2048]{};
+        const bool written = m_write_training_profile(m_session, path, message, sizeof(message)) == 1;
+        error = message;
+        return written;
+    }
 
     template<typename Read>
     bool resolve(uint32_t pc, Read&& read, t_ee_translated_entry& target) const
