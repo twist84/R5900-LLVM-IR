@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_vu1.h"
+#include "ee_fmac_policy.h"
 #include "ee_vu1_memo_shadow.h"
 #include "ee_vu1_replay.h"
 
@@ -15,11 +16,7 @@ namespace ee
 // Preserve the existing strict metadata value. Reserve a distinct value
 // for the approximate arithmetic contract so the existing native admission
 // and replay checks reject cross-policy artifacts without changing layout.
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
-inline constexpr uint32_t k_vu1_aot_abi = 0x80000018u;
-#else
-inline constexpr uint32_t k_vu1_aot_abi = 20u;
-#endif
+inline constexpr uint32_t k_vu1_aot_abi = k_fmac_vu1_aot_abi;
 using t_vu1_aot_kick = uint32_t (*)(void*, uint32_t);
 using t_vu1_aot_efu = uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using t_vu1_aot_entry = uint32_t (*)(uint16_t*, uint32_t*, uint32_t*,

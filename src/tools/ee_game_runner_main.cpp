@@ -861,6 +861,11 @@ int main(int argc, char** argv)
         std::puts(ee::k_fmac_arithmetic_policy);
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--vu1-aot-abi") == 0)
+    {
+        std::printf("%u\n", static_cast<unsigned int>(ee::k_fmac_vu1_aot_abi));
+        return 0;
+    }
     std::string arithmetic_identity_environment;
     const char* expected_arithmetic_identity = read_host_environment(
         "PS2_EE_ARITHMETIC_POLICY", &arithmetic_identity_environment);

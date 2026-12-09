@@ -51,6 +51,11 @@ int main(int argc, char** argv)
         std::puts(ee::k_fmac_arithmetic_policy);
         return 0;
     }
+    if (argc == 2 && std::strcmp(argv[1], "--vu1-aot-abi") == 0)
+    {
+        std::printf("%u\n", static_cast<unsigned int>(ee::k_fmac_vu1_aot_abi));
+        return 0;
+    }
     bool scalar_readiness = false;
     bool cfg_admission = false;
     uint32_t register_pilots = 0u;

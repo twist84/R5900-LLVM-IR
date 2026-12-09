@@ -500,6 +500,29 @@ bool replay_codec_fixture(const ee::t_vu1_code& code, ee::c_ee_vu1_aot& backend,
 
 int main(int argc, char** argv)
 {
+    if (argc >= 4 && std::strcmp(argv[1], "policy-admission") == 0)
+    {
+        ee::c_ee_vu1_aot backend;
+        std::string error;
+        if (!backend.open(argv[2], &error) || backend.program_count() != 1u)
+        {
+            std::fprintf(stderr, "matching library refused: %s\n", error.c_str());
+            return 1;
+        }
+        for (int i = 3; i < argc; ++i)
+        {
+            error.clear();
+            if (backend.open(argv[i], &error) ||
+                error.rfind("VU1 AOT ABI mismatch:", 0u) != 0u ||
+                backend.program_count() != 1u || backend.native_runs() != 0u)
+            {
+                std::fprintf(stderr, "obsolete ABI admission differs: %s\n", error.c_str());
+                return 1;
+            }
+        }
+        std::puts("Matching compiled VU1 library admitted; all obsolete ABIs refused");
+        return 0;
+    }
     if (argc == 5 && std::strcmp(argv[1], "replay-state") == 0)
     {
         return replay_state(argv[2], argv[3], argv[4]);

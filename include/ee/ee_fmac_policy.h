@@ -1,13 +1,17 @@
 #pragma once
 
+#include <cstdint>
+
 namespace ee
 {
     // Semantic identity, independent of compiler version or optimisation.
     // Change the approximate token when its arithmetic contract changes.
-    inline constexpr char k_fmac_arithmetic_policy[] =
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
+    inline constexpr char k_fmac_arithmetic_policy[] =
         "full-significand-native-root-conversion-add-mac-v5";
+    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x80000018u;
 #else
-        "strict-booth-v1";
+    inline constexpr char k_fmac_arithmetic_policy[] = "strict-booth-v1";
+    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 20u;
 #endif
 }

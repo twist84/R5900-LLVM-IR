@@ -557,3 +557,16 @@ admission. An absent value preserves legacy invocation behavior. Standalone
 strict and approximate CI query all three actual binaries and exercise
 early rejection of the opposite runner policy. The existing VU1 AOT ABI
 admission remains mandatory and unchanged.
+
+### A5.4.9c — VU1 AOT arithmetic identity and loader admission
+
+The arithmetic token and corresponding VU1 AOT ABI live in one header.
+The VU1 translator and runner expose `--vu1-aot-abi` as a decimal
+integer query; the policy query is unchanged. Strict remains 20 and the
+approximate MAC v5 contract remains 0x80000018. The exported five-word
+metadata and registration table layouts are unchanged. Standalone Linux
+CI compiles a real VU1 capture with each configuration, loads the correct
+library, and refuses five variants of that module stamped with obsolete or
+opposite ABI values without publishing additional programs. These variants
+test the loader boundary, not execution of historical implementations.
+No runtime arithmetic change.
