@@ -751,6 +751,7 @@ void usage(const char* program)
         "                        Also accepts PS2_GS_FIELD_PROBE (WebGPU build)\n"
         "  --trace              Print guest PC, reason and dispatch count per step\n"
         "  --hot-expand-dir=DIR Pause on missing guest code and hot-load compiled DLL\n"
+        "  --ee-orc-training-profile=FILE  Export experimental ORC counters after a stopped replay\n"
         "  --patch-vsync-plan=FILE  Experimental executable PNACH timing-1 plan\n"
         "  --patch-vsync-library=FILE  Authenticated patched native library for that plan\n"
         "  --patch-vsync-jit=DIR  Authenticated session-local patch JIT plans\n"
@@ -903,6 +904,7 @@ int main(int argc, char** argv)
     const char* kernel_ram_path = nullptr;
     const char* report_path = nullptr;
     const char* hot_expand_dir = nullptr;
+    const char* orc_training_profile = nullptr;
     const char* patch_vsync_plan_path = nullptr;
     const char* patch_vsync_library_path = nullptr;
     const char* patch_vsync_jit_path = nullptr;
@@ -1201,6 +1203,17 @@ int main(int argc, char** argv)
             patch_vsync_library_path = argv[i] + prefix;
             continue;
         }
+        if (argument.starts_with("--ee-orc-training-profile="))
+        {
+            constexpr size_t prefix = sizeof("--ee-orc-training-profile=") - 1u;
+            if (argument.size() == prefix || orc_training_profile != nullptr)
+            {
+                std::fprintf(stderr, "invalid or duplicate ORC training profile path\n");
+                return 2;
+            }
+            orc_training_profile = argv[i] + prefix;
+            continue;
+        }
         if (argument.compare(0, 17, "--hot-expand-dir=") == 0)
         {
             if (argument.size() == 17u || hot_expand_dir != nullptr)
@@ -1451,6 +1464,21 @@ int main(int argc, char** argv)
 
     const bool patch_jit_enabled = patch_vsync_jit_path != nullptr;
     const bool patch_aot_enabled = patch_aot_overlay_path != nullptr;
+    if (orc_training_profile != nullptr)
+    {
+        const std::filesystem::path output(orc_training_profile);
+        std::error_code error;
+        const auto output_status = std::filesystem::symlink_status(output, error);
+        if (!output.is_absolute() || hot_expand_dir == nullptr || report_path == nullptr ||
+            patch_vsync_plan_path != nullptr || patch_data_vsync_plan_path != nullptr ||
+            patch_jit_enabled || patch_aot_enabled || live_patch_control_path != nullptr ||
+            override_entry || (error && error != std::errc::no_such_file_or_directory) ||
+            output_status.type() != std::filesystem::file_type::not_found)
+        {
+            std::fprintf(stderr, "ORC training requires an unpatched reported replay and fresh absolute output\n");
+            return 2;
+        }
+    }
     if (patch_aot_enabled && (!patch_jit_enabled || hot_expand_dir != nullptr ||
                               patch_data_vsync_plan_path != nullptr))
     {
@@ -1984,6 +2012,12 @@ int main(int argc, char** argv)
     std::unordered_set<uint32_t> boot_patch_dispatch;
     std::string jit_library_environment;
     const char* jit_library = read_host_environment("PS2_EE_JIT_LIBRARY", &jit_library_environment);
+    if (orc_training_profile != nullptr && (jit_library == nullptr || *jit_library == '\0' ||
+        native_resolve == nullptr))
+    {
+        std::fprintf(stderr, "ORC training requires an experimental bridge and direct dispatch\n");
+        return 2;
+    }
     if (patch_jit_enabled)
     {
         std::string failure;
@@ -2387,7 +2421,7 @@ int main(int argc, char** argv)
         std::string failure;
         if (hot_expand_dir == nullptr || native_resolve == nullptr ||
             patch_vsync.enabled() || data_patch_vsync.enabled() ||
-            !live_jit.open(jit_library, failure))
+            !live_jit.open(jit_library, failure, orc_training_profile != nullptr))
         {
             std::fprintf(stderr, "EE JIT initialization refused: %s\n", failure.c_str());
             return 2;
@@ -12312,6 +12346,18 @@ int main(int argc, char** argv)
             ee::e_ee_exit_reason::EE_EXIT_HOST_YIELD) &&
          loop_yield_budget.without_progress() < loop_yield_resumes)))
     {
+        // The stopped report and requested final diagnostics are already
+        // written. Do not add guest execution or scheduling operations here.
+        if (orc_training_profile != nullptr)
+        {
+            std::string error;
+            if (!live_jit.write_training_profile(orc_training_profile, error))
+            {
+                std::fprintf(stderr, "EE ORC stopped profile export failed: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("EE ORC stopped profile exported\n");
+        }
         std::fprintf(stderr, "dispatch budget exhausted; resume or raise the limit\n");
         return 4;
     }
