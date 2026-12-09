@@ -73,7 +73,7 @@ def run(args):
 
 def object_metrics(assembly, sections):
     # llvm-objdump -d --no-show-raw-insn: address, mnemonic, operands.
-    insns = re.findall(r"(?m)^\s*[0-9a-fA-F]+:\s+([a-zA-Z][\w.]*)\s*([^\n]*)", assembly)
+    insns = re.findall(r"(?m)^[ \t]*[0-9a-fA-F]+:[ \t]+([a-zA-Z][\w.]*)[ \t]*([^\n]*)", assembly)
     if not insns:
         raise RuntimeError("no decoded instructions")
     mnemonics = [name.lower() for name, _ in insns]
@@ -149,6 +149,8 @@ def main():
                     objdump=run([args.objdump, "--version"]), target=args.target,
                     march=args.march, opt=args.opt, commands=commands)
     (out / "toolchain.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    for row in rows:
+        print(json.dumps(row, sort_keys=True))
     for strict, approximate in zip(rows[:len(cases)], rows[len(cases):]):
         print(f"{strict['case']}: instructions {strict['instructions']} -> {approximate['instructions']}, "
               f"text bytes {strict['text_bytes']} -> {approximate['text_bytes']}")

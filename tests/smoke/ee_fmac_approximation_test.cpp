@@ -69,6 +69,13 @@ namespace
 #else
         require(selected == llvm::k_ee_cop1_mul_ir, "strict default changed");
 #endif
+        selected.clear();
+        llvm::append_selected_vu_fmac4_ir(selected);
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(selected == packed, "approximate packed mode not selected");
+#else
+        require(selected == llvm::k_vu_fmac4_ir, "strict packed default changed");
+#endif
         std::uint64_t differences = 0;
         std::uint64_t range_differences = 0;
         std::uint64_t tested = 0;

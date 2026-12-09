@@ -338,3 +338,30 @@ not enabled in the normal parent pipeline. The initial unit test checks
 selection and arithmetic bounds using random and directed edge inputs;
 actual LLVM code generation, native size/timing, ps2autotests and retail
 validation remain required before adoption. 
+
+### A5.4.2 — Native FMAC helper comparison
+
+The development-only comparison compiles wrappers around the actual emitted
+COP1, scalar VU, packed VU and broadcast FMAC helpers (multiply, add and
+subtract forms). Both policies use the same target, optimisation and ISA
+settings; output bits, range flags and sticky events remain observable.
+Example from a developer command prompt with the LLVM SDK on PATH:
+
+```cmd
+python tests\tools\compare_fmac_codegen.py --output fmac-codegen --target x86_64-pc-windows-msvc --march x86-64-v3
+```
+
+Use a fresh output directory. The report includes raw IR, native object
+files, disassembly, section sizes, per-object static instruction counts,
+branches, calls, SIMD-register and stack-reference instruction counts,
+and toolchain identities. Stack references are not proof of spills;
+static instruction counts include retained cold helper bodies and do not
+measure dynamic execution. Wrapper overhead is shared within each matched
+pair. The hosted smoke uses its installed LLVM; production SDK and
+retail throughput must be qualified separately.
+
+Do not use the same canonical IR directory for strict and approximate
+builds: source-only provenance cannot distinguish changing a CMake
+definition without changing files. Explicit policy identity in the
+parent EE/VU1 generation and admission paths remains required before
+integration. No parent pin or production default has changed.

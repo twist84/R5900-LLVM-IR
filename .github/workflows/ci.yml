@@ -74,6 +74,17 @@ jobs:
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
 
+      - name: Compare native FMAC helper code generation
+        run: |
+          objdump=$(command -v llvm-objdump || command -v llvm-objdump-18 || command -v llvm-objdump-19)
+          python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen --objdump "$objdump"
+      - name: Retain native FMAC comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmac-codegen
+          path: fmac-codegen/
+          if-no-files-found: error
+
   elf-symbol-strides:
     strategy:
       fail-fast: false
