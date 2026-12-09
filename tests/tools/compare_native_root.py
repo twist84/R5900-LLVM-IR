@@ -87,8 +87,25 @@ define internal i32 @native_quotient(i32 %a, i32 %b) alwaysinline {
   ret i32 %result
 }
 define internal i32 @native_rsqrt(i32 %a, i32 %b) alwaysinline {
-  %root = call i32 @native_root(i32 %b)
-  %result = call i32 @native_quotient(i32 %a, i32 %root)
+  %as = lshr i32 %a, 23
+  %bs = lshr i32 %b, 23
+  %ae = and i32 %as, 255
+  %be = and i32 %bs, 255
+  %az = icmp eq i32 %ae, 0
+  %bz = icmp eq i32 %be, 0
+  %af = and i32 %a, 8388607
+  %ab = or i32 %af, 1065353216
+  %ax = bitcast i32 %ab to float
+  %scaled = call i32 @normalized_root_input(i32 %b, i32 %be)
+  %x = bitcast i32 %scaled to float
+  %root = call float @llvm.sqrt.f32(float %x)
+  %quotient = fdiv float %ax, %root
+  %twice = add i32 %be, 127
+  %root_exp = lshr i32 %twice, 1
+  %delta = sub i32 %ae, %root_exp
+  %sign = and i32 %a, -2147483648
+  %result = call i32 @pack_quotient(float %quotient, i32 %delta,
+    i32 %sign, i1 %az, i1 %bz)
   ret i32 %result
 }
 define internal i32 @estimate_rsqrt(i32 %a, i32 %b) alwaysinline {
@@ -155,11 +172,15 @@ def compile_probe(helpers, case, policy, call, directory, clang, objdump, flags)
     ir.with_suffix(".asm").write_text(assembly, encoding="utf-8")
     ir.with_suffix(".sections.txt").write_text(sections, encoding="utf-8")
     if policy != "strict":
-        expected = {"sqrt": ["sqrtss"], "rsqrt": ["sqrtss", "divss"],
-                    "div": ["divss"]}[case] if policy == "native" else ["rsqrtss"]
+        # Scalar results can be computed using scalar or packed SSE/AVX
+        # instructions when upper lanes are unobservable. Match the actual
+        # arithmetic operation, not one compiler-specific opcode spelling.
+        expected = {"sqrt": ["sqrt"], "rsqrt": ["sqrt", "div"],
+                    "div": ["div"]}[case] if policy == "native" else ["rsqrt"]
         for opcode in expected:
-            if not re.search(r"\bv?" + opcode + r"\b", assembly):
-                raise RuntimeError(f"{case}/{policy}: missing {opcode}")
+            if not re.search(r"\bv?" + opcode + r"(?:ss|ps)\b", assembly):
+                print(assembly, file=sys.stderr)
+                raise RuntimeError(f"{case}/{policy}: missing native {opcode}")
         if "ee_cop1_radix_step" in assembly:
             raise RuntimeError("unexpected retained recurrence")
     library_path = ir.with_suffix(".so")

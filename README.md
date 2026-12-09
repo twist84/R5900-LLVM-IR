@@ -446,3 +446,11 @@ Record the executable paths and complete version strings in toolchain.json;
 all follow-on probes reuse that recorded toolchain. Compare strict and
 approximate variants within each run, not across unmatched compiler
 versions. This flexibility does not change production SDK requirements.
+
+The native RSQRT probe performs SQRT and DIV directly on normalized
+significands before restoring the guest quotient exponent; it does not
+repack and decode an intermediate guest root word. Instruction selection
+checks accept scalar or packed SSE/AVX forms of the required operation,
+and print the disassembly on a mismatch. Independent experiment steps
+run after successful codegen even when a different experiment fails;
+partial evidence is retained without suppressing the failed job status.

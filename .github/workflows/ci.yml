@@ -82,16 +82,22 @@ jobs:
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
 
       - name: Compare native FMAC helper code generation
+        id: fmac-codegen
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
       - name: Qualify compiled FMAC and measure matched throughput
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
       - name: Compare guarded native ADD/SUB pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
       - name: Compare native SQRT, RSQRT and DIV pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
       - name: Compare guarded native FMA pilot
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
       - name: Retain native FMAC comparison
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: fmac-codegen
