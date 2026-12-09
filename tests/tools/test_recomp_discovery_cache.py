@@ -272,7 +272,56 @@ def test_persistent_session(ee_recomp):
         assert denied.returncode != 0
 
 
+def test_address_taken_zero_delay_boundary(ee_recomp):
+    # A pointer-backed leaf immediately after JR RA; NOP must not lose
+    # its entry simply because the backward scan skipped the NOP.
+    with tempfile.TemporaryDirectory(prefix="ee-zero-delay-boundary-") as tmp:
+        root = Path(tmp)
+        elf = root / "fixture.elf"
+        make_elf(elf)
+        image = bytearray(elf.read_bytes())
+        base = 0x00100000
+        words = {
+            0x154: 0x24020001,  # previous body, no control transfer
+            0x158: 0x03e00008,  # JR RA
+            0x15c: 0x00000000,  # delay
+            0x160: 0x24020002,  # address-taken leaf
+            0x164: 0x03e00008,
+            0x168: 0x00000000,
+            0x170: 0x24020003,  # unreferenced leaf after padding
+            0x174: 0x03e00008,
+            0x178: 0x00000000,
+            0x180: 0x24020004,  # non-control predecessor
+            0x184: 0x00000000,
+            0x188: 0x24020005,  # pointer without return/prologue evidence
+            0x18c: 0x03e00008,
+            0x190: 0x00000000,
+            0x1e0: base + 0x60,
+            0x1e4: base + 0x88,
+        }
+        for offset, word in words.items():
+            struct.pack_into("<I", image, offset, word)
+        elf.write_bytes(image)
+
+        output = root / "cold"
+        result = compile_ir(ee_recomp, elf, output, base + 8)
+        assert result.returncode == 0, result.stdout + result.stderr
+        snapshot = (output / "ee_discovery_cache.bin").read_bytes()
+        magic, _, insns, entries, _, _, _ = struct.unpack_from("<8sQ5I", snapshot)
+        assert magic == b"EEIDXC02"
+        entry_set = set(struct.unpack_from(f"<{entries}I", snapshot, 36 + 8 * insns))
+        assert entry_set == {base + 8, base + 0x40, base + 0x60}, entry_set
+        # Explicit function selection can compile a non-entry; inspect the
+        # cold snapshot instead of using that selection as discovery proof.
+        reused = root / "reused"
+        result = compile_ir(ee_recomp, elf, reused, base + 0x60,
+                            output / "ee_discovery_cache.bin")
+        assert result.returncode == 0, result.stdout + result.stderr
+    print("PASS: address-taken leaf after zero return delay; negative controls")
+
+
 if __name__ == "__main__":
+    test_address_taken_zero_delay_boundary(sys.argv[1])
     test_persistent_session(sys.argv[1])
     test_discovery_cache(sys.argv[1])
     test_batch_discovery(sys.argv[1])

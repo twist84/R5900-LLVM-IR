@@ -360,7 +360,34 @@ bool looks_like_function_start(const elf_loader& loader, uint32_t pc)
         {
             continue;
         }
-        // "previous" is the last non-padding word: the delay slot of the
+        // A zero delay slot is indistinguishable from alignment padding.
+        // If the last nonzero word is JR RA, the skipped zero immediately
+        // after it is the delay slot, not an instruction before the return.
+        // Admit only a complete boundary in one executable file-backed
+        // mapping; do not infer a function from a non-code segment or BSS.
+        if (skipped != 0u && word == 0x03e00008u)
+        {
+            const uint64_t boundary_end = static_cast<uint64_t>(pc) + 4u;
+            size_t overlapping = 0u;
+            bool contained = false;
+            for (const auto& segment : loader.segments())
+            {
+                const uint64_t begin = segment.vaddr;
+                const uint64_t end = begin + segment.memsz;
+                if (begin < boundary_end && end > previous)
+                {
+                    ++overlapping;
+                    contained = segment.executable && begin <= previous &&
+                        begin + segment.filesz >= boundary_end;
+                }
+            }
+            if (overlapping == 1u && contained)
+            {
+                after_return = true;
+                break;
+            }
+        }
+        // Otherwise "previous" is the possible nonzero delay slot of the
         // preceding function's return or tail jump.
         uint32_t control = 0;
         after_return = loader.read32_at(previous - 4u, &control) &&
