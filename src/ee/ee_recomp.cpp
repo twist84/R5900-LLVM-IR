@@ -335,7 +335,8 @@ bool read_discovery_cache(
 // prologue) and must decode as a defined instruction stream up to its
 // first "jr ra" delay slot. False positives only cost compile time: a
 // translated entry is dispatched only when the guest actually jumps there.
-bool looks_like_function_start(const elf_loader& loader, uint32_t pc)
+bool looks_like_function_start(const elf_loader& loader, uint32_t pc,
+                               bool allow_zero_delay = true)
 {
     uint32_t first = 0;
     if ((pc & 3u) != 0u || !loader.is_executable_address(pc) ||
@@ -360,7 +361,34 @@ bool looks_like_function_start(const elf_loader& loader, uint32_t pc)
         {
             continue;
         }
-        // "previous" is the last non-padding word: the delay slot of the
+        // A zero delay slot is indistinguishable from alignment padding.
+        // If the last nonzero word is JR RA, the skipped zero immediately
+        // after it is the delay slot, not an instruction before the return.
+        // Admit only a complete boundary in one executable file-backed
+        // mapping; do not infer a function from a non-code segment or BSS.
+        if (allow_zero_delay && skipped != 0u && word == 0x03e00008u)
+        {
+            const uint64_t boundary_end = static_cast<uint64_t>(pc) + 4u;
+            size_t overlapping = 0u;
+            bool contained = false;
+            for (const auto& segment : loader.segments())
+            {
+                const uint64_t begin = segment.vaddr;
+                const uint64_t end = begin + segment.memsz;
+                if (begin < boundary_end && end > previous)
+                {
+                    ++overlapping;
+                    contained = segment.executable && begin <= previous &&
+                        begin + segment.filesz >= boundary_end;
+                }
+            }
+            if (overlapping == 1u && contained)
+            {
+                after_return = true;
+                break;
+            }
+        }
+        // Otherwise "previous" is the possible nonzero delay slot of the
         // preceding function's return or tail jump.
         uint32_t control = 0;
         after_return = loader.read32_at(previous - 4u, &control) &&
@@ -438,14 +466,61 @@ std::set<uint32_t> collect_address_taken_entries(const elf_loader& loader)
             }
         }
     }
-    std::set<uint32_t> entries;
+    std::set<uint32_t> entries, zero_delay_entries;
     for (uint32_t candidate : candidates)
     {
-        if (looks_like_function_start(loader, candidate))
+        if (looks_like_function_start(loader, candidate, false))
         {
             entries.insert(candidate);
         }
+        else if (looks_like_function_start(loader, candidate))
+        {
+            zero_delay_entries.insert(candidate);
+        }
     }
+
+    // A bounded JR table can contain addresses of case blocks that look
+    // exactly like leaf functions after a zero return delay. Withhold
+    // only the newly inferred boundaries when a recognised table shape
+    // supplies conflicting evidence. The existing admission policy,
+    // symbol/call seeds and optional CFG pilot remain unchanged. This
+    // scan is a conservative exclusion, not a proof of table execution.
+    for (const auto& segment : loader.segments())
+    {
+        if (!segment.executable || zero_delay_entries.empty())
+        {
+            continue;
+        }
+        const uint32_t words = segment.filesz / 4u;
+        for (uint32_t index = 0; index < words && !zero_delay_entries.empty(); ++index)
+        {
+            uint32_t word = 0;
+            std::memcpy(&word, segment.data.data() + index * 4u, 4u);
+            if ((word >> 26u) != 11u)
+            {
+                continue;
+            }
+            const uint64_t at = static_cast<uint64_t>(segment.vaddr) + index * 4u;
+            if (at > 0xfffffffcu)
+            {
+                break;
+            }
+            const uint32_t pc = static_cast<uint32_t>(at);
+            for (const auto target : bounded_jump_targets(loader, pc))
+            {
+                zero_delay_entries.erase(target);
+            }
+            for (const auto target : bounded_indexed_offset_jump_targets(loader, pc))
+            {
+                zero_delay_entries.erase(target);
+            }
+            for (const auto target : bounded_post_delay_indexed_offset_jump_targets(loader, pc))
+            {
+                zero_delay_entries.erase(target);
+            }
+        }
+    }
+    entries.insert(zero_delay_entries.begin(), zero_delay_entries.end());
     return entries;
 }
 
