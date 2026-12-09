@@ -27,6 +27,10 @@ enum e_ee_cop0_reg : uint32_t
     COP0_ErrorEPC = 30,
 };
 
+// EE Core User's Manual v6.0 p.78: Config field ownership.
+inline constexpr uint32_t k_ee_cop0_config_writable = 0x00073007u;
+inline constexpr uint32_t k_ee_cop0_config_readonly = 0x70000fc0u;
+
 // Exception codes in Cause.ExcCode (bits 6..2).
 enum e_ee_excode : uint32_t
 {

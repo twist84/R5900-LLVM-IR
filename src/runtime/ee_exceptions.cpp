@@ -186,6 +186,15 @@ extern "C" void ee_cop0_write(s_ee_cpu_state* cpu,
         cpu->m_cop0[reg] = pte_base | bad_vpn2;
         return;
     }
+    if (reg == COP0_Config)
+    {
+        // Preserve hardware configuration and normalize fixed-zero fields.
+        // Reserved K0 encodings retain the ordinary path's raw field policy;
+        // this does not make those cache modes architecturally supported.
+        const uint32_t hardware = cpu->m_cop0[reg] & k_ee_cop0_config_readonly;
+        cpu->m_cop0[reg] = hardware | (value & k_ee_cop0_config_writable);
+        return;
+    }
     cpu->m_cop0[reg] = value;
 
     if (reg == COP0_Compare)

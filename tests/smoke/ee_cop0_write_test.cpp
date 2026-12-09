@@ -364,6 +364,25 @@ int main()
               "zero Context write clears only PTEBase and reserved bits");
     }
 
+    // Config guest writes must not replace hardware cache configuration.
+    {
+        ee::s_ee_cpu_state probe{};
+        constexpr uint32_t hardware = 0x00000440u;
+        constexpr uint32_t modes[] = {0u, 2u, 3u, 7u};
+        probe.m_cop0[ee::COP0_Config] = hardware | 0x8ff8c038u;
+        probe.m_cop0[ee::COP0_Status] = 0x00010001u;
+        for (const uint32_t mode : modes)
+        {
+            ee::ee_cop0_write(&probe, ee::COP0_Config, 0xfffffff8u | mode);
+            check(probe.m_cop0[ee::COP0_Config] == (0x00073440u | mode) &&
+                  probe.m_cop0[ee::COP0_Status] == 0x00010001u,
+                  "Config preserves hardware fields for defined K0 modes");
+        }
+        ee::ee_cop0_write(&probe, ee::COP0_Config, 0u);
+        check(probe.m_cop0[ee::COP0_Config] == hardware,
+              "zero Config write clears only configuration and reserved bits");
+    }
+
     // The R5900 Cause register is read-only and has no software
     // interrupt lines. Exercise all eight IP positions, with genuine
     // hardware events arriving through the host request/clear path.
