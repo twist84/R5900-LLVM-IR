@@ -468,3 +468,17 @@ cover every result and flag word. Timing includes the common call,
 operand loads, result stores and checksum; it is not isolated hardware
 instruction latency or representative retail throughput. No production
 arithmetic policy changes. Compare medians within the same workload/run.
+
+### A5.4.6 — Native VU conversions
+
+The development-only conversion probe compares scalar and four-lane
+FTOI0/4/12/15 and ITOF0/4/12/15 against the production scalar
+fixed-point IR (applied independently per lane in the strict packed
+probe). FTOI classifies zero, underflow and saturation with guest
+exponents, substitutes safe operands before fptosi, and requires exact
+result parity. ITOF uses native sitofp and an integer exponent
+adjustment, accepting at most one magnitude-encoding step from guest
+truncation under ordinary host RNE; sign and zero must match. Directed
+boundary and deterministic random samples, code size and opcode checks
+are retained. No production policy or emitter changes; native timing
+and retail acceptance remain outstanding.
