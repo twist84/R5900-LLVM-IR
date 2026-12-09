@@ -570,3 +570,27 @@ library, and refuses five variants of that module stamped with obsolete or
 opposite ABI values without publishing additional programs. These variants
 test the loader boundary, not execution of historical implementations.
 No runtime arithmetic change.
+
+### A5.4.10a — Guarded MAC assembly audit
+
+Standalone CI 243 (04ba649, job 148720172152) reports the following
+matched synthetic medians (ns/call, product-only -> guarded):
+
+| Case | Normal independent | Normal dependent | Mixed independent | Mixed dependent |
+| --- | ---: | ---: | ---: | ---: |
+| scalar MADD | 13.698 -> 11.704 | 14.553 -> 13.735 | 13.428 -> 14.483 | 13.244 -> 14.845 |
+| scalar MSUB | 14.040 -> 11.652 | 14.572 -> 13.826 | 13.659 -> 14.536 | 13.237 -> 15.002 |
+| packed MADD | 15.929 -> 8.420 | 16.781 -> 16.726 | 15.918 -> 13.280 | 16.832 -> 19.167 |
+| packed MSUB | 16.161 -> 8.439 | 17.103 -> 16.750 | 16.137 -> 13.202 | 17.021 -> 19.282 |
+
+Whole-object guarded instruction counts are 267/274/214/213 vs
+168/174/144/147 for product-only; these include the out-of-line fallback.
+Do not interpret them as executed fast-path counts. Packed guarded
+normal-independent improves markedly, while scalar mixed and packed
+mixed-dependent regress. No retail admission-frequency or speed claim.
+The new retained audit splits decoded entry and out-of-line symbols,
+checks totals against existing qualification, reports explicit stack
+references (not proven spills), scalar/packed FP arithmetic, contraction,
+and matched medians. Next evaluate an equivalent unsigned interval test
+for cancellation distance, preserving both guard decisions and fallback
+results, and avoid broadening the approximation before retail replay.

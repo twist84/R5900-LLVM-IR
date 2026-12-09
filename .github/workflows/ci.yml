@@ -122,6 +122,8 @@ jobs:
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
       - name: Measure native arithmetic candidates
         run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --conversion native-conversion --output native-timing
+      - name: Audit guarded MAC entry and fallback assembly
+        run: python3 tests/tools/audit_native_mac.py --fma native-fma --timing native-timing --output native-mac-audit
       - name: Retain native FMAC comparison
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -134,6 +136,7 @@ jobs:
             native-root/
             native-fma/
             native-timing/
+            native-mac-audit/
             native-conversion/
             combined-arithmetic/
           if-no-files-found: error
