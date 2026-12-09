@@ -3,6 +3,7 @@
 #include "ee_cop1_rsqrt_ir.h"
 
 #include <string>
+#include <string_view>
 
 namespace llvm
 {
@@ -119,7 +120,19 @@ define internal i32 @ee_cop1_rsqrt_bits(i32 %a, i32 %b) alwaysinline {
     inline void append_selected_cop1_root_ir(std::string& output)
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        output += k_ee_native_root_ir;
+        // EE's common module preamble already declares sqrt; VU1 starts
+        // with an empty module. Preserve exactly one declaration in either.
+        constexpr std::string_view declaration = "declare float @llvm.sqrt.f32(float)";
+        const std::string_view body(k_ee_native_root_ir);
+        const auto start = body.find(declaration);
+        if (output.find(declaration) != std::string::npos)
+        {
+            output.append(body.substr(start + declaration.size()));
+        }
+        else
+        {
+            output += body;
+        }
 #else
         output += k_ee_cop1_rsqrt_ir;
 #endif

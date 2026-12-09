@@ -177,6 +177,11 @@ namespace
             selected.find("fdiv float") != selected.npos &&
             selected.find("@ee_cop1_radix_step") == selected.npos,
             "native root policy not selected");
+        std::string ee_preamble = "declare float @llvm.sqrt.f32(float)\n";
+        llvm::append_selected_cop1_root_ir(ee_preamble);
+        require(ee_preamble.find("declare float @llvm.sqrt.f32(float)", 1u) == ee_preamble.npos &&
+            ee_preamble.find("define internal i32 @native_root(") != ee_preamble.npos,
+            "EE native root declaration duplicated or helper missing");
 #else
         require(selected == llvm::k_ee_cop1_rsqrt_ir, "strict root default changed");
 #endif
