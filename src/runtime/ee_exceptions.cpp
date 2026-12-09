@@ -177,6 +177,15 @@ extern "C" void ee_cop0_write(s_ee_cpu_state* cpu,
     {
         return;
     }
+    if (reg == COP0_Context)
+    {
+        // EE Core User's Manual v6.0, p.66: only PTEBase is writable.
+        // BadVPN2 belongs to address-fault entry; bits 3:0 are zero.
+        const uint32_t pte_base = value & 0xff800000u;
+        const uint32_t bad_vpn2 = cpu->m_cop0[reg] & 0x007ffff0u;
+        cpu->m_cop0[reg] = pte_base | bad_vpn2;
+        return;
+    }
     cpu->m_cop0[reg] = value;
 
     if (reg == COP0_Compare)

@@ -350,6 +350,20 @@ int main()
           cpu.m_cop0[ee::COP0_Cause] == k_other_cause,
           "non-Compare writes retain prior register semantics");
 
+    // Context's PTEBase is guest writable; the fault address field is not.
+    {
+        ee::s_ee_cpu_state probe{};
+        probe.m_cop0[ee::COP0_Context] = 0x12b4567fu;
+        probe.m_cop0[ee::COP0_BadVAddr] = 0x87654321u;
+        ee::ee_cop0_write(&probe, ee::COP0_Context, 0xffffffffu);
+        check(probe.m_cop0[ee::COP0_Context] == 0xffb45670u &&
+              probe.m_cop0[ee::COP0_BadVAddr] == 0x87654321u,
+              "Context write sets PTEBase without overwriting BadVPN2");
+        ee::ee_cop0_write(&probe, ee::COP0_Context, 0u);
+        check(probe.m_cop0[ee::COP0_Context] == 0x00345670u,
+              "zero Context write clears only PTEBase and reserved bits");
+    }
+
     // The R5900 Cause register is read-only and has no software
     // interrupt lines. Exercise all eight IP positions, with genuine
     // hardware events arriving through the host request/clear path.
