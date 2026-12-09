@@ -60,7 +60,7 @@ endif()
 
 include_directories(include include/ee src/llvm src/lift src/runtime)
 
-option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: use approximate FMAC product, native root/division, VU conversions and guarded ADD/SUB in emitted EE/VU IR" OFF)
+option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: use approximate FMAC product, native root/division, VU conversions and guarded native ADD/SUB/MAC in emitted EE/VU IR" OFF)
 
 add_library(ee_core STATIC
     src/ee/decoder.cpp

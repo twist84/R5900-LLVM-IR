@@ -64,7 +64,7 @@ namespace
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
         static constexpr std::uint32_t opposite = 20u;
 #else
-        static constexpr std::uint32_t opposite = 0x80000017u;
+        static constexpr std::uint32_t opposite = 0x80000018u;
 #endif
         return &opposite;
     }
@@ -77,9 +77,9 @@ namespace
     void test_policy_admission()
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        require(ee::k_vu1_aot_abi == 0x80000017u, "approximate ABI differs");
+        require(ee::k_vu1_aot_abi == 0x80000018u, "approximate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
-            "full-significand-native-root-conversion-add-v4", "approximate policy differs");
+            "full-significand-native-root-conversion-add-mac-v5", "approximate policy differs");
 #else
         require(ee::k_vu1_aot_abi == 20u, "strict ABI changed");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
@@ -99,6 +99,17 @@ namespace
         require(!backend.register_table(&table, &error), "opposite policy admitted");
         require(error == "VU1 AOT ABI mismatch", "wrong admission rejection");
         require(backend.program_count() == 0u, "opposite policy published");
+        const ee::s_vu1_aot_exports add_exports{
+            []() -> const std::uint32_t*
+            {
+                static constexpr std::uint32_t previous = 0x80000017u;
+                return &previous;
+            }, unexpected_code, unexpected_entry, nullptr
+        };
+        const ee::s_vu1_aot_table add_table{ee::k_vu1_aot_table_version, 1u, &add_exports};
+        require(!backend.register_table(&add_table, &error) &&
+            error == "VU1 AOT ABI mismatch" && backend.program_count() == 0u,
+            "previous ADD/SUB ABI admitted");
         const ee::s_vu1_aot_exports conversion_exports{
             []() -> const std::uint32_t*
             {
@@ -209,6 +220,21 @@ namespace
             selected == llvm::k_ee_cop1_add_ir && selected_scalar == llvm::k_vu_fmac_ir &&
             selected_packed == llvm::k_vu_fmac4_ir &&
             vu0.find("%inactive_value") == vu0.npos, "strict ADD/SUB default changed");
+#endif
+        std::string selected_mac;
+        llvm::append_selected_cop1_mac_ir(selected_mac);
+#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+        require(selected.find("call") != selected.npos &&
+            selected.find("fmul float") != selected.npos &&
+            selected.find("%cancel") != selected.npos &&
+            selected_scalar.find("@vu_fmac_prior(") != selected_scalar.npos &&
+            selected_packed.find("@vu_fmac4_prior(") != selected_packed.npos &&
+            selected_packed.find("fmul <4 x float>") != selected_packed.npos &&
+            selected_mac.find("@ee_cop1_mac_bits_prior(") != selected_mac.npos &&
+            selected_mac.find("i1 %acc_overflow)") != selected_mac.npos,
+            "native MAC selection or fallback missing");
+#else
+        require(selected_mac == llvm::k_ee_cop1_mac_ir, "strict COP1 MAC changed");
 #endif
         std::uint64_t differences = 0;
         std::uint64_t range_differences = 0;

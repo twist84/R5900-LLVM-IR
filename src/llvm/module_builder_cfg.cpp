@@ -650,7 +650,7 @@ void module_builder::emit_function(const std::vector<ee::s_ee_instruction>& insn
     }
     if (m_out.find("@ee_cop1_mac_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_mac_ir;
+        append_selected_cop1_mac_ir(m_out);
     }
     if (m_out.find("@ee_cop1_add_bits(") != std::string::npos ||
         m_out.find("@ee_native_add_bits(") != std::string::npos)
@@ -1024,7 +1024,7 @@ void module_builder::emit_function_cfg(const ee::s_ee_function& fn,
     }
     if (m_out.find("@ee_cop1_mac_bits(") != std::string::npos)
     {
-        m_out += k_ee_cop1_mac_ir;
+        append_selected_cop1_mac_ir(m_out);
     }
     if (m_out.find("@ee_cop1_add_bits(") != std::string::npos ||
         m_out.find("@ee_native_add_bits(") != std::string::npos)

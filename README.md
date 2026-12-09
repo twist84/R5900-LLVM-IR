@@ -369,8 +369,8 @@ integration. No parent pin or production default has changed.
 Both recompiler executables expose a standalone `--arithmetic-policy`
 query. New EE function metadata includes the same `arithmetic_policy`
 field. Strict is `strict-booth-v1`; approximate is
-`full-significand-native-root-conversion-add-v4`. The VU1 AOT metadata and replay ABI
-discriminators are 20 and 0x80000017 respectively, so existing runtime
+`full-significand-native-root-conversion-add-mac-v5`. The VU1 AOT metadata and replay ABI
+discriminators are 20 and 0x80000018 respectively, so existing runtime
 registration rejects the opposite policy before consuming program data.
 The compiler definition propagates through ee_core to linked targets.
 Parent source/metadata verification must explicitly bind the CLI policy
@@ -521,3 +521,18 @@ text, retains the zero-friendly pilot separately and asserts sign, zero,
 range flags and a one-encoding-step bound for selected normal inputs.
 Policy/ABI advance to v4/0x80000017. Candidate validation and timing are
 pending; mixed active exceptional lanes can still trigger full fallback.
+
+### A5.4.7d — Guarded native MAC
+
+The opt-in mode attempts separate native binary32 multiply and add/subtract
+for COP1 and scalar/packed VU MAC. Inputs with exponent 100 through 154
+or exponent zero are eligible; zero payloads flush to signed zero. An
+ACC overflow latch or opposite-sign accumulation within one exponent
+step refuses the fast path, as do exceptional input exponents. Refused
+calls retain the previous full-significand product and strict accumulation
+contract, with the fallback marked noinline at the call site. Native
+accepted calls produce no range/sticky events. No fused operation is used.
+The production helper participates in the MAC differential and timing
+probes, with explicit fallback and latch comparisons against the product
+policy. Experimental ABI 0x80000018; strict default unchanged. Compiled
+qualification, COP1 instruction-level differential and retail tests pending.

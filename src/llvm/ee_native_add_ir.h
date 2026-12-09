@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_cop1_add_ir.h"
+#include "ee_native_mac_ir.h"
 #include "ee_fmac_approx_ir.h"
 #include "ee_vu_fmac_ir.h"
 
@@ -10,7 +11,7 @@ namespace llvm
     // without range events, including the smallest nonzero cancellation.
     // Out-of-range operands use the unmodified strict arithmetic. Keep
     // the fallback out of the native hot body at this call site only;
-    // strict MAC calls retain their existing inlining and semantics.
+    // prior MAC fallback calls retain their existing addition semantics.
     inline constexpr char k_ee_native_add_ir[] = R"IR(
 define internal { i32, i1, i1 } @ee_native_add_bits(i32 %a, i32 %b, i1 %subtract) alwaysinline {
 entry:
@@ -90,6 +91,7 @@ fallback:
         output += k_ee_cop1_add_ir;
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
         output += k_ee_native_add_ir;
+        output += k_native_mac_scalar_ir;
 #endif
     }
 
@@ -110,7 +112,9 @@ fallback:
     inline void append_selected_vu_fmac_ir(std::string& output)
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        output += native_vu_plain_add_ir();
+        output += approximate_fmac_product(native_vu_plain_add_ir(),
+            "@vu_fmac(", "@vu_fmac_prior(");
+        output += k_native_vu_mac_ir;
 #else
         output += k_vu_fmac_ir;
 #endif
@@ -119,8 +123,11 @@ fallback:
     inline void append_selected_vu_fmac4_with_add_ir(std::string& output)
     {
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        output += native_vu_plain_add4_ir();
+        output += approximate_fmac_product(native_vu_plain_add4_ir(),
+            "@vu_fmac4(", "@vu_fmac4_prior(");
         output += k_vu_native_add4_ir;
+        output += k_native_mac_packed_ir;
+        output += k_native_vu_mac4_ir;
 #else
         output += k_vu_fmac4_ir;
 #endif

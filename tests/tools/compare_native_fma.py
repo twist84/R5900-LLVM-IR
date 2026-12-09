@@ -1,12 +1,11 @@
-"""Isolated guarded FMA versus strict and product-only approximate FMAC.
-Requires x86-64 Linux with FMA. No production policy changes."""
+"""Compare native MAC candidates, including the selected production guard."""
 import argparse
 import ctypes
 import json
 import pathlib
 import random
 import re
-from compare_fmac_codegen import run, object_metrics, wrapper, recorded_tools
+from compare_fmac_codegen import ROOT, run, object_metrics, wrapper, recorded_tools
 from compare_native_add import shape, constant
 
 def candidate(helpers, lanes, subtract, fused):
@@ -52,7 +51,42 @@ def candidate(helpers, lanes, subtract, fused):
               f"  ret {agg} %strict", "}", ""]
     return helpers + decl + "\n".join(lines)
 
-def adapter(lanes, subtract, native):
+def production_guard(helpers, lanes):
+    source = (ROOT / "src/llvm/ee_native_mac_ir.h").read_text()
+    names = ("k_native_mac_scalar_ir", "k_native_vu_mac_ir") if lanes == 1 else (
+        "k_native_mac_packed_ir", "k_native_vu_mac4_ir")
+    helper = "vu_fmac" if lanes == 1 else "vu_fmac4"
+    old = "@" + helper + "("
+    if helpers.count(old) != 1:
+        raise RuntimeError("unexpected prior MAC helper definition")
+    helpers = helpers.replace(old, "@" + helper + "_prior(", 1)
+    for name in names:
+        marker = name + '[] = R"IR('
+        if source.count(marker) != 1:
+            raise RuntimeError("production MAC helper definition differs")
+        helpers += source.split(marker, 1)[1].split(')IR"', 1)[0]
+    return helpers
+
+
+def admission_probe(lanes, subtract):
+    word, _, _ = shape(lanes)
+    helper = "native_mac_try" if lanes == 1 else "native_mac_try4"
+    aggregate = "{ " + word + ", i1 }"
+    boolean = "true" if subtract else "false"
+    return f"""
+define i32 @admission(ptr %accp, ptr %ap, ptr %bp) {{
+  %acc = load {word}, ptr %accp, align 4
+  %a = load {word}, ptr %ap, align 4
+  %b = load {word}, ptr %bp, align 4
+  %r = call {aggregate} @{helper}({word} %acc, {word} %a, {word} %b, i1 {boolean}, i1 false)
+  %ok = extractvalue {aggregate} %r, 1
+  %result = zext i1 %ok to i32
+  ret i32 %result
+}}
+"""
+
+
+def adapter(lanes, subtract, native, latched=False):
     kind = "scalar" if lanes == 1 else "packed"
     src = wrapper(kind, 4 if subtract else 3)
     word, flag, _ = shape(lanes)
@@ -61,8 +95,14 @@ def adapter(lanes, subtract, native):
         if old not in src:
             raise RuntimeError("unexpected wrapper")
         src = src.replace(old, f"@candidate({word} %acc, {word} %a, {word} %b)")
+    if latched:
+        old = "i1 false)" if lanes == 1 else "<4 x i1> zeroinitializer)"
+        new = "i1 true)" if lanes == 1 else "<4 x i1> <i1 true, i1 false, i1 false, i1 false>)"
+        if src.count(old) != 1:
+            raise RuntimeError("latch test call differs")
+        src = src.replace(old, new, 1)
     src = src.replace("define void @probe(", "define internal void @probe(", 1)
-    return src + f"""
+    result = src + f"""
 define void @entry(ptr %out, ptr %accp, ptr %ap, ptr %bp) {{
   %acc = load {word}, ptr %accp, align 4
   %a = load {word}, ptr %ap, align 4
@@ -71,13 +111,18 @@ define void @entry(ptr %out, ptr %accp, ptr %ap, ptr %bp) {{
   ret void
 }}
 """
+    if latched:
+        result = result.replace("@probe(", "@probe_latched(").replace("@entry(", "@entry_latched(")
+    return result
 
 def compile_case(root, out, case, lanes, subtract, policy, clang, objdump, flags):
-    helpers = (root / ("approximate" if policy == "product" else "strict") /
+    helpers = (root / ("approximate" if policy in ("product", "native-guarded") else "strict") /
                (case + ".ll")).read_text().split("define void @probe(", 1)[0]
     native = policy in ("native-separate", "native-fused")
     if native:
         helpers = candidate(helpers, lanes, subtract, policy == "native-fused")
+    elif policy == "native-guarded":
+        helpers = production_guard(helpers, lanes)
     ir = out / (policy + ".ll")
     ir.write_text(helpers + adapter(lanes, subtract, native))
     obj = ir.with_suffix(".o")
@@ -87,10 +132,19 @@ def compile_case(root, out, case, lanes, subtract, policy, clang, objdump, flags
     ir.with_suffix(".asm").write_text(asm)
     if policy == "native-fused" and not re.search(r"\bvfn?madd|\bvfm?sub", asm):
         raise RuntimeError("FMA instruction missing")
-    if policy == "native-separate" and re.search(r"\bvfn?madd|\bvfm?sub", asm):
+    if policy in ("native-separate", "native-guarded") and re.search(r"\bvfn?madd|\bvfm?sub", asm):
         raise RuntimeError("unexpected contraction")
     so = ir.with_suffix(".so")
-    run([clang, *flags, "-shared", obj, "-o", so])
+    link_obj = obj
+    if policy in ("product", "native-guarded"):
+        qualification = out / (policy + "-qualification.ll")
+        extra = adapter(lanes, subtract, False, latched=True)
+        if policy == "native-guarded":
+            extra += admission_probe(lanes, subtract)
+        qualification.write_text(ir.read_text() + extra)
+        link_obj = qualification.with_suffix(".o")
+        run([clang, *flags, "-fPIC", "-x", "ir", "-c", qualification, "-o", link_obj])
+    run([clang, *flags, "-shared", link_obj, "-o", so])
     lib = ctypes.CDLL(str(so))
     func = lib.entry
     func.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 4
@@ -108,6 +162,15 @@ def qualify(compiled, lanes, count, subtract):
     stats = {p: dict(tested=0, eligible_calls=0, changed=0, flags_changed=0,
                      sign_changed=0, cancellation_changed=0, max_encoding_steps=0)
              for p in compiled if p != "strict"}
+    guarded = compiled["native-guarded"][0]
+    guarded.admission.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 3
+    guarded.admission.restype = ctypes.c_uint32
+    for policy in ("product", "native-guarded"):
+        latched = compiled[policy][0].entry_latched
+        latched.argtypes = [ctypes.POINTER(ctypes.c_uint32)] * 4
+        latched.restype = None
+    guarded_stats = stats["native-guarded"]
+    guarded_stats.update(fallback_calls=0, latch_checks=0, max_admitted_product_steps=0)
     for i in range(count):
         values = [[rng.getrandbits(32) for _ in range(lanes)] for _ in range(3)]
         if i % 4:
@@ -123,12 +186,38 @@ def qualify(compiled, lanes, count, subtract):
         strict = outputs()
         compiled["strict"][1](strict, *args)
         admitted = all(eligible(x) for v in values for x in v)
+        guard_admitted = bool(guarded.admission(*args))
+        if guard_admitted and not admitted:
+            raise RuntimeError("guard admitted an invalid exponent")
+        prior = outputs()
+        compiled["product"][1](prior, *args)
+        if i % 16 == 0:
+            old_latched, new_latched = outputs(), outputs()
+            compiled["product"][0].entry_latched(old_latched, *args)
+            guarded.entry_latched(new_latched, *args)
+            if list(old_latched) != list(new_latched):
+                raise RuntimeError("latched MAC fallback differs")
+            guarded_stats["latch_checks"] += 1
         for p, row in stats.items():
             result = outputs()
             compiled[p][1](result, *args)
-            if p.startswith("native") and not admitted and list(result) != list(strict):
+            if p == "native-guarded":
+                if not guard_admitted:
+                    row["fallback_calls"] += 1
+                    if list(result) != list(prior):
+                        raise RuntimeError("prior product-policy MAC fallback differs")
+                else:
+                    for lane in range(lanes):
+                        old, new = prior[lane], result[lane]
+                        delta = abs((old & 0x7fffffff) - (new & 0x7fffffff))
+                        row["max_admitted_product_steps"] = max(row["max_admitted_product_steps"], delta)
+                        if (delta > 8 or ((old ^ new) & 0x80000000) or
+                                ((old & 0x7fffffff) == 0) != ((new & 0x7fffffff) == 0) or
+                                any(prior[f * lanes + lane] != result[f * lanes + lane] for f in (1, 2, 3))):
+                            raise RuntimeError(f"admitted MAC differs from product policy: {old:08x} -> {new:08x}")
+            elif p.startswith("native") and not admitted and list(result) != list(strict):
                 raise RuntimeError("strict fallback changed")
-            row["eligible_calls"] += admitted
+            row["eligible_calls"] += guard_admitted if p == "native-guarded" else admitted
             for lane in range(lanes):
                 a, b = strict[lane], result[lane]
                 row["tested"] += 1
@@ -140,8 +229,10 @@ def qualify(compiled, lanes, count, subtract):
                 x, y = a & 0x7fffffff, b & 0x7fffffff
                 row["cancellation_changed"] += (x == 0) != (y == 0)
                 row["max_encoding_steps"] = max(row["max_encoding_steps"], abs(x-y))
-                if p.startswith("native") and admitted and flag_diff:
+                if p in ("native-separate", "native-fused") and admitted and flag_diff:
                     raise RuntimeError("admitted native flags changed")
+    if not guarded_stats["eligible_calls"] or not guarded_stats["fallback_calls"]:
+        raise RuntimeError("production MAC admission and fallback must both be exercised")
     return stats
 
 def main():
@@ -165,7 +256,7 @@ def main():
             out = args.output / case
             out.mkdir()
             compiled = {p: compile_case(args.codegen, out, case, lanes, subtract, p, clang, objdump, flags)
-                        for p in ("strict", "product", "native-separate", "native-fused")}
+                        for p in ("strict", "product", "native-separate", "native-fused", "native-guarded")}
             stats = qualify(compiled, lanes, args.samples, subtract)
             for p, (_, _, metrics) in compiled.items():
                 row = dict(case=case, policy=p, **metrics, **stats.get(p, {}))
