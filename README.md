@@ -376,3 +376,14 @@ The compiler definition propagates through ee_core to linked targets.
 Parent source/metadata verification must explicitly bind the CLI policy
 before shared IR or native admission; the parent integration is not yet
 implemented. Existing strict VU1 artifacts retain the prior discriminator.
+
+The compiled qualification driver `tests/tools/qualify_fmac_native.py`
+consumes the matched comparison IR and recorded compiler settings.
+It checks all strict compiled result fields against the existing C++
+reference, records approximation result/flag/cancellation differences,
+and times both arms with independent inputs and bounded dependency chains
+using five alternating repeats. It keeps checksums and raw JSONL results.
+These are pointer-wrapper workloads (including output stores and checksum
+cost), not pure instruction latency, retail performance or ACC-latched
+qualification. The directed/random corpus is not a measured game operand
+distribution. Use an output directory that does not exist.

@@ -89,11 +89,15 @@ jobs:
           llvm-objdump-18 --version
       - name: Compare native FMAC helper code generation
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen --clang clang-18 --cxx clang++-18 --objdump llvm-objdump-18
+      - name: Qualify compiled FMAC and measure matched throughput
+        run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
       - name: Retain native FMAC comparison
         uses: actions/upload-artifact@v4
         with:
           name: fmac-codegen
-          path: fmac-codegen/
+          path: |
+            fmac-codegen/
+            fmac-native/
           if-no-files-found: error
 
   elf-symbol-strides:
