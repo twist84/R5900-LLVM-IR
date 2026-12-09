@@ -50,6 +50,9 @@ jobs:
       - name: Verify address-taken zero-delay entry recovery
         run: python3 tests/tools/test_recomp_discovery_cache.py build/ee_recomp --zero-delay-boundary
 
+      - name: Preserve bounded jump-table CFG ownership
+        run: python3 tests/tools/test_ee_jump_table_cfg.py build/ee_recomp
+
   elf-symbol-strides:
     strategy:
       fail-fast: false
