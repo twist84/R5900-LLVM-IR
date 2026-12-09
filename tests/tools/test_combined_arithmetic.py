@@ -6,7 +6,7 @@ import pathlib
 import random
 import re
 
-from compare_fmac_codegen import recorded_tools, run
+from compare_fmac_codegen import discover_tools, recorded_tools, run
 
 
 def compile_module(clang, flags, path):
@@ -138,17 +138,50 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ee", type=pathlib.Path, required=True)
     parser.add_argument("--vu", type=pathlib.Path, required=True)
-    parser.add_argument("--codegen", type=pathlib.Path, required=True)
+    parser.add_argument("--codegen", type=pathlib.Path)
+    parser.add_argument("--strict", action="store_true",
+                        help="compile the same real modules with strict-only emission")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
-    metadata = json.loads((args.codegen / "toolchain.json").read_text())
-    clang, _, _ = recorded_tools(metadata)
-    flags = ["--target=" + metadata["target"], "-march=" + metadata["march"],
-             "-ffp-contract=off"]
+    if args.strict and args.codegen is None:
+        clang, _, _ = discover_tools()
+        flags = ["--target=x86_64-unknown-linux-gnu", "-march=x86-64-v3",
+                 "-ffp-contract=off"]
+    else:
+        if args.codegen is None:
+            parser.error("approximate qualification requires --codegen")
+        metadata = json.loads((args.codegen / "toolchain.json").read_text())
+        clang, _, _ = recorded_tools(metadata)
+        flags = ["--target=" + metadata["target"], "-march=" + metadata["march"],
+                 "-ffp-contract=off"]
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     ee = out / "combined-ee.ll"
     run([args.ee.resolve(), ee, "ir_arithmetic_combined"])
+    if args.strict:
+        # These names are reserved for the opt-in helpers. Strict still
+        # contains the original integer operations and public helper names.
+        paths = [ee]
+        for mode in ("conversions", "acc", "q"):
+            path = out / ("vu1-" + mode + ".ll")
+            (out / ("vu1-" + mode + "-state.txt")).write_text(
+                run([args.vu.resolve(), path, mode]))
+            paths.append(path)
+        forbidden = ("@native_mac_try(", "@native_mac_try4(",
+                     "@ee_native_add_bits(", "@vu_native_add4(",
+                     "@native_vu_from_fixed", "@native_vu_to_fixed",
+                     "@ee_cop1_mac_bits_prior(", "@vu_fmac4_prior(")
+        for path in paths:
+            module = require_text(path, ("@vu_fmac4(",))
+            if any(marker in module for marker in forbidden):
+                raise RuntimeError(f"{path.name}: approximate helper in strict module")
+            compile_module(clang, flags, path)
+        result = dict(policy="strict-booth-v1", modules=len(paths),
+                      optimization_levels=[0, 3], clang=run([clang, "--version"]),
+                      compiler_flags=flags)
+        (out / "results.json").write_text(json.dumps(result, indent=2))
+        print(json.dumps(result, sort_keys=True))
+        return
     text = require_text(ee, ("call { i32, i1, i1 } @ee_native_add_bits(",
                             "call { i32, i1, i1, i1 } @ee_cop1_mac_bits(",
                             "call i32 @ee_cop1_radix_quotient(",

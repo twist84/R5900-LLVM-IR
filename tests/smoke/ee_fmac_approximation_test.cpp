@@ -232,6 +232,10 @@ namespace
         require(selected.find("call") != selected.npos &&
             selected.find("fmul float") != selected.npos &&
             selected.find("%cancel") != selected.npos &&
+            selected.find("%biased = add i32 %delta, 8388608") != selected.npos &&
+            selected.find("%near = icmp ule i32 %biased, 16777216") != selected.npos &&
+            selected_packed.find("%biased = add <4 x i32> %delta") != selected_packed.npos &&
+            selected_packed.find("%near = icmp ule <4 x i32> %biased") != selected_packed.npos &&
             selected_scalar.find("@vu_fmac_prior(") != selected_scalar.npos &&
             selected_packed.find("@vu_fmac4_prior(") != selected_packed.npos &&
             selected_packed.find("fmul <4 x float>") != selected_packed.npos &&

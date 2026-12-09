@@ -60,10 +60,21 @@ jobs:
       - name: Verify COP0 guest write effects
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON
-          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test ee_vu1_aot_fixture --parallel 2 -- -k 0
+          cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_fmac_approximation_test ee_vu1_aot_fixture ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
           ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation)$'
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
+      - name: Verify strict VU runtime and pipeline regression
+        run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile strict combined production arithmetic modules
+        run: python3 tests/tools/test_combined_arithmetic.py --strict --ee build/ee_vu0_transfer_ir_fixture --vu build/ee_vu1_ir_fixture --output strict-combined-arithmetic
+      - name: Retain strict combined module evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-combined-arithmetic
+          path: strict-combined-arithmetic/
+          if-no-files-found: warn
 
   fmac-approximate:
     runs-on: ubuntu-latest
@@ -76,14 +87,14 @@ jobs:
       - name: Configure approximate build
         run: cmake -S . -B build-approx -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_APPROXIMATE_FMAC_PRODUCT=ON
       - name: Build approximate production targets and test
-        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture --parallel 2 -- -k 0
+        run: cmake --build build-approx --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
       - name: Verify approximate arithmetic identity
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-add-mac-v5 build-approx/ee_game_runner
       - name: Verify approximate compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018
       - name: Verify approximation selection and product bounds
-        run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^ee_fmac_approximation$'
+        run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
 
       - name: Verify native VU1 conversion instruction emission
         run: |

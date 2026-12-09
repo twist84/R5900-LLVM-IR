@@ -321,6 +321,44 @@ Run `python tools/run_ps2autotests.py --list` to enumerate the pinned 55 origina
 
 This repository runs a standalone compilation check. The [parent repository's Actions](https://github.com/twist84/MIPS-To-LLVM-IR-To-C/actions) own full CTest, DMA, WebGPU, original ELF transcripts, OpenPS2BIOS, hardware timing, and PCSX2 differential validation. The local tests and tools remain available for standalone developer runs.
 
+## Experimental native arithmetic — current contract
+
+The default build remains strict. Use a separate build directory and
+`-DEE_APPROXIMATE_FMAC_PRODUCT=ON` to opt into the generated arithmetic
+experiment. This option name is retained for compatibility; it now
+selects the entire native arithmetic policy, not only product rounding.
+
+| Identity | Strict | Experimental |
+| --- | --- | --- |
+| Arithmetic policy | strict-booth-v1 | full-significand-native-root-conversion-add-mac-v5 |
+| VU1 AOT and replay ABI | 20 | 0x80000018 |
+| Default | Yes | No |
+
+All three production executables expose `--arithmetic-policy`; the
+VU1 translator and runner additionally expose `--vu1-aot-abi` (decimal).
+The runner checks a supplied PS2_EE_ARITHMETIC_POLICY before starting
+guest execution. New EE metadata carries the policy. The VU1 loader
+checks the ABI before consuming code bytes or publishing registrations.
+Use fresh separate EE IR, VU1 AOT, ORC and native generation directories.
+The parent must authenticate matching identities before integrated use.
+
+The experimental mode selects full-significand products, normalized
+native SQRT/RSQRT/DIV, native VU fixed-point conversions, guarded normal
+ADD/SUB and guarded non-fused MAC. Interpreter arithmetic, dispatch,
+Q scheduling, VU publication and runtime ABI layouts are not deliberately
+changed. Host round-to-nearest and masked FP exceptions are assumed.
+Numerical deviation from strict is intentional; exceptional and cancellation
+fallbacks retain their documented prior arithmetic contracts. The
+experimental policy is not a bit-exact replacement for strict mode.
+
+Standalone CI acceptance covers actual emitted modules, compiled
+differential probes, policy/ABI admission and VU runtime/pipeline
+regression in both builds. The historical experiment notes below describe
+each stage when introduced, rather than the current acceptance status.
+A green standalone run is not evidence of parent compatibility or retail
+performance. Full parent regression, matched retail replay and user
+authorization remain prerequisites to enabling this policy in the parent.
+
 ### A5.4.1 — Experimental FMAC product approximation
 
 The default remains the strict generated arithmetic. Configure a separate
@@ -610,3 +648,15 @@ compiled admission/results/latch agreement for the existing scalar and
 packed MAC sample corpus. The native timing and per-symbol audit now
 include the before variant as a matched control. No speed improvement
 claim until the before/after assembly and timings have actually run.
+
+### A5.4.10c — Final standalone acceptance preparation
+
+Compile the same real mixed EE/VU0 and three VU1 arithmetic modules at
+O0/O3 in the strict job as in the approximate job; reject opt-in helper
+symbols in strict output. Run VU0 runtime/macro/indexed tests and VU1
+pipeline/worker/IR-rejection regressions in both configurations. These
+interpreter and runtime tests complement, not replace, the compiled
+arithmetic differentials. Retain strict module evidence separately.
+The final acceptance is conditional on successful CI at the candidate
+revision, including the compiled cancellation before/after differential.
+No new approximation, policy token, ABI or parent pin change.
