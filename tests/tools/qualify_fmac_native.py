@@ -59,9 +59,9 @@ def main():
             src = (root / policy / (name + ".ll")).read_text()
             if src.count("define void @probe(") != 1:
                 raise RuntimeError("unexpected probe definition")
-            src = src.replace("define void @probe(", "define internal void @probe(", 1)
             if not src.endswith(wrapper(kind, op, broadcast)):
                 raise RuntimeError("codegen wrapper differs")
+            src = src.replace("define void @probe(", "define internal void @probe(", 1)
             ir = out / (symbol + ".ll")
             ir.write_text(src + adapter(symbol, kind, broadcast), encoding="utf-8")
             obj = ir.with_suffix(".o")
