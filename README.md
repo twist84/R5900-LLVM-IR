@@ -1524,3 +1524,12 @@ entry slots, budgets, rejection counts and actual interpreter cycles.
 The original interpreter executes exactly once; no native dispatch or
 cache is enabled. Runtime regression and retail host wiring remain pending.
 See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.14–A6.20 — Systematic native lowering follow-up
+
+See the [ordered roadmap](docs/A6_14_20_NATIVE_LOWERING_ROADMAP.md)
+and [A6.16 COP2 synchronization admission specification](docs/A6_16_COP2_SYNC_ADMISSION.md).
+Finish restricted VU0 qualification and pursue packed SSA, a separate
+host-native FP tier, explicit CFG/host-contract sync elision, liveness,
+outlining, capture-driven compilation and combined retail acceptance.
+No existing arithmetic policy or scheduler behavior is changed by this plan.

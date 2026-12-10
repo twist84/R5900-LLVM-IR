@@ -53,3 +53,8 @@ These files retain the evidence, decisions and limitations of their named revisi
 ## Accuracy boundary
 
 LLVM IR/native EE execution, a bounded RAM callback interpreter, HLE EE/IOP services, original IOP IRX execution, VU0/VU1, GS and SPU2 are implemented to differing extents. The default HLE time domain is `reference_compatibility`, not a calibrated R5900 clock. The manual-cache-hit issue model is offline only. COP0 cycle-event counting is functional on the compatibility budget; full pipeline timing, event counters and precise overflow remain outstanding. A successful test vector, transcript, or bounded retail replay is not a general hardware-equivalence guarantee.
+
+## PR #22 native lowering follow-up
+
+- [A6.14–A6.20 roadmap](A6_14_20_NATIVE_LOWERING_ROADMAP.md)
+- [A6.16 COP2 synchronization admission](A6_16_COP2_SYNC_ADMISSION.md)
