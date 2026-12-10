@@ -754,7 +754,7 @@ compiler target contract; native-generation provenance and all
 AOT/ORC admission paths must bind that contract before activation.
 
 The additional `-DEE_ARITHMETIC_POLICY=estimate-x86-64` V8 pilot
-(`native-estimate-x86-64-v8`, VU1 ABI `0x8000001b`) inherits V7 and
+(`native-estimate-x86-64-v8r1`, VU1 ABI `0x8000001d`) inherits V7 and
 uses the qualified SSE reciprocal and reciprocal-root estimates with
 one non-fused Newton refinement for DIV and RSQRT. SQRT, guest packing,
 exceptional operand handling, status and Q scheduling are unchanged.
@@ -766,7 +766,7 @@ integration. The existing generic, V5, V6 and V7 policies retain their
 root/division paths. No retail throughput claim is made.
 
 The opt-in `-DEE_ARITHMETIC_POLICY=native-efu` V9 pilot
-(`native-efu-x86-64-v9`, VU1 ABI `0x8000001c`) inherits V8 and
+(`native-efu-x86-64-v9r1`, VU1 ABI `0x8000001e`) inherits V8 and
 selects guarded native simple and polynomial VU1 EFU arithmetic.
 Every eligible opcode returns the existing packed result/latency;
 refusal calls the original six-argument runtime callback exactly once.
@@ -966,3 +966,10 @@ branch cases with pilot bit 1, at O0 and O3. The normal pilot case
 requires actual partial-vector reuse in generated IR. This is an
 opt-in emitter change, not default selection. Compiled qualification
 and retail instruction/load-store metrics remain outstanding.
+
+The V8r1/V9r1 estimate revision preserves exact power-of-two divisors,
+equal DIV significands and power-of-four RSQRT divisors using the prior
+native arithmetic. This prevents a rounded exact Q result from changing
+downstream zero/sticky STATUS flags in the directed pipeline fixture.
+The previous V8/V9 ABI values 0x8000001b/0x8000001c are retired;
+corrected builds use 0x8000001d/0x8000001e respectively.

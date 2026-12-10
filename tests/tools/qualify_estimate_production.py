@@ -5,7 +5,7 @@ import json
 import pathlib
 import re
 
-from compare_estimate_div import samples, magnitude
+from compare_estimate_div import samples, magnitude, estimate_admitted
 from compare_native_root import classify
 from compare_fmac_codegen import discover_tools, object_metrics, run
 
@@ -48,8 +48,7 @@ def qualify(dll, case, count):
                  max_encoding_steps=0, max_relative_error=0.0)
     for a, b in samples(count):
         ae, be = (a >> 23) & 255, (b >> 23) & 255
-        delta = ae - (be if case == "div" else (be + 127) // 2)
-        admitted = -124 <= delta <= 125
+        admitted = estimate_admitted(case, a, b)
         x, y = prior(a, b), current(a, b)
         stats["tested"] += 1
         stats["estimated"] += admitted

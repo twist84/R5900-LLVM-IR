@@ -19,7 +19,16 @@ entry:
   %bz = icmp eq i32 %be, 0
   %delta = sub i32 %ae, %be
   %offset = add i32 %delta, 124
-  %safe = icmp ule i32 %offset, 249
+  ; Exact power-of-two divisors and equal significands must retain
+  ; their exact quotient: an estimate can change downstream zero flags.
+  %range = icmp ule i32 %offset, 249
+  %afraction = and i32 %a, 8388607
+  %bfraction = and i32 %b, 8388607
+  %unit = icmp eq i32 %bfraction, 0
+  %equal = icmp eq i32 %afraction, %bfraction
+  %exact = or i1 %unit, %equal
+  %inexact = xor i1 %exact, true
+  %safe = and i1 %range, %inexact
   br i1 %safe, label %estimate, label %fallback
 estimate:
   %af = and i32 %a, 8388607
@@ -61,7 +70,15 @@ entry:
   %root_exp = lshr i32 %twice, 1
   %delta = sub i32 %ae, %root_exp
   %offset = add i32 %delta, 124
-  %safe = icmp ule i32 %offset, 249
+  ; A power-of-four divisor has an exact normalized root of one.
+  %range = icmp ule i32 %offset, 249
+  %bfraction = and i32 %b, 8388607
+  %unit = icmp eq i32 %bfraction, 0
+  %parity = and i32 %be, 1
+  %odd = icmp ne i32 %parity, 0
+  %exact = and i1 %unit, %odd
+  %inexact = xor i1 %exact, true
+  %safe = and i1 %range, %inexact
   br i1 %safe, label %estimate, label %fallback
 estimate:
   %af = and i32 %a, 8388607

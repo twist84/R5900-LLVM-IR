@@ -7,11 +7,11 @@ namespace ee
     // Semantic identity, independent of compiler version or optimisation.
     // Change the approximate token when its arithmetic contract changes.
 #if defined(EE_NATIVE_EFU)
-    inline constexpr char k_fmac_arithmetic_policy[] = "native-efu-x86-64-v9";
-    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x8000001cu;
+    inline constexpr char k_fmac_arithmetic_policy[] = "native-efu-x86-64-v9r1";
+    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x8000001eu;
 #elif defined(EE_NATIVE_ESTIMATE_X86_64)
-    inline constexpr char k_fmac_arithmetic_policy[] = "native-estimate-x86-64-v8";
-    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x8000001bu;
+    inline constexpr char k_fmac_arithmetic_policy[] = "native-estimate-x86-64-v8r1";
+    inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x8000001du;
 #elif defined(EE_MIXED_NATIVE_ADD)
     inline constexpr char k_fmac_arithmetic_policy[] = "native-mixed-add-v7";
     inline constexpr std::uint32_t k_fmac_vu1_aot_abi = 0x8000001au;

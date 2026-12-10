@@ -42,6 +42,13 @@ define i32 @probe(i32 %a, i32 %b) {{
 
 def samples(count):
     yield from corpus(count)
+    # Exact quotient identities across signs, exponents and mantissas.
+    for exponent in (1, 2, 63, 126, 127, 128, 129, 254, 255):
+        for fraction in (0, 1, 0x400000, 0x7fffff):
+            for sign in (0, 0x80000000):
+                a = sign | (127 << 23) | fraction
+                yield a, exponent << 23
+                yield a, (exponent << 23) | fraction
     for be in range(256):
         for delta in (-127, -125, -124, -123, 124, 125, 126, 127, 128):
             for ae in (be + delta, (be + 127) // 2 + delta):
@@ -49,6 +56,14 @@ def samples(count):
                     for af, bf in ((0, 0), (1, 0x7fffff), (0x7fffff, 1),
                                    (0x7fffff, 0x7fffff)):
                         yield (ae << 23) | af, (be << 23) | bf
+
+
+def estimate_admitted(case, a, b):
+    ae, be = (a >> 23) & 255, (b >> 23) & 255
+    af, bf = a & 0x7fffff, b & 0x7fffff
+    delta = ae - (be if case == "div" else (be + 127) // 2)
+    exact = (bf == 0 or af == bf) if case == "div" else (bf == 0 and be & 1)
+    return -124 <= delta <= 125 and not exact
 
 
 def magnitude(bits):
@@ -62,8 +77,7 @@ def qualify(case, compiled, count):
     for a, b in samples(count):
         ref = compiled["native"][1](a, b)
         ae, be = (a >> 23) & 255, (b >> 23) & 255
-        delta = ae - (be if case == "div" else (be + 127) // 2)
-        admitted = -124 <= delta <= 125
+        admitted = estimate_admitted(case, a, b)
         for policy, row in stats.items():
             value = compiled[policy][1](a, b)
             row["tested"] += 1
