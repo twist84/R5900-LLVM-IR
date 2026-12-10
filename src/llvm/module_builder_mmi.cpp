@@ -415,70 +415,62 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
     // corresponding remainder replaces the same word of HI. rd is unused.
     // PCSX2 specifies deterministic zero-divisor results, although the
     // EE hardware manuals do not define divide-by-zero behaviour.
-    // Perform division in i64 to make INT_MIN/-1 well-defined in LLVM.
+    // Handle shared zero and -1 divisors before any division. The -1
+    // path uses wrapping vector negation, including INT_MIN, so ordinary
+    // signed 32-bit division and remainder are well-defined for every lane.
     if (fn == 0x09 && sa == 0x1d)
     {
         const std::string numerators = build4i32(a.first, a.second);
         const std::string divisor16 = newtemp();
-        const std::string divisor64 = newtemp();
-        const std::string divisor_zero = newtemp();
-        const std::string safe_divisor = newtemp();
+        const std::string divisor32 = newtemp();
         m_out += "  " + divisor16 + " = trunc i64 " + b.first + " to i16\n";
-        m_out += "  " + divisor64 + " = sext i16 " +
-                 divisor16 + " to i64\n";
-        m_out += "  " + divisor_zero + " = icmp eq i16 " +
-                 divisor16 + ", 0\n";
-        m_out += "  " + safe_divisor + " = select i1 " +
-                 divisor_zero + ", i64 1, i64 " + divisor64 + "\n";
+        m_out += "  " + divisor32 + " = sext i16 " + divisor16 + " to i32\n";
 
-        std::string packed_quotients = "undef";
-        std::string packed_remainders = "undef";
-        for (uint32_t lane = 0u; lane < 4u; ++lane)
-        {
-            const std::string numerator32 = newtemp();
-            const std::string numerator64 = newtemp();
-            const std::string quotient64 = newtemp();
-            const std::string remainder64 = newtemp();
-            const std::string quotient32 = newtemp();
-            const std::string remainder32 = newtemp();
-            const std::string numerator_negative = newtemp();
-            const std::string zero_quotient = newtemp();
-            const std::string selected_quotient = newtemp();
-            const std::string selected_remainder = newtemp();
-            const std::string next_quotients = newtemp();
-            const std::string next_remainders = newtemp();
+        const std::string suffix = std::to_string(m_temp_counter++);
+        const std::string zero_label = "pdivbw_zero_" + suffix;
+        const std::string negative_label = "pdivbw_neg_" + suffix;
+        const std::string normal_label = "pdivbw_normal_" + suffix;
+        const std::string join_label = "pdivbw_join_" + suffix;
 
-            m_out += "  " + numerator32 + " = extractelement <4 x i32> " +
-                     numerators + ", i32 " + std::to_string(lane) + "\n";
-            m_out += "  " + numerator64 + " = sext i32 " +
-                     numerator32 + " to i64\n";
-            m_out += "  " + quotient64 + " = sdiv i64 " +
-                     numerator64 + ", " + safe_divisor + "\n";
-            m_out += "  " + remainder64 + " = srem i64 " +
-                     numerator64 + ", " + safe_divisor + "\n";
-            m_out += "  " + quotient32 + " = trunc i64 " +
-                     quotient64 + " to i32\n";
-            m_out += "  " + remainder32 + " = trunc i64 " +
-                     remainder64 + " to i32\n";
-            m_out += "  " + numerator_negative + " = icmp slt i32 " +
-                     numerator32 + ", 0\n";
-            m_out += "  " + zero_quotient + " = select i1 " +
-                     numerator_negative + ", i32 1, i32 -1\n";
-            m_out += "  " + selected_quotient + " = select i1 " +
-                     divisor_zero + ", i32 " + zero_quotient +
-                     ", i32 " + quotient32 + "\n";
-            m_out += "  " + selected_remainder + " = select i1 " +
-                     divisor_zero + ", i32 " + numerator32 +
-                     ", i32 " + remainder32 + "\n";
-            m_out += "  " + next_quotients + " = insertelement <4 x i32> " +
-                     packed_quotients + ", i32 " + selected_quotient +
-                     ", i32 " + std::to_string(lane) + "\n";
-            m_out += "  " + next_remainders + " = insertelement <4 x i32> " +
-                     packed_remainders + ", i32 " + selected_remainder +
-                     ", i32 " + std::to_string(lane) + "\n";
-            packed_quotients = next_quotients;
-            packed_remainders = next_remainders;
-        }
+        m_out += "  switch i32 " + divisor32 + ", label %" + normal_label + " [\n";
+        m_out += "    i32 0, label %" + zero_label + "\n";
+        m_out += "    i32 -1, label %" + negative_label + "\n";
+        m_out += "  ]\n";
+
+        m_out += zero_label + ":\n";
+        const std::string negative = newtemp();
+        const std::string zero_quotients = newtemp();
+        m_out += "  " + negative + " = icmp slt <4 x i32> " + numerators + ", zeroinitializer\n";
+        m_out += "  " + zero_quotients + " = select <4 x i1> " + negative +
+                 ", <4 x i32> <i32 1, i32 1, i32 1, i32 1>, <4 x i32> <i32 -1, i32 -1, i32 -1, i32 -1>\n";
+        m_out += "  br label %" + join_label + "\n";
+
+        m_out += negative_label + ":\n";
+        const std::string negative_quotients = newtemp();
+        m_out += "  " + negative_quotients + " = sub <4 x i32> zeroinitializer, " + numerators + "\n";
+        m_out += "  br label %" + join_label + "\n";
+
+        m_out += normal_label + ":\n";
+        const std::string divisor_seed = newtemp();
+        const std::string divisor_vector = newtemp();
+        const std::string normal_quotients = newtemp();
+        const std::string normal_remainders = newtemp();
+        m_out += "  " + divisor_seed + " = insertelement <4 x i32> poison, i32 " + divisor32 + ", i32 0\n";
+        m_out += "  " + divisor_vector + " = shufflevector <4 x i32> " + divisor_seed +
+                 ", <4 x i32> poison, <4 x i32> zeroinitializer\n";
+        m_out += "  " + normal_quotients + " = sdiv <4 x i32> " + numerators + ", " + divisor_vector + "\n";
+        m_out += "  " + normal_remainders + " = srem <4 x i32> " + numerators + ", " + divisor_vector + "\n";
+        m_out += "  br label %" + join_label + "\n";
+
+        m_out += join_label + ":\n";
+        const std::string packed_quotients = newtemp();
+        const std::string packed_remainders = newtemp();
+        m_out += "  " + packed_quotients + " = phi <4 x i32> [ " + zero_quotients +
+                 ", %" + zero_label + " ], [ " + negative_quotients + ", %" + negative_label +
+                 " ], [ " + normal_quotients + ", %" + normal_label + " ]\n";
+        m_out += "  " + packed_remainders + " = phi <4 x i32> [ " + numerators +
+                 ", %" + zero_label + " ], [ zeroinitializer, %" + negative_label +
+                 " ], [ " + normal_remainders + ", %" + normal_label + " ]\n";
 
         // Bitcast preserves all four 32-bit words including upper 32-bit
         // halves of each 64-bit bank. Unlike PDIVW, sign extension of

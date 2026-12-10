@@ -1112,3 +1112,36 @@ increased the four-lane O3 wrapper instruction count from 84 to 86
 it to 74 instructions / 198 bytes on both x86 targets and passed all
 65,536 signed halfword divisor values per target against the oracle.
 Evaluate that shared control-flow form separately in A6.13c.2.
+
+### A6.13c.2 — Shared PDIVBW exceptional control flow
+
+PDIVBW branches once on the signed low-halfword divisor for all four
+numerators. Zero selects the existing signed quotient fallback and
+original remainder vector; -1 performs wrapping vector negation with
+zero remainder (including INT_MIN). Only other divisors reach the
+i32 vector-shaped sdiv/srem; x86 lowers these to scalar native division.
+All three paths join before the unchanged full-width HI/LO writeback.
+No per-lane exceptional guards, no i64 division, no policy/ABI change.
+
+Matched isolated LLVM IR wrappers, compiled with Clang 17, passed all
+65,536 halfword divisors per implementation, optimization level and
+target. Each input included INT_MIN, INT_MAX, two random word lanes
+and randomized unused divisor bits. Tested original i64, shared
+exceptional branches with scalar i32 division, and shared branches
+with vector-shaped i32 division: 786,432 four-lane comparisons total.
+The vector-shaped form was smallest in all four configurations.
+
+| Target | Optimization | Original instructions / symbol bytes | Selected instructions / symbol bytes |
+| --- | --- | ---: | ---: |
+| x86-64 | O0 | 100 / 321 | 76 / 283 |
+| x86-64 | O3 | 108 / 349 | 54 / 194 |
+| x86-64-v3 | O0 | 97 / 323 | 66 / 273 |
+| x86-64-v3 | O3 | 93 / 306 | 45 / 167 |
+
+These are matched isolated IR wrappers with input/output memory and
+all exceptional paths, not complete guest module counts or retail
+throughput. Extend the production division fixture with the exhaustive
+halfword corpus at O0/O3 (131,072 guest executions), retaining compiled
+objects for both x86 targets. Existing PDIVBW alias, zero register,
+cross-block and repeated-instruction tests remain active. Fresh
+production emitter and hosted CI qualification are outstanding.

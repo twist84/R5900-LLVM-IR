@@ -13,6 +13,7 @@ import llvmlite.binding as llvm
 from ee_diagnostic_stubs import register_ee_diagnostic_stubs
 from test_div1_ir_runtime import EEState, U128, make_aligned_state
 from test_mmi_word_ir_runtime import test_case as packed_case
+from test_mmi_divbw_ir_runtime import run_case as divbw_case
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 from compare_fmac_codegen import discover_tools, object_metrics, run
@@ -22,7 +23,7 @@ MASK64 = (1 << 64) - 1
 EDGES = (0, 1, 2, 3, 0x7fffffff, 0x80000000, 0x80000001,
          0xffffffff, 0xfffffffe, 0x7fff, 0x8000, 0xffff)
 MODES = (("div", 9), ("divu", 12), ("div1", 0), ("divu1", 3),
-         ("pdivw", None), ("pdivuw", None))
+         ("pdivw", None), ("pdivuw", None), ("pdivbw", None))
 
 
 def signed32(value):
@@ -75,7 +76,11 @@ def exercise(scalar, packed, root, mode, case, opt, target):
     subprocess.run(cmd, check=True)
     text = path.read_text()
     assert not any(op + " i64 " in text for op in ("sdiv", "srem", "udiv", "urem"))
-    assert ("udiv i32 " if "u" in mode else "sdiv i32 ") in text
+    if mode == "pdivbw":
+        assert "sdiv <4 x i32> " in text and "srem <4 x i32> " in text
+        assert "pdivbw_zero_" in text and "pdivbw_neg_" in text
+    else:
+        assert ("udiv i32 " if "u" in mode else "sdiv i32 ") in text
     module = llvm.parse_assembly(text)
     module.verify()
     machine = target.create_target_machine(opt=opt)
@@ -91,6 +96,15 @@ def exercise(scalar, packed, root, mode, case, opt, target):
     # ctypes class: accept void pointers for either fixture's state view.
     fn = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)(address)
     rng = random.Random(5900)
+    if mode == "pdivbw":
+        # Every signed halfword divisor, including 0/-1, with mixed-sign
+        # numerators and arbitrary ignored upper bits in the divisor GPR.
+        for d in range(1 << 16):
+            words = (0x80000000, 0x7fffffff, rng.getrandbits(32), rng.getrandbits(32))
+            lhs = sum(word << (32 * lane) for lane, word in enumerate(words))
+            rhs = d | (rng.getrandbits(112) << 16)
+            divbw_case(fn, mode, (*(rng.getrandbits(64) for _ in range(4)), lhs, rhs))
+        return 1 << 16, path
     pairs = list(itertools.product(EDGES, repeat=2))
     pairs += [(rng.getrandbits(32), rng.choice(EDGES) if i % 2 else rng.getrandbits(32))
               for i in range(2048)]
