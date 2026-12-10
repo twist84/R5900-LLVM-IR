@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -536,13 +538,169 @@ bool qualify_sync_region_candidates()
     return ok && admitted != 0u;
 }
 
+bool qualify_sync_region_cfg()
+{
+    using t_region = std::pair<uint32_t, uint32_t>;
+    const auto macro = [](uint32_t code)
+    {
+        return (0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+            (3u << 11u) | (4u << 6u) | code;
+    };
+    const uint32_t add = macro(0x28u);
+    const uint32_t mul = macro(0x2au);
+    const uint32_t madd = macro(0x08u);
+    const uint32_t ret = make_jr(31u);
+    const auto qualify = [](const char* name,
+        std::initializer_list<uint32_t> words,
+        std::initializer_list<t_region> expected_indices)
+    {
+        std::map<uint32_t, ee::s_ee_instruction> insn_map;
+        uint32_t pc = ENTRY_PC;
+        for (const uint32_t word : words)
+        {
+            const auto ins = ee::decode(pc, word);
+            if (ins.valid != ee::e_ee_valid::VALID)
+            {
+                std::fprintf(stderr, "%s: invalid instruction at %08x\n", name, pc);
+                return false;
+            }
+            insn_map.emplace(pc, ins);
+            pc += 4u;
+        }
+        ee::function_analyzer analyzer;
+        const auto functions = analyzer.analyze(insn_map, {ENTRY_PC});
+        if (functions.size() != 1u || functions[0].blocks.empty())
+        {
+            return false;
+        }
+        const auto& fn = functions[0];
+        std::set<t_region> expected;
+        for (const auto& indices : expected_indices)
+        {
+            expected.emplace(ENTRY_PC + indices.first * 4u,
+                             ENTRY_PC + indices.second * 4u);
+        }
+        std::set<t_region> actual;
+        for (const auto& bb : fn.blocks)
+        {
+            // Match the production CFG builder's actual instruction span,
+            // not a manually guessed block split or linear image scan.
+            std::vector<ee::s_ee_instruction> block;
+            for (uint32_t at = bb.start_pc; at < bb.end_pc; at += 4u)
+            {
+                const auto it = insn_map.find(at);
+                if (it != insn_map.end())
+                {
+                    block.push_back(it->second);
+                }
+            }
+            for (const auto& region : llvm::find_vu0_sync_region_candidates(block))
+            {
+                if (region.m_begin >= region.m_end ||
+                    region.m_end > block.size() ||
+                    !actual.emplace(block[region.m_begin].pc,
+                                    block[region.m_end - 1u].pc).second)
+                {
+                    return false;
+                }
+            }
+        }
+        if (actual != expected)
+        {
+            std::fprintf(stderr, "%s: CFG candidate ranges differ\n", name);
+            for (const auto& range : actual)
+            {
+                std::fprintf(stderr, "  actual %08x..%08x\n",
+                             range.first, range.second);
+            }
+            return false;
+        }
+
+        // Raw production IR: every basic block has a host resume switch
+        // entry. All selected instructions still call the normal FMAC
+        // helper, and every emitted specialization retains its sync.
+        llvm::llvm_context context("vu0_sync_cfg");
+        llvm::module_builder builder(context);
+        builder.emit_function_cfg(fn, insn_map, "guest_vu0_sync_cfg");
+        const std::string& ir = context.ir();
+        const std::size_t switch_at = ir.find("label %dispatch_unknown [");
+        const std::size_t switch_end = ir.find("  ]", switch_at);
+        if (switch_at == std::string::npos || switch_end == std::string::npos)
+        {
+            return false;
+        }
+        const std::string entries = ir.substr(switch_at, switch_end - switch_at);
+        for (const auto& bb : fn.blocks)
+        {
+            if (entries.find("i32 " + std::to_string(bb.start_pc) + ", label %") ==
+                std::string::npos)
+            {
+                std::fprintf(stderr, "%s: missing resume entry\n", name);
+                return false;
+            }
+        }
+        const std::string call = "call i32 @ee_vu0_ir_fmac_s";
+        for (const auto& region : actual)
+        {
+            for (uint32_t at = region.first; at <= region.second; at += 4u)
+            {
+                const std::string args = "(ptr %cpu, ptr %rt, i32 " +
+                    std::to_string(at) + ", i32 ";
+                bool found = false;
+                for (std::size_t pos = ir.find(call); pos != std::string::npos;
+                     pos = ir.find(call, pos + call.size()))
+                {
+                    const auto end = ir.find('\n', pos);
+                    if (ir.substr(pos, end - pos).find(args) != std::string::npos)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    std::fprintf(stderr, "%s: missing FMAC call at %08x\n", name, at);
+                    return false;
+                }
+            }
+        }
+        const std::string definition = "define internal i32 @ee_vu0_ir_fmac_s";
+        std::size_t helpers = 0u;
+        for (std::size_t pos = ir.find(definition); pos != std::string::npos;
+             pos = ir.find(definition, pos + definition.size()))
+        {
+            const auto end = ir.find("\n}\n", pos);
+            if (end == std::string::npos ||
+                ir.substr(pos, end - pos).find(
+                    "call ptr @ee_vu0_ir_sync(ptr %cpu, ptr %rt, i32 %pc)") ==
+                    std::string::npos)
+            {
+                return false;
+            }
+            ++helpers;
+        }
+        std::printf("COP2 CFG %s: %zu blocks, %zu regions, %zu synchronized helpers\n",
+                    name, fn.blocks.size(), actual.size(), helpers);
+        return helpers != 0u;
+    };
+
+    const uint32_t likely = (0x14u << 26u) | (8u << 21u) |
+        (9u << 16u) | 2u;
+    return qualify("straight", {add, mul, madd, ret, 0u}, {{0u, 2u}}) &&
+        qualify("likely_slot", {add, mul, likely, add, mul, add, mul, ret, 0u},
+                {{0u, 1u}, {5u, 6u}}) &&
+        qualify("backedge", {add, mul, make_beq(8u, 9u, -2), add, ret, 0u}, {}) &&
+        qualify("join", {make_beq(8u, 9u, 3), add, add, mul, add, mul, ret, 0u},
+                {{2u, 3u}, {4u, 5u}});
+}
+
 }
 
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--qualify-sync-regions") == 0)
     {
-        return qualify_sync_region_candidates() ? 0 : 1;
+        return qualify_sync_region_candidates() && qualify_sync_region_cfg() ? 0 : 1;
     }
     if (argc != 3)
     {
