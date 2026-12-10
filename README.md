@@ -1493,3 +1493,10 @@ traversal, keeping the original decoded preflight as the capture oracle.
 Add a 573,440-case selector differential matrix; execution and actual guard
 cost remain pending qualification. No native scheduler dispatch enabled.
 See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.6a — VU0 guarded-native amortization benchmark
+
+Extend the strict development fixture with matched O3 timing of old/new
+guards, native-only, guarded-native and interpreter slices. Sixteen
+configurations, batch resets and full-state checks outside timed intervals;
+no timing acceptance threshold or scheduler dispatch. Results pending CI.

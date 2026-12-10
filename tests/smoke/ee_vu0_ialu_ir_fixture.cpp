@@ -1,7 +1,11 @@
 // Development-only native prototype: never installed into the scheduler.
 #include "ee_runtime.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdio>
+#include <vector>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +13,10 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+
+#if defined(__linux__)
+#include <dlfcn.h>
+#endif
 
 namespace
 {
@@ -201,12 +209,170 @@ bool write(const std::string& path, const char* bytes, size_t size)
     out.close();
     return static_cast<bool>(out);
 }
+
+#if defined(__linux__)
+// Reconstruct the previous two-pass admission path for matched measurements.
+// All callers use a valid captured descriptor; this is not another public guard.
+uint32_t benchmark_two_pass(const s_ee_vu0_state& state,
+    const ee::s_ee_vu0_ialu_identity& identity, uint32_t count)
+{
+    if (state.m_micro_pc != identity.m_start_pc ||
+        identity.m_pair_count != count ||
+        ee::ee_vu0_preflight_ialu_prefix(&state, count, count) != count)
+    {
+        return 0u;
+    }
+    uint32_t pc = identity.m_start_pc & ee::EE_VU0_MICRO_MEMORY_MASK;
+    for (uint32_t i = 0u; i < count; ++i)
+    {
+        const auto* bytes = &state.m_micro_memory[pc];
+        for (uint32_t half = 0u; half < 2u; ++half)
+        {
+            uint32_t word = 0u;
+            for (uint32_t j = 0u; j < 4u; ++j)
+            {
+                word |= static_cast<uint32_t>(bytes[half * 4u + j]) << (j * 8u);
+            }
+            if (word != identity.m_words[i][half])
+            {
+                return 0u;
+            }
+        }
+        pc = (pc + 8u) & ee::EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return 1u;
+}
+
+bool benchmark(const s_ee_vu0_state& initial, uint32_t count, const char* library)
+{
+    constexpr uint32_t k_batch = 128u;
+    constexpr uint32_t k_repeats = 9u;
+    constexpr uint32_t k_modes = 5u;
+    constexpr uint32_t k_flags =
+        ee::EE_VU0_EXECUTE_STOP_AT_E | ee::EE_VU0_EXECUTE_EXACT_CYCLES;
+    ee::s_ee_vu0_ialu_identity identity{};
+    if (ee::ee_vu0_capture_ialu_identity(&initial, count, &identity) != 1u)
+    {
+        return false;
+    }
+    void* handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr)
+    {
+        return false;
+    }
+    using t_probe = uint32_t (*)(s_ee_vu0_state*);
+    const auto probe = reinterpret_cast<t_probe>(dlsym(handle, "probe"));
+    if (probe == nullptr)
+    {
+        dlclose(handle);
+        return false;
+    }
+
+    ee::s_ee_vu0_ialu_engine engine{};
+    ee::s_ee_cpu_state cpu{};
+    s_ee_vu0_state expected;
+    std::memcpy(&expected, &initial, sizeof(expected));
+    if (ee::ee_vu0_execute_ialu_callback(&engine, &cpu, &expected,
+            count, k_flags, 0u) != 0u)
+    {
+        dlclose(handle);
+        return false;
+    }
+
+    std::vector<s_ee_vu0_state> states(k_batch);
+    std::array<std::array<double, k_repeats>, k_modes> timings{};
+    bool ok = true;
+    for (uint32_t round = 0u; round <= k_repeats && ok; ++round)
+    {
+        for (uint32_t offset = 0u; offset < k_modes && ok; ++offset)
+        {
+            // Rotate mode order; round zero warms up each path.
+            const uint32_t mode = (round + offset) % k_modes;
+            for (auto& state : states)
+            {
+                std::memcpy(&state, &initial, sizeof(state));
+            }
+            uint64_t checksum = 0u;
+            const auto start = std::chrono::steady_clock::now();
+            // Keep mode selection outside the timed per-call loop.
+            switch (mode)
+            {
+            case 0u:
+                for (const auto& state : states)
+                {
+                    checksum += benchmark_two_pass(state, identity, count);
+                }
+                break;
+            case 1u:
+                for (const auto& state : states)
+                {
+                    checksum += ee::ee_vu0_validate_ialu_identity(
+                        &state, &identity, count, count);
+                }
+                break;
+            case 2u:
+                for (auto& state : states)
+                {
+                    checksum += probe(&state);
+                }
+                break;
+            case 3u:
+                for (auto& state : states)
+                {
+                    if (ee::ee_vu0_validate_ialu_identity(&state, &identity,
+                            count, count) == 1u)
+                    {
+                        checksum += probe(&state);
+                    }
+                }
+                break;
+            default:
+                for (auto& state : states)
+                {
+                    checksum += ee::ee_vu0_execute_ialu_callback(&engine, &cpu,
+                        &state, count, k_flags, 0u);
+                }
+                break;
+            }
+            const auto stop = std::chrono::steady_clock::now();
+            const uint64_t expected_checksum =
+                mode < 2u ? k_batch : mode < 4u ? k_batch * count : 0u;
+            ok = checksum == expected_checksum;
+            const auto& target = mode < 2u ? initial : expected;
+            for (const auto& state : states)
+            {
+                if (std::memcmp(&state, &target, sizeof(state)) != 0)
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (round != 0u)
+            {
+                timings[mode][round - 1u] =
+                    std::chrono::duration<double, std::nano>(stop - start).count() / k_batch;
+            }
+        }
+    }
+    dlclose(handle);
+    if (ok)
+    {
+        for (auto& samples : timings)
+        {
+            std::sort(samples.begin(), samples.end());
+            std::printf("%.3f %.3f %.3f\n", samples.front(),
+                samples[k_repeats / 2u], samples.back());
+        }
+    }
+    return ok;
+}
+#endif
 } // namespace
 
 int main(int argc, char** argv)
 {
     uint32_t scenario = 0u, count = 0u, seed = 0u;
-    if (argc != 5 || !parse(argv[2], scenario) || scenario > 1u ||
+    if ((argc != 5 && argc != 6) || !parse(argv[2], scenario) || scenario > 1u ||
         !parse(argv[3], count) || count == 0u || count > 8u ||
         !parse(argv[4], seed))
     {
@@ -247,6 +413,15 @@ int main(int argc, char** argv)
     {
         install(state, pc, lower);
         pc = (pc + 8u) & ee::EE_VU0_MICRO_MEMORY_MASK;
+    }
+
+    if (argc == 6)
+    {
+#if defined(__linux__)
+        return benchmark(state, count, argv[5]) ? 0 : 1;
+#else
+        return 1;
+#endif
     }
 
     const auto ir = lift_prefix(state, count);

@@ -19,7 +19,10 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     clang, _, objdump = discover_tools()
-    report = {"clang": run([clang, "--version"]), "rows": [], "comparisons": 0}
+    report = {"clang": run([clang, "--version"]), "rows": [], "comparisons": 0,
+              "timings": [], "timing_unit": "ns per prefix",
+              "timing_batch": 128, "timing_repeats": 9,
+              "timing_scope": "warm matched fixtures, reset and comparison excluded"}
     report_path = out / "results.json"
     for scenario, count in itertools.product(range(2), (1, 2, 4, 8)):
         stem = out / f"case-{scenario}-{count}"
@@ -59,6 +62,19 @@ def main():
                     raise RuntimeError(f"{scenario=} {count=} {arch=} {opt=} {seed=} "
                                        f"{result=} first different state byte={differing}")
                 report["comparisons"] += 1
+            if opt == 3:
+                log = run([fixture, stem, scenario, count, 0, library])
+                values = [list(map(float, line.split())) for line in log.splitlines()]
+                modes = ("two_pass_guard", "one_pass_guard", "native_only",
+                         "guarded_native", "interpreter")
+                if len(values) != len(modes) or any(
+                        len(row) != 3 or not 0 <= row[0] <= row[1] <= row[2]
+                        for row in values):
+                    raise RuntimeError("invalid matched timing output")
+                report["timings"].append(dict(
+                    scenario=scenario, count=count, arch=arch, opt=opt,
+                    paths={mode: dict(min_ns=row[0], median_ns=row[1], max_ns=row[2])
+                           for mode, row in zip(modes, values)}))
             asm = run([objdump, "-d", "--no-show-raw-insn", obj])
             sections = run([objdump, "-h", obj])
             obj.with_suffix(".asm").write_text(asm, encoding="utf-8")
@@ -66,7 +82,8 @@ def main():
                                        ir_sha256=hashlib.sha256(ir.read_bytes()).hexdigest(),
                                        **object_metrics(asm, sections)))
             report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if report["comparisons"] != 512 or len(report["rows"]) != 32:
+    if (report["comparisons"] != 512 or len(report["rows"]) != 32 or
+            len(report["timings"]) != 16):
         raise RuntimeError("incomplete prototype qualification")
     report["status"] = "passed"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
