@@ -773,3 +773,23 @@ adjustments outside -124..125 use V5. No contraction is enabled.
 Qualification checks relative error (0.05% raw, 0.0001% refined),
 exact fallback, directed range transitions and instruction emission.
 No production selection, scheduling, ABI or Q/P readiness changes.
+
+### A6.6a — Simple native EFU arithmetic candidates
+
+The generated VU1 program currently calls the shared runtime EFU
+callback and schedules the returned value/latency through its P
+pipeline. This batch introduces development-only LLVM helpers for
+ESADD, ERSADD, ELENG, ERLENG, ESUM, ESQRT, ERSQRT and ERCPR.
+Normal exponent 100..154 operands use native scalar/packed arithmetic.
+Vector exponent-zero payloads flush to signed zero; W is ignored
+for the three-component square operations. ESUM conservatively
+rejects mixed signs. Scalar zero, out-of-domain exponents and
+reciprocal of an all-zero square sum reject to the existing callback.
+
+The helpers return the current callback-style packed value/latency
+or zero on refusal. The compiled comparison uses the existing
+runtime EFU probe, whose shared arithmetic remains strict even in
+a V5 build. Compare sign, zero, up to 16 encoding steps on admitted
+results, exact model latency, admission and assembly. No production
+emitter, callback ABI, WAITP, MFP or P readiness changes. The five
+polynomial operations remain untouched. No measured throughput claim.

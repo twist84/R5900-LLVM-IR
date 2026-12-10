@@ -140,6 +140,12 @@ jobs:
       - name: Compare fused MAC with pre-product cancellation guard
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_fused_mac_guard.py --codegen fmac-codegen --output fused-mac-guard
+      - name: Build strict EFU reference probe
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: cmake --build build-approx --target ee_vu1_efu_probe --parallel 2 -- -k 0
+      - name: Compare native simple EFU arithmetic
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_efu.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu
       - name: Compare native VU fixed-point conversions
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
@@ -160,6 +166,7 @@ jobs:
             native-mul/
             native-root/
             estimate-div/
+            native-efu/
             native-fma/
             fused-mac-guard/
             native-timing/
