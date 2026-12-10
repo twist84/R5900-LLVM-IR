@@ -10,7 +10,9 @@ import re
 
 from compare_fmac_codegen import run
 
-DEFINITION = re.compile(r"(?m)^define\b[^\n]*?@([\w.$-]+)\([^\n]*(?:\n[^\n{]*)*?\{[ \t]*\n([\s\S]*?)^\}")
+DEFINITION = re.compile(
+    r"(?m)^define\b[^\n]*?@([\w.$-]+)\([^\n]*?"
+    r"(?:\n[ \t]+[^\n]*?)*?\{[ \t]*\n([\s\S]*?)^\}[ \t]*$")
 LABEL = re.compile(r"^([\w.$-]+):(?:\s*;.*)?$")
 CALL = re.compile(r"\b(?:call|invoke|callbr)\s+[^@\n]*?@([\w.$-]+)\(")
 INDIRECT = re.compile(r"\b(?:call|invoke|callbr)\s+[^@\n]*?%[\w.$-]+\(")
@@ -113,6 +115,20 @@ fallback:
   ret void
 }
 """
+    assert [m[1] for m in DEFINITION.finditer(sample)] == [
+        "entry", "candidate", "shared", "unused"]
+    aggregate = """
+define internal { i32, i1 } @aggregate(i32 %x,
+    i1 %y) alwaysinline {
+entry:
+  ret { i32, i1 } zeroinitializer
+}
+define dso_local i32 @guest(ptr %a) {
+entry:
+  ret i32 0
+}
+"""
+    assert [m[1] for m in DEFINITION.finditer(aggregate)] == ["aggregate", "guest"]
     result = inventory(sample, "entry")
     assert result["reachable_definitions"] == 3
     assert result["unreachable_definitions"] == ["unused"]
