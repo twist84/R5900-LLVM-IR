@@ -249,12 +249,16 @@ def main():
         status_cases = ("integer", "normal", "wrap", "stores", "acc", "conversions", "flags", "q")
         extra_cases = (("mac-history",) +
                        tuple(case + "-dead-mac" for case in set(mac_cases + status_cases)) +
-                       tuple(case + "-status-chain" for case in status_cases))
+                       tuple(case + "-status-chain" for case in status_cases) +
+                       tuple(case + "-sticky-status" for case in status_cases))
         selected = (("q", "q-readiness", "p", "p-readiness") if args.pipeline_policy
                     else args.cases or cases)
         assert all(case in cases + extra_cases for case in selected)
         for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
+            sticky_status = case.endswith("-sticky-status")
+            if sticky_status:
+                case = case.removesuffix("-sticky-status")
             status_chain = case.endswith("-status-chain")
             if status_chain:
                 case = case.removesuffix("-status-chain")
@@ -272,6 +276,7 @@ def main():
                 case = case.removesuffix("-cache")
             options = (["--scalar-readiness"] if readiness else
                        ["--register-cache"] if register_cache else
+                       ["--sticky-status"] if sticky_status else
                        ["--status-chain"] if status_chain else
                        ["--dead-mac"] if dead_mac else ["--defer-mac"] if defer_mac else [])
             expected = list(map(int, subprocess.check_output(

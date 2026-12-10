@@ -30,34 +30,16 @@ BASELINE = """
 }
 """
 CANDIDATE = """
-  %m = insertelement <4 x i32> poison, i32 %mask, i32 0
-  %broadcast = shufflevector <4 x i32> %m, <4 x i32> poison, <4 x i32> zeroinitializer
-  %selected = and <4 x i32> %broadcast, <i32 8, i32 4, i32 2, i32 1>
-  %active = icmp ne <4 x i32> %selected, zeroinitializer
-  %exp = and <4 x i32> %bits, <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>
-  %z = icmp eq <4 x i32> %exp, zeroinitializer
-  %s = icmp slt <4 x i32> %bits, zeroinitializer
-  %zf = select <4 x i1> %z, <4 x i32> <i32 64, i32 64, i32 64, i32 64>, <4 x i32> zeroinitializer
-  %sf = select <4 x i1> %s, <4 x i32> <i32 128, i32 128, i32 128, i32 128>, <4 x i32> zeroinitializer
-  %uf = select <4 x i1> %u, <4 x i32> <i32 256, i32 256, i32 256, i32 256>, <4 x i32> zeroinitializer
-  %of = select <4 x i1> %o, <4 x i32> <i32 512, i32 512, i32 512, i32 512>, <4 x i32> zeroinitializer
-  %zs = or <4 x i32> %zf, %sf
-  %uo = or <4 x i32> %uf, %of
-  %current_events = or <4 x i32> %zs, %uo
-  %all_events = or <4 x i32> %current_events, %events
-  %lanes = select <4 x i1> %active, <4 x i32> %all_events, <4 x i32> zeroinitializer
-  %sticky = call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> %lanes)
-  %old_live = and i32 %old, 4080
-  %result = or i32 %old_live, %sticky
-  ret i32 %result
+  %r = call i32 @vu_status_sticky(<4 x i32> %bits, <4 x i1> %u, <4 x i1> %o, <4 x i32> %events, i32 %mask, i32 %old)
+  ret i32 %r
 }
 """
 
 
-def compile_probe(out, clang, objdump, arch, opt, candidate, helper):
+def compile_probe(out, clang, objdump, arch, opt, candidate, helper, sticky_helper):
     stem = ("lane-events" if candidate else "projected-baseline") + f"-{arch}-O{opt}"
     ir = out / (stem + ".ll")
-    ir.write_text(PREFIX + (CANDIDATE if candidate else BASELINE + helper),
+    ir.write_text(PREFIX + (CANDIDATE + sticky_helper if candidate else BASELINE + helper),
                   encoding="utf-8")
     obj = ir.with_suffix(".o")
     lib = ir.with_suffix(".so")
@@ -138,14 +120,17 @@ def main():
     marker = 'k_vu_flag_reduce_ir[] = R"IR('
     assert source.count(marker) == 1
     helper = source.split(marker, 1)[1].split(')IR"', 1)[0]
+    sticky_marker = 'k_vu_status_sticky_ir[] = R"IR('
+    assert source.count(sticky_marker) == 1
+    sticky_helper = source.split(sticky_marker, 1)[1].split(')IR"', 1)[0]
     report = dict(clang=run([clang, "--version"]), objdump=run([objdump, "--version"]),
                   projection_laws=projection_laws(), rows=[])
     for arch in ("x86-64", "x86-64-v3"):
         for opt in (0, 3):
             baseline_lib, baseline, baseline_metrics = compile_probe(
-                out, clang, objdump, arch, opt, False, helper)
+                out, clang, objdump, arch, opt, False, helper, sticky_helper)
             candidate_lib, candidate, candidate_metrics = compile_probe(
-                out, clang, objdump, arch, opt, True, helper)
+                out, clang, objdump, arch, opt, True, helper, sticky_helper)
             checked = qualify(baseline, candidate)
             assert checked == 66560
             report["rows"].append(dict(arch=arch, opt=opt, comparisons=checked,

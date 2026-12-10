@@ -71,7 +71,9 @@ int main(int argc, char** argv)
     const bool dead_mac = argc == 4 && std::strcmp(argv[3], "--dead-mac") == 0;
     const bool defer_mac = argc == 4 && std::strcmp(argv[3], "--defer-mac") == 0;
     const bool status_chain = argc == 4 && std::strcmp(argv[3], "--status-chain") == 0;
-    if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac && !status_chain)
+    const bool sticky_status = argc == 4 && std::strcmp(argv[3], "--sticky-status") == 0;
+    if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac &&
+        !status_chain && !sticky_status)
     {
         return 2;
     }
@@ -550,7 +552,7 @@ int main(int argc, char** argv)
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
     const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
-        register_cache ? 1u : status_chain ? (256u | 512u) :
+        register_cache ? 1u : sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
         dead_mac ? 256u : defer_mac ? 16u : 0u);
     if (scalar_readiness && (q_case || p_case))
     {

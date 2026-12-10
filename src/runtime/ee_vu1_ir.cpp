@@ -773,6 +773,10 @@ private:
         {
             m_ir += llvm::k_vu_flag_reduce_ir;
         }
+        if (m_ir.find("call i32 @vu_status_sticky(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_status_sticky_ir;
+        }
 #ifdef EE_NATIVE_EFU
         if (m_ir.find("call i64 @efu_selected(") != std::string::npos)
         {
@@ -1672,6 +1676,24 @@ private:
         std::string mac = "0";
         std::string deferred_current;
         const bool dead_mac = m_dead_mac && !m_upper_vector.empty() && !m_defer_mac;
+        // In an admitted straight-line invocation the same later FMAC
+        // overwrites both MAC and current Z/S/U/O. No flag history,
+        // FSSET, Q/P retirement or callback may observe the projection.
+        // Keep the rejected SSA chain separate from this experiment.
+        if (dead_mac && !m_dynamic && (m_register_pilots & 1024u) != 0u &&
+            (m_register_pilots & 512u) == 0u)
+        {
+            const auto old = read_fmac_status();
+            const auto status = operation("call i32 @vu_status_sticky(<4 x i32> " +
+                m_upper_vector + ", <4 x i1> " + m_upper_under_vector +
+                ", <4 x i1> " + m_upper_over_vector +
+                ", <4 x i32> " + m_upper_sticky_vector +
+                ", i32 " + std::to_string(mask) + ", i32 " + old + ")");
+            line("; p5q dead MAC packing");
+            line("; projected FMAC current STATUS");
+            write_fmac_status(status);
+            return;
+        }
         // Keep the deferred publication pilot and scalar path unchanged.
         if (!m_upper_vector.empty() && !m_defer_mac)
         {

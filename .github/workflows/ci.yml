@@ -203,8 +203,8 @@ jobs:
         run: python3 tests/tools/qualify_vu1_mac_kick.py --fixture build/ee_vu1_aot_fixture --output strict-combined-arithmetic/mac-kick
       - name: Qualify projected VU1 STATUS sticky reduction
         run: python3 tests/tools/qualify_vu1_status_projection.py --output strict-combined-arithmetic/status-projection
-      - name: Qualify straight-line VU1 STATUS SSA chain
-        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_status_chain.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/status-chain
+      - name: Qualify straight-line VU1 sticky STATUS lowering
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_sticky_status.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/sticky-status
       - name: Qualify restricted native VU0 IALU lowering prototype
         run: |
           cmake --build build --target ee_vu0_ialu_ir_fixture --parallel 2 -- -k 0

@@ -73,4 +73,34 @@ finish:
   ret { i32, i32 } %r1
 }
 )IR";
+
+    // Caller proves both MAC and current FMAC STATUS dead until overwrite.
+    // Preserve FDIV current/sticky and every active-lane sticky event.
+    inline constexpr char k_vu_status_sticky_ir[] = R"IR(
+define internal i32 @vu_status_sticky(<4 x i32> %bits,
+    <4 x i1> %u, <4 x i1> %o, <4 x i32> %events,
+    i32 %mask, i32 %old) alwaysinline {
+entry:
+  %m = insertelement <4 x i32> poison, i32 %mask, i32 0
+  %broadcast = shufflevector <4 x i32> %m, <4 x i32> poison, <4 x i32> zeroinitializer
+  %selected = and <4 x i32> %broadcast, <i32 8, i32 4, i32 2, i32 1>
+  %active = icmp ne <4 x i32> %selected, zeroinitializer
+  %exp = and <4 x i32> %bits, <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>
+  %z = icmp eq <4 x i32> %exp, zeroinitializer
+  %s = icmp slt <4 x i32> %bits, zeroinitializer
+  %zf = select <4 x i1> %z, <4 x i32> <i32 64, i32 64, i32 64, i32 64>, <4 x i32> zeroinitializer
+  %sf = select <4 x i1> %s, <4 x i32> <i32 128, i32 128, i32 128, i32 128>, <4 x i32> zeroinitializer
+  %uf = select <4 x i1> %u, <4 x i32> <i32 256, i32 256, i32 256, i32 256>, <4 x i32> zeroinitializer
+  %of = select <4 x i1> %o, <4 x i32> <i32 512, i32 512, i32 512, i32 512>, <4 x i32> zeroinitializer
+  %zs = or <4 x i32> %zf, %sf
+  %uo = or <4 x i32> %uf, %of
+  %current_events = or <4 x i32> %zs, %uo
+  %all_events = or <4 x i32> %current_events, %events
+  %lanes = select <4 x i1> %active, <4 x i32> %all_events, <4 x i32> zeroinitializer
+  %sticky = call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> %lanes)
+  %old_live = and i32 %old, 4080
+  %result = or i32 %old_live, %sticky
+  ret i32 %result
+}
+)IR";
 }
