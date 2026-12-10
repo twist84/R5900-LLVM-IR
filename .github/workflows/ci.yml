@@ -146,6 +146,7 @@ jobs:
         id: native-cop2-transfer
         run: |
           cmake --build build --target ee_vu0_jit_helpers ee_vu0_transfer_ir_fixture --parallel 2 -- -k 0
+          build/ee_vu0_transfer_ir_fixture --qualify-sync-regions
           .mmi-test-venv/bin/python tests/smoke/test_native_cop2_transfer.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-cop2-transfer
           .mmi-test-venv/bin/python tests/smoke/test_vu0_transfer_ir_runtime.py build/ee_vu0_transfer_ir_fixture build/libee_vu0_jit_helpers.so
       - uses: actions/upload-artifact@v7.0.2

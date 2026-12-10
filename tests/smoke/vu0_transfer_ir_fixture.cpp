@@ -3,6 +3,9 @@
 #include "function_analyzer.h"
 #include "llvm_context.h"
 #include "module_builder.h"
+#include "ee_vu0_sync_region.h"
+
+#include <initializer_list>
 
 #include <cstdint>
 #include <cstdio>
@@ -421,10 +424,126 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
 
     return false;
 }
+bool qualify_sync_region_candidates()
+{
+    using llvm::find_vu0_sync_region_candidates;
+    using llvm::is_vu0_sync_region_instruction;
+    const auto macro = [](uint32_t code)
+    {
+        return (0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+            (3u << 11u) | (4u << 6u) | code;
+    };
+    const auto check = [](const std::vector<ee::s_ee_instruction>& block,
+        std::initializer_list<llvm::s_vu0_sync_region_candidate> expected)
+    {
+        const auto actual = find_vu0_sync_region_candidates(block);
+        if (actual.size() != expected.size())
+        {
+            return false;
+        }
+        std::size_t i = 0u;
+        for (const auto& region : expected)
+        {
+            if (actual[i].m_begin != region.m_begin ||
+                actual[i].m_end != region.m_end)
+            {
+                return false;
+            }
+            ++i;
+        }
+        return true;
+    };
+    const auto decode_words = [](std::initializer_list<uint32_t> words)
+    {
+        std::vector<ee::s_ee_instruction> block;
+        for (const uint32_t word : words)
+        {
+            block.push_back(ee::decode(ENTRY_PC +
+                static_cast<uint32_t>(block.size() * 4u), word));
+        }
+        return block;
+    };
+    const uint32_t add = macro(0x28u);
+    const uint32_t mul = macro(0x2au);
+    const uint32_t madd_bc = macro(0x08u);
+    const uint32_t add_q = macro(0x20u);
+    const uint32_t ctc = make_cop2(6u, 8u, 31u);
+    const uint32_t launch = macro(0x38u);
+    const uint32_t load = (0x36u << 26u) | (8u << 21u) | (2u << 16u);
+    const uint32_t branch = make_beq(8u, 9u, 1);
+    bool ok = check({}, {}) &&
+        check(decode_words({add}), {}) &&
+        check(decode_words({add, mul, madd_bc}), {{0u, 3u}}) &&
+        check(decode_words({add, mul, add_q, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, ctc, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, launch, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, load, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, branch, add}), {{0u, 2u}}) &&
+        check(decode_words({add, branch, mul}), {}) &&
+        check(decode_words({add, make_jr(31u), mul}), {}) &&
+        check(decode_words({add, 0u, mul}), {});
+    auto gap = decode_words({add, mul});
+    gap[1].pc += 4u;
+    ok = ok && check(gap, {});
+    gap[1].pc = gap[0].pc;
+    ok = ok && check(gap, {});
+    gap[0].pc = 0xfffffffcu;
+    gap[1].pc = 0u;
+    ok = ok && check(gap, {});
+    auto invalid = decode_words({add, mul, add});
+    invalid[1].valid = ee::e_ee_valid::UNSUPPORTED;
+    ok = ok && check(invalid, {});
+    invalid = decode_words({add, mul});
+    invalid[1].rs = 0u;
+    ok = ok && check(invalid, {});
+    invalid = decode_words({add, mul});
+    invalid[1].annulled = true;
+    ok = ok && check(invalid, {});
+    // Each separately entered block starts without a predecessor fact.
+    ok = ok && check(decode_words({add}), {}) &&
+        check(decode_words({mul}), {});
+    // Independently enumerate the selected ordinary and secondary FMAC
+    // encoding classes. Use the actual decoder validity as an additional
+    // prerequisite, not a replacement for the independent opcode set.
+    std::size_t checked = 0u;
+    std::size_t admitted = 0u;
+    for (uint32_t special = 0u; special < 2u; ++special)
+    {
+        const uint32_t limit = special != 0u ? 128u : 60u;
+        for (uint32_t code = 0u; code < limit; ++code)
+        {
+            const uint32_t word = special != 0u
+                ? ((0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+                   (3u << 11u) | ((code & 0x7cu) << 4u) |
+                   0x3cu | (code & 3u))
+                : macro(code);
+            const auto ins = ee::decode(ENTRY_PC, word);
+            const bool selected = code < 0x10u ||
+                (code >= 0x18u && code <= 0x1bu) ||
+                code == 0x28u || code == 0x29u || code == 0x2au ||
+                code == 0x2cu || code == 0x2du;
+            const bool expected = selected &&
+                ins.valid == ee::e_ee_valid::VALID &&
+                ins.flow == ee::e_ee_flow::FLOW_NONE;
+            const bool actual = is_vu0_sync_region_instruction(ins);
+            ok = ok && (actual == expected);
+            ++checked;
+            admitted += actual ? 1u : 0u;
+        }
+    }
+    std::printf("COP2 region discovery: %zu encodings checked, %zu candidates; %s\n",
+        checked, admitted, ok ? "passed" : "failed");
+    return ok && admitted != 0u;
+}
+
 }
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--qualify-sync-regions") == 0)
+    {
+        return qualify_sync_region_candidates() ? 0 : 1;
+    }
     if (argc != 3)
     {
         std::fprintf(stderr,
