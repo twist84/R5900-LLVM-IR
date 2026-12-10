@@ -747,6 +747,10 @@ public:
         {
             flush_dynamic_vectors();
         }
+        if (!m_straight_status.empty())
+        {
+            line("store i32 " + m_straight_status + ", ptr %status, align 4");
+        }
         line("ret i32 " + std::to_string(steps));
         m_ir += "}\n";
         if ((m_register_pilots & 1u) != 0u)
@@ -1634,6 +1638,35 @@ private:
             operation("and i32 " + bits + ", " + std::to_string(mask));
     }
 
+    // Only admitted straight-line programs have no flag observers,
+    // scalar retirement, external callbacks or internal control-flow joins.
+    // The native ABI supplies independent architectural storage.
+    bool straight_status_chain() const
+    {
+        return !m_dynamic && (m_register_pilots & 512u) != 0u;
+    }
+
+    std::string read_fmac_status()
+    {
+        if (straight_status_chain() && !m_straight_status.empty())
+        {
+            return m_straight_status;
+        }
+        return operation("load i32, ptr %status, align 4");
+    }
+
+    void write_fmac_status(const std::string& value)
+    {
+        if (straight_status_chain())
+        {
+            m_straight_status = value;
+        }
+        else
+        {
+            line("store i32 " + value + ", ptr %status, align 4");
+        }
+    }
+
     void emit_flags(const std::array<std::string, 4>& values, uint32_t mask)
     {
         std::string mac = "0";
@@ -1642,7 +1675,7 @@ private:
         // Keep the deferred publication pilot and scalar path unchanged.
         if (!m_upper_vector.empty() && !m_defer_mac)
         {
-            const auto old = operation("load i32, ptr %status, align 4");
+            const auto old = read_fmac_status();
             const auto result = operation("call { i32, i32 } @vu_flags_reduce(<4 x i32> " +
                 m_upper_vector + ", <4 x i1> " + m_upper_under_vector +
                 ", <4 x i1> " + m_upper_over_vector +
@@ -1661,7 +1694,7 @@ private:
                 line("; p5q dead MAC packing");
             }
             const auto status = operation("extractvalue { i32, i32 } " + result + ", 1");
-            line("store i32 " + status + ", ptr %status, align 4");
+            write_fmac_status(status);
             if ((m_flag_history_mask & k_mac_history) != 0u)
             {
                 push_ring("mac", m_flag_time, mac);
@@ -1735,7 +1768,7 @@ private:
                 line("store i1 false, ptr %mac_pending, align 1");
             }
         }
-        const auto old = operation("load i32, ptr %status, align 4");
+        const auto old = read_fmac_status();
         auto status = operation("and i32 " + old + ", 4080");
         if (!m_upper_sticky_vector.empty() && mask == 15u)
         {
@@ -1769,7 +1802,7 @@ private:
                 std::to_string((1u << group) | (1u << (group + 6u))) + ", i32 0");
             status = operation("or i32 " + status + ", " + flag);
         }
-        line("store i32 " + status + ", ptr %status, align 4");
+        write_fmac_status(status);
         if ((m_flag_history_mask & k_mac_history) != 0u)
         {
             push_ring("mac", m_flag_time, mac);
@@ -2216,6 +2249,7 @@ private:
     std::bitset<144> m_runtime_ready{};
     bool m_defer_mac = false;
     bool m_dead_mac = false;
+    std::string m_straight_status;
     std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
     // straight-line path. Lower writes update cache before upper retirement.
