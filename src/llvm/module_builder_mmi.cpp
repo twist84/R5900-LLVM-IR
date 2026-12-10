@@ -194,26 +194,17 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
 
         if (sa == 0 || sa == 1) // PMFHL.LW / PMFHL.UW
         {
-            std::string vector = "undef";
-            for (uint32_t lane = 0; lane < 4; ++lane)
-            {
-                const std::string& source = halves[lane / 2][lane % 2];
-                std::string word_source = source;
-                if (sa == 1)
-                {
-                    const std::string shifted = newtemp();
-                    m_out += "  " + shifted + " = lshr i64 " + source + ", 32\n";
-                    word_source = shifted;
-                }
-                const std::string word = newtemp();
-                const std::string updated = newtemp();
-                m_out += "  " + word + " = trunc i64 " + word_source + " to i32\n";
-                m_out += "  " + updated + " = insertelement <4 x i32> " +
-                         vector + ", i32 " + word + ", i32 " +
-                         std::to_string(lane) + "\n";
-                vector = updated;
-            }
-            store_vec4i32(vector);
+            // Each bank supplies two 64-bit halves, LO followed by HI.
+            // Select the low or upper word of each half in bank order.
+            const std::string bank0 = build4i32(halves[0][0], halves[0][1]);
+            const std::string bank1 = build4i32(halves[1][0], halves[1][1]);
+            const std::string mask = sa == 0
+                ? "<i32 0, i32 2, i32 4, i32 6>"
+                : "<i32 1, i32 3, i32 5, i32 7>";
+            const std::string result = newtemp();
+            m_out += "  " + result + " = shufflevector <4 x i32> " + bank0 +
+                     ", <4 x i32> " + bank1 + ", <4 x i32> " + mask + "\n";
+            store_vec4i32(result);
             return;
         }
 
