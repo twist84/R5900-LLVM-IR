@@ -129,6 +129,9 @@ def run_opt_level(fixture_exe, temp_dir, opt_level, byte_shift, half_shift):
             declaration = f"declare {vector} @llvm.{intrinsic}.{suffix}("
             require(ir.count(declaration) == 1,
                     f"O{opt_level}: missing or duplicate {declaration}")
+    require(ir.count("declare i128 @llvm.fshr.i128(") == 1 and
+            ir.count("call i128 @llvm.fshr.i128(") == 2,
+            f"O{opt_level}: QFSRV intrinsic calls/declaration differ")
     module = llvm.parse_assembly(ir)
     module.verify()
     module.triple = llvm.get_default_triple()

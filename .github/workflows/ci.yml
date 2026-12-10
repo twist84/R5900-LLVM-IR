@@ -72,6 +72,15 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_mmi_word_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_mac_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
+      - name: Verify native QFSRV and COP1 equality reductions
+        run: |
+          cmake --build build --target ee_fpu_compare_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_native_qfsrv_compare.py --mmi build/ee_mmi1_ir_fixture --cop1 build/ee_fpu_compare_ir_fixture --output qfsrv-compare-production
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qfsrv-compare-production
+          path: qfsrv-compare-production/
+          if-no-files-found: error
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

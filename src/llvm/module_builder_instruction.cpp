@@ -1808,15 +1808,20 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                     const std::string exponent = newtemp();
                     const std::string zero = newtemp();
                     const std::string bits = newtemp();
-                    const std::string negative = newtemp();
-                    const std::string negative_key = newtemp();
-                    const std::string positive_key = newtemp();
-                    const std::string key = newtemp();
-
                     m_out += "  " + exponent + " = and i32 " + raw + ", 2139095040\n";
                     m_out += "  " + zero + " = icmp eq i32 " + exponent + ", 0\n";
                     m_out += "  " + bits + " = select i1 " + zero +
                              ", i32 0, i32 " + raw + "\n";
+                    // Equality needs only canonical zero handling. The
+                    // ordered key is bijective on those canonical words.
+                    if (fp_funct == 0x32)
+                    {
+                        return bits;
+                    }
+                    const std::string negative = newtemp();
+                    const std::string negative_key = newtemp();
+                    const std::string positive_key = newtemp();
+                    const std::string key = newtemp();
                     m_out += "  " + negative + " = icmp slt i32 " + bits + ", 0\n";
                     m_out += "  " + negative_key + " = xor i32 " + bits + ", -1\n";
                     m_out += "  " + positive_key + " = xor i32 " + bits + ", -2147483648\n";

@@ -35,7 +35,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 4)
     {
-        std::fprintf(stderr, "usage: ee_mmi1_ir_fixture output.ll [opt_level] [abs-word|abs-half]\n");
+        std::fprintf(stderr, "usage: ee_mmi1_ir_fixture output.ll [opt_level] [abs-word|abs-half|qfsrv|qfsrv-rs|qfsrv-rt|qfsrv-zero]\n");
         return 2;
     }
 
@@ -101,14 +101,23 @@ int main(int argc, char** argv)
     if (argc == 4)
     {
         const std::string_view mode = argv[3];
-        if (mode != "abs-word" && mode != "abs-half")
+        if (mode == "abs-word" || mode == "abs-half")
+        {
+            const uint8_t sa = mode == "abs-word" ? 1u : 5u;
+            words = {make_mmi(0, 4, 4, sa, 0x28)};
+        }
+        else if (mode == "qfsrv" || mode == "qfsrv-rs" ||
+                 mode == "qfsrv-rt" || mode == "qfsrv-zero")
+        {
+            const uint8_t rd = mode == "qfsrv-rs" ? 4u :
+                mode == "qfsrv-rt" ? 5u : mode == "qfsrv-zero" ? 0u : 6u;
+            words = {make_mmi(4, 5, rd, 27u, 0x28)};
+        }
+        else
         {
             std::fprintf(stderr, "invalid MMI1 fixture mode\n");
             return 2;
         }
-        // Isolate one actual production operation with rd == rt.
-        const uint8_t sa = mode == "abs-word" ? 1u : 5u;
-        words = {make_mmi(0, 4, 4, sa, 0x28)};
     }
 
     std::map<uint32_t, ee::s_ee_instruction> insn_map;

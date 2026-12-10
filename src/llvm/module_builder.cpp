@@ -464,6 +464,12 @@ void module_builder::end_function()
         }
     }
 
+    if (m_out.find("call i128 @llvm.fshr.i128(") != std::string::npos &&
+        m_out.find("declare i128 @llvm.fshr.i128(") == std::string::npos)
+    {
+        m_out += "declare i128 @llvm.fshr.i128(i128, i128, i128)\n";
+    }
+
     // Emit these only in modules that actually use them. Unrelated IR
     // retains its existing text/hash and native cache identity.
     if (m_out.find("call void @ee_mem_read128_guest(", m_quadword_entry_offset) != std::string::npos)

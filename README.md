@@ -992,3 +992,23 @@ the 36 actual cross-policy admission checks. Code-size changes are
 reported rather than treated as retail throughput; no automatic policy
 promotion. These measurements do not substitute for ps2autotests,
 parent cache/target admission or matched retail replay acceptance.
+
+### A6.13a — Exact funnel shift and COP1 equality
+
+QFSRV uses LLVM's modulo-width i128 right funnel shift: rt at count zero,
+otherwise the low 128 bits of the concatenation {rs,rt} shifted right.
+Only the used intrinsic is declared. C.EQ.S compares raw words after
+canonicalizing exponent-zero operands, since ordered-key conversion is
+bijective and unnecessary for equality. C.LT.S/C.LE.S retain the existing
+ordering because isolated alternatives did not consistently reduce code
+size on both x86 targets. No arithmetic policy or ABI change.
+
+Directed production JIT qualification covers all 128 shift counts,
+noncanonical saved counts, both destination aliases and discard, as well
+as randomized raw equality, exponent-zero payloads, exponent-255 words,
+FCSR preservation and guest PC/exit state. Retain actual fixture object
+metrics at O0/O3 for baseline x86-64 and x86-64-v3. Isolated clang 17 O3
+comparisons: QFSRV 21 -> 12 instructions (65 -> 42 bytes); C.EQ.S
+18 -> 10 instructions (54 -> 30 bytes), both targets. Isolated equivalent
+IR passed 32,768 QFSRV and 65,636 equality comparisons; these are not
+full-emitter results or retail performance measurements.

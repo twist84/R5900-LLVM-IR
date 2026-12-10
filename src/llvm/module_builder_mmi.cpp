@@ -1345,14 +1345,7 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
                 const std::string source_a = newtemp();
                 const std::string source_b = newtemp();
                 const std::string sa_raw = newtemp();
-                const std::string sa_masked = newtemp();
-                const std::string is_zero = newtemp();
-                const std::string sa_safe = newtemp();
                 const std::string sa128 = newtemp();
-                const std::string inverse = newtemp();
-                const std::string upper = newtemp();
-                const std::string lower = newtemp();
-                const std::string combined = newtemp();
                 const std::string result = newtemp();
                 const std::string result_lo = newtemp();
                 const std::string result_hi_shifted = newtemp();
@@ -1362,17 +1355,11 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
                 m_out += "  " + source_a + " = bitcast <2 x i64> " + a_vec + " to i128\n";
                 m_out += "  " + source_b + " = bitcast <2 x i64> " + b_vec + " to i128\n";
                 m_out += "  " + sa_raw + " = load i32, ptr " + sa_ptr + "\n";
-                // MTSAB/MTSAH generate aligned bit counts in 0..120. Keep
-                // malformed saved state from producing an out-of-range IR shift.
-                m_out += "  " + sa_masked + " = and i32 " + sa_raw + ", 127\n";
-                m_out += "  " + is_zero + " = icmp eq i32 " + sa_masked + ", 0\n";
-                m_out += "  " + sa_safe + " = select i1 " + is_zero + ", i32 1, i32 " + sa_masked + "\n";
-                m_out += "  " + sa128 + " = zext i32 " + sa_safe + " to i128\n";
-                m_out += "  " + inverse + " = sub i128 128, " + sa128 + "\n";
-                m_out += "  " + upper + " = shl i128 " + source_a + ", " + inverse + "\n";
-                m_out += "  " + lower + " = lshr i128 " + source_b + ", " + sa128 + "\n";
-                m_out += "  " + combined + " = or i128 " + upper + ", " + lower + "\n";
-                m_out += "  " + result + " = select i1 " + is_zero + ", i128 " + source_b + ", i128 " + combined + "\n";
+                // fshr masks the count modulo 128 and returns rt for
+                // zero. This also defines malformed saved SA values.
+                m_out += "  " + sa128 + " = zext i32 " + sa_raw + " to i128\n";
+                m_out += "  " + result + " = call i128 @llvm.fshr.i128(i128 " +
+                         source_a + ", i128 " + source_b + ", i128 " + sa128 + ")\n";
                 m_out += "  " + result_lo + " = trunc i128 " + result + " to i64\n";
                 m_out += "  " + result_hi_shifted + " = lshr i128 " + result + ", 64\n";
                 m_out += "  " + result_hi + " = trunc i128 " + result_hi_shifted + " to i64\n";
