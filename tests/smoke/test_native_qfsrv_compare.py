@@ -75,11 +75,13 @@ def test_compare(fixture, root, opt, target):
     rng = random.Random(5900)
     function, engine, module, machine = compile_jit(fixture, root, "c_eq", target, opt)
     text = (root / "c_eq.ll").read_text()
+    (root / f"c_eq-O{opt}.ll").write_text(text)
     assert "fcmp " not in text
     # The production equality fixture must not generate ordered-key XORs.
     entry = text.split("define i32 @guest_fpu_compare_test(", 1)[-1].split("\n}", 1)[0]
     assert not any(" = xor i32 " in line and line.endswith((", -1", ", -2147483648"))
                    for line in entry.splitlines()), "ordered key retained for equality"
+    assert " = or i1 " in entry and ", 2139095040" in entry, "zero-pair predicate missing"
     backing, state = aligned_state()
     words = [0, 1, 0x007fffff, 0x80000000, 0x80000001, 0x807fffff,
              0x00800000, 0x80800000, 0x3f800000, 0xbf800000,
@@ -104,7 +106,8 @@ def test_compare(fixture, root, opt, target):
         expected = (initial & ~FCC0_MASK) | (FCC0_MASK if equal else 0)
         assert function(ctypes.byref(state), None) == 3
         assert state.pc == 0x00130004 and state.exit_reason == 3
-        assert state.fcsr == expected, (opt, a, b, state.fcsr, expected)
+        assert state.fcsr == expected, (opt, hex(a), hex(b), hex(initial),
+                                        hex(state.fcsr), hex(expected))
         assert state.fpr[1] == a and state.fpr[2] == b
     return len(pairs)
 

@@ -1812,12 +1812,6 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                     m_out += "  " + zero + " = icmp eq i32 " + exponent + ", 0\n";
                     m_out += "  " + bits + " = select i1 " + zero +
                              ", i32 0, i32 " + raw + "\n";
-                    // Equality needs only canonical zero handling. The
-                    // ordered key is bijective on those canonical words.
-                    if (fp_funct == 0x32)
-                    {
-                        return bits;
-                    }
                     const std::string negative = newtemp();
                     const std::string negative_key = newtemp();
                     const std::string positive_key = newtemp();
@@ -1836,6 +1830,25 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                     const std::string false_value = newtemp();
                     m_out += "  " + false_value + " = add i1 0, 0\n";
                     set_fcc(false_value);
+                }
+                else if (fp_funct == 0x32)
+                {
+                    // Raw equality or two exponent-zero words. One combined
+                    // exponent test handles signed zeros and all denormals;
+                    // every nonzero-exponent payload remains significant.
+                    const std::string fa = load_fpr_i32(fs);
+                    const std::string fb = load_fpr_i32(ft);
+                    const std::string combined = newtemp();
+                    const std::string exponents = newtemp();
+                    const std::string both_zero = newtemp();
+                    const std::string raw_equal = newtemp();
+                    const std::string cmp = newtemp();
+                    m_out += "  " + combined + " = or i32 " + fa + ", " + fb + "\n";
+                    m_out += "  " + exponents + " = and i32 " + combined + ", 2139095040\n";
+                    m_out += "  " + both_zero + " = icmp eq i32 " + exponents + ", 0\n";
+                    m_out += "  " + raw_equal + " = icmp eq i32 " + fa + ", " + fb + "\n";
+                    m_out += "  " + cmp + " = or i1 " + both_zero + ", " + raw_equal + "\n";
+                    set_fcc(cmp);
                 }
                 else
                 {
