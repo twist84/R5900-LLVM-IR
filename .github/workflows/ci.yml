@@ -156,6 +156,15 @@ jobs:
           name: native-vu0-indexed
           path: native-vu0-indexed/
           if-no-files-found: warn
+      - name: Verify shared VU0 cold failure exits
+        id: native-vu0-cold-exit
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_cold_exit.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-vu0-cold-exit.outcome == 'success' || steps.native-vu0-cold-exit.outcome == 'failure') }}
+        with:
+          name: native-vu0-cold-exit
+          path: native-vu0-cold-exit/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

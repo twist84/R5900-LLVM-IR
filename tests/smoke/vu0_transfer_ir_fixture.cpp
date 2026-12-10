@@ -297,6 +297,38 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         return true;
     }
 
+    if (mode == "cold_vu0_mixed")
+    {
+        // Include two failure edges at one indexed instruction PC and
+        // the existing generic control-register helper failure edge.
+        words = {make_cop2(1u, 8u, 6u),
+                 vu_special(0x34u, 15u, 1u, 3u),
+                 make_cop2(6u, 9u, 16u)};
+        return true;
+    }
+    if (mode.rfind("cold_vu0_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 15u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 15u + static_cast<size_t>(consumed) ||
+            (count != 1u && count != 2u && count != 4u && count != 8u && count != 16u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            switch (i % 4u)
+            {
+            case 0u: words.push_back(make_cop2(1u, 8u, 6u) | (i & 1u)); break;
+            case 1u: words.push_back(make_cop2(5u, 8u, 7u) | (i & 1u)); break;
+            case 2u: words.push_back(make_cop2(2u, 9u, 6u) | (i & 1u)); break;
+            default: words.push_back(make_cop2(6u, 9u, 7u) | (i & 1u)); break;
+            }
+        }
+        return true;
+    }
+
     uint8_t cop2_rs = 0;
     if (mode.rfind("qmfc2", 0) == 0)
         cop2_rs = 0x01;

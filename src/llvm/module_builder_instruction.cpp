@@ -102,12 +102,7 @@ std::string module_builder::emit_vu0_transfer_sync(const ee::s_ee_instruction& i
              ", i32 " + std::to_string(ins.pc) + ")\n";
     m_out += "  " + ok + " = icmp eq i32 " + result + ", 0\n";
     m_out += "  br i1 " + ok + ", label %" + commit + ", label %" + fail + "\n";
-    m_out += fail + ":\n";
-    const std::string pc_ptr = state_field(6);
-    const std::string exit_ptr = state_field(7);
-    m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
-    m_out += "  store i32 4, ptr " + exit_ptr + "\n";
-    m_out += "  ret i32 4\n";
+    emit_vu0_failure_exit(fail, ins.pc);
     m_out += commit + ":\n";
     return state_ptr;
 }
@@ -164,12 +159,7 @@ void module_builder::emit_vu0_indexed_memory(const ee::s_ee_instruction& ins,
              ", label %" + commit + "\n";
     if (mask != 0u)
     {
-        m_out += fail + ":\n";
-        const std::string pc_ptr = state_field(6);
-        const std::string exit_ptr = state_field(7);
-        m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
-        m_out += "  store i32 4, ptr " + exit_ptr + "\n";
-        m_out += "  ret i32 4\n";
+        emit_vu0_failure_exit(fail, ins.pc);
     }
     m_out += commit + ":\n";
 
@@ -2361,12 +2351,7 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const std::string success_label = "vu0_success_" + suffix;
         m_out += "  br i1 " + succeeded + ", label %" + success_label +
                  ", label %" + fail_label + "\n";
-        m_out += fail_label + ":\n";
-        const std::string pc_ptr = state_field(6);
-        const std::string exit_ptr = state_field(7);
-        m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
-        m_out += "  store i32 4, ptr " + exit_ptr + "\n";
-        m_out += "  ret i32 4\n";
+        emit_vu0_failure_exit(fail_label, ins.pc);
         m_out += success_label + ":\n";
         break;
     }

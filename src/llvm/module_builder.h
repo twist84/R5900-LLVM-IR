@@ -99,6 +99,18 @@ private:
                              const std::string& new_value);
     void begin_function(const char* func_name);
     void end_function();
+    // Terminal VU0 failures are recorded before any text optimisation.
+    // Keep single-site functions identical; coalesce repeated sites only.
+    struct s_vu0_failure_edge
+    {
+        std::string m_label;
+        uint32_t m_pc;
+        std::string::size_type m_begin;
+        std::string::size_type m_end;
+    };
+    std::vector<s_vu0_failure_edge> m_vu0_failure_edges;
+    void emit_vu0_failure_exit(const std::string& label, uint32_t pc);
+    void coalesce_vu0_failure_exits();
 
     std::string gptr_lo(uint8_t reg);
     std::string gptr_hi(uint8_t reg);

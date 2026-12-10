@@ -1305,3 +1305,48 @@ remains active. Full production emitter validation and retail
 performance measurements remain outstanding. The direct path
 removes the generic opcode helper and lane loop; no overall
 host code-size or throughput reduction is claimed.
+
+### A6.13h.1 — Shared terminal VU0 cold exits
+
+Repeated terminal VU0 failures (native transfers, indexed post-sync
+failure, original generic macro/control failures) share one per-guest
+function block. Record the emitted terminal body ranges before text
+optimization, and replace only those bodies with a branch. The shared
+block selects the exact failing PC with a phi and performs the original
+PC and unsupported-reason stores and return. Keep single-site
+functions unchanged. No additional call, runtime import, GPR
+publication, scheduler action, or entry/dispatch change.
+
+Compared three forms using standalone synthetic LLVM IR wrappers with
+1, 2, 4, 8 and 16 synchronized transfer sites, local Clang 17, O0/O3,
+baseline x86-64 and x86-64-v3. Measured defined text symbol bytes and
+objdump instruction lines (including padding instructions). 60
+compiled objects and 60 corresponding shared libraries; 2,220
+executions, 1,480 candidate-versus-inline comparisons all matched
+CPU bytes, result and callback sequence. Includes individual failure
+positions, missing descriptors, null runtime, callback mutation and
+replacement, and nonzero out-of-range callback results.
+
+| Sites | O0 inline bytes / instructions | O0 shared bytes / instructions | O3 inline and shared bytes / instructions |
+| --- | ---: | ---: | ---: |
+| 2 | 353 / 83 | 344 / 83 | 185 / 53 |
+| 4 | 635 / 151 | 590 / 143 | 325 / 87 |
+| 8 | 1421 / 287 | 1241 / 263 | 612 / 155 |
+| 16 | 2861 / 559 | 2510 / 503 | 1208 / 291 |
+
+Both targets produced the same counts. A separate cold noinline
+tail-call helper reduced O0 bytes at multiple sites but grew O3
+text (16 sites: 1208 to 1266 bytes); reject it. Sharing a single
+site also grew O0 text, so require at least two failure blocks.
+No claim of O3 hot-path speedup, stack reduction, or retail
+performance. These are synthetic matched wrappers, not full
+production guest modules.
+
+Hosted CI will emit six real guest functions, reconstruct the
+individual failure bodies for matched comparison, and exercise
+1,112 differential cases across O0/O3 including duplicate failure
+PCs in the mixed indexed/control sequence. Retain both IR versions,
+objects and disassembly for both x86 targets. Full production
+emitter qualification and measured retail hot/cold footprint
+remain outstanding. Next evaluate diagnostic and memory fallback
+outlining independently; do not promote code-size regressions.

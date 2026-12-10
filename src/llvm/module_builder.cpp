@@ -415,6 +415,7 @@ void module_builder::declare_memory_helpers()
 
 void module_builder::begin_function(const char* func_name)
 {
+    m_vu0_failure_edges.clear();
     m_out += "define i32 @";
     m_out += func_name;
     m_out += "(ptr %cpu, ptr %rt) {\n";
@@ -422,8 +423,57 @@ void module_builder::begin_function(const char* func_name)
     m_quadword_entry_offset = m_out.size();
 }
 
+void module_builder::emit_vu0_failure_exit(const std::string& label, uint32_t pc)
+{
+    m_out += label + ":\n";
+    const auto begin = m_out.size();
+    const std::string pc_ptr = state_field(6);
+    const std::string exit_ptr = state_field(7);
+    m_out += "  store i32 " + std::to_string(pc) + ", ptr " + pc_ptr + "\n";
+    m_out += "  store i32 4, ptr " + exit_ptr + "\n";
+    m_out += "  ret i32 4\n";
+    m_vu0_failure_edges.push_back({label, pc, begin, m_out.size()});
+}
+
+void module_builder::coalesce_vu0_failure_exits()
+{
+    if (m_vu0_failure_edges.size() < 2u)
+    {
+        return;
+    }
+    // All recorded blocks are terminal and have the same two stores and
+    // return. Keep their predecessor labels and select the failing guest
+    // PC in a shared block. No extra call or register publication occurs.
+    const std::string shared = "vu0_failure_shared";
+    for (auto it = m_vu0_failure_edges.rbegin(); it != m_vu0_failure_edges.rend(); ++it)
+    {
+        m_out.replace(it->m_begin, it->m_end - it->m_begin,
+                      "  br label %" + shared + "\n");
+    }
+    m_out += shared + ":\n";
+    const std::string failed_pc = newtemp();
+    m_out += "  " + failed_pc + " = phi i32 ";
+    bool first = true;
+    for (const auto& edge : m_vu0_failure_edges)
+    {
+        if (!first)
+        {
+            m_out += ", ";
+        }
+        first = false;
+        m_out += "[ " + std::to_string(edge.m_pc) + ", %" + edge.m_label + " ]";
+    }
+    m_out += "\n";
+    const std::string pc_ptr = state_field(6);
+    const std::string exit_ptr = state_field(7);
+    m_out += "  store i32 " + failed_pc + ", ptr " + pc_ptr + "\n";
+    m_out += "  store i32 4, ptr " + exit_ptr + "\n";
+    m_out += "  ret i32 4\n";
+}
+
 void module_builder::end_function()
 {
+    coalesce_vu0_failure_exits();
     // Callers ensure every path already has a terminator.
     m_out += "}\n";
 
