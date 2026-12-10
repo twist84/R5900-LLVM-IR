@@ -9,8 +9,7 @@ import re
 from compare_fmac_codegen import discover_tools, object_metrics, run
 
 
-def guest_metrics(assembly, symbols):
-    name = "guest_mmi_hilo_test"
+def guest_metrics(assembly, symbols, name="guest_mmi_hilo_test"):
     body = re.search(
         rf"(?ms)^\s*[0-9a-fA-F]+ <{name}>:\s*\n(.*?)(?=^\s*[0-9a-fA-F]+ <[^>]+>:\s*\n|\Z)",
         assembly,

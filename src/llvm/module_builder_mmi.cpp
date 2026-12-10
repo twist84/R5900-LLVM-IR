@@ -147,25 +147,28 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
 
     if (fn == 0x04) // PLZCW: count leading sign bits except the sign bit.
     {
-        // The R5900 writes only rd words 0 and 1, preserving words 2/3.
-        const std::string source = build4i32(a.first, a.second);
+        // Only the low 64 bits of rs are operands; preserve rd words 2/3.
+        const std::string upper_word = newtemp();
+        m_out += "  " + upper_word + " = lshr i64 " + a.first + ", 32\n";
+        const std::string sources[2] = {a.first, upper_word};
         std::string halves[2];
         for (uint32_t lane = 0u; lane < 2u; ++lane)
         {
             const std::string word = newtemp();
-            const std::string sign = newtemp();
-            const std::string normalized = newtemp();
-            const std::string leading = newtemp();
+            const std::string shifted = newtemp();
+            const std::string transitions = newtemp();
+            const std::string nonzero = newtemp();
             const std::string count = newtemp();
             const std::string extended = newtemp();
-            m_out += "  " + word + " = extractelement <4 x i32> " +
-                     source + ", i32 " + std::to_string(lane) + "\n";
-            m_out += "  " + sign + " = ashr i32 " + word + ", 31\n";
-            m_out += "  " + normalized + " = xor i32 " + word + ", " +
-                     sign + "\n";
-            m_out += "  " + leading + " = call i32 @llvm.ctlz.i32(i32 " +
-                     normalized + ", i1 false)\n";
-            m_out += "  " + count + " = sub i32 " + leading + ", 1\n";
+            m_out += "  " + word + " = trunc i64 " + sources[lane] + " to i32\n";
+            // Adjacent-bit transitions locate the end of the sign run.
+            // Setting bit 0 guarantees a defined CTLZ and caps it at 31
+            // for zero and all-ones input, without a separate subtract.
+            m_out += "  " + shifted + " = shl i32 " + word + ", 1\n";
+            m_out += "  " + transitions + " = xor i32 " + word + ", " + shifted + "\n";
+            m_out += "  " + nonzero + " = or i32 " + transitions + ", 1\n";
+            m_out += "  " + count + " = call i32 @llvm.ctlz.i32(i32 " +
+                     nonzero + ", i1 true)\n";
             m_out += "  " + extended + " = zext i32 " + count + " to i64\n";
             halves[lane] = extended;
         }

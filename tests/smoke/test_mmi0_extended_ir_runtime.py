@@ -203,6 +203,7 @@ def run_case(fn, full_mode, source_a, source_b, rd):
             cpu.hi1 == 0xAABBCCDDEEFF0011 and
             cpu.lo1 == 0x1100FFEEDDCCBBAA,
             prefix + "packed operation modified HI/LO")
+    return bytes(cpu)
 
 
 def main():
