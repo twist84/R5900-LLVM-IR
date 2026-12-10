@@ -1469,3 +1469,12 @@ with unflagged upper NOP, bounded by cycle/pair budgets and one revolution.
 Reject live pipeline/control state and unsupported encodings before effects.
 No native execution enabled. Directed runtime tests added, pending CI.
 See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.3 — Restricted native VU0 IALU prototype
+
+Development-only LLVM emitter for the seven preflight integer operations,
+with explicit low-halfword writes, VI backup aging and wraparound PC/TPC.
+Strict CI compares 32 planned native objects with real interpreter slices
+(512 state comparisons planned). No scheduler dispatch or cache admission.
+The actual VU1 residency artifact from run 48602506174 passed 16 fixture
+executions; mixed size results leave the existing pilot opt-in.

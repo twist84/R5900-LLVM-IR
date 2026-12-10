@@ -151,3 +151,16 @@ Add a development-only driver, tests/tools/qualify_vu1_residency.py, to the exis
 The existing strict interpreter differential test is run over all eight variants, providing 16 planned JIT fixture executions (plus its existing arithmetic helper comparisons), exact state including 16 KiB data, ACC, flags and control state. The existing test and CI coverage are not replaced. The output is retained inside strict-combined-arithmetic/residency by the existing artifact step; no new workflow jobs or runtime dependencies.
 
 Local validation: Python syntax compilation succeeded; the measurement helper was exercised with a tiny synthetic ELF function at all four compiler configurations, obtaining a 7-byte guest symbol and four decoded instructions each time with the existing metric parser transcribed locally. This validates only the measurement plumbing. The repository cannot be cloned in the local environment (DNS/network unavailable), so actual production fixture compilation, measurements and execution are outstanding until this queued commit runs in CI. Do not claim completion of the full residency qualification from this batch. No production source, runtime ABI, arithmetic identity or parent change. Next A6.13i.5b: retrieve actual results, evaluate matched pilot differences and then close residency or fix failures before A6.13j. No production residency extension has been selected by the standalone experiments.
+
+## A6.13i.5b — Retrieved production VU1 pilot qualification
+
+CI run 48602506174 at 118365250581b8747f95a64eba166474c818edd6 passed; strict-combined-arithmetic artifact 16432661601, archive SHA-256 c00690e9ef400f56d3eee6bf6db628cfc3b9a386eb950b9306bd1f5742ea8d9d. residency/results.json reports passed, 32 measured objects and 16 fixture differential executions. Ubuntu Clang 21.1.8. The four-module totals below are matched within each compiler configuration, not retail or aggregate EE/VU0 performance.
+
+| Target | Opt | Default text bytes | Pilot text bytes | Default instructions | Pilot instructions | Default stack references | Pilot stack references |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | O0 | 424833 | 427631 | 82693 | 83124 | 17310 | 17538 |
+| x86-64 | O3 | 293261 | 292596 | 60827 | 60571 | 4616 | 4714 |
+| x86-64-v3 | O0 | 296985 | 300218 | 54093 | 54539 | 14228 | 14521 |
+| x86-64-v3 | O3 | 192493 | 192240 | 38357 | 38118 | 6419 | 6542 |
+
+O3 v3 normal 6293 -> 6427 bytes, stores 7334 -> 7497, ACC 65303 -> 64753, ACC-branches 113563 -> 113563. O3 total text shrinks slightly, stack references increase; these are static counts, not spill or throughput measurements. Leave existing VU1 bit-1 pilot opt-in and do not extend residency on these results. COP1 and VU0 investigations remain model-only with no accepted new production residency change, so no combined production reduction or speedup is claimed. The measured VU1 fixture qualification is complete; retail performance and production COP1/VU0 qualification of any future candidate are outstanding. Continue A6.13j.

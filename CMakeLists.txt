@@ -281,6 +281,9 @@ if(BUILD_TESTING)
     add_executable(ee_vu0_runtime_test ${R5900_TESTS_DIR}/smoke/vu0_runtime_test.cpp)
     target_link_libraries(ee_vu0_runtime_test PRIVATE ee_core)
 
+    add_executable(ee_vu0_ialu_ir_fixture ${R5900_TESTS_DIR}/smoke/ee_vu0_ialu_ir_fixture.cpp)
+    target_link_libraries(ee_vu0_ialu_ir_fixture PRIVATE ee_core)
+
     # Authentic SDBZ US COP2 matrix macro and VU0 FMAC regression.
     add_executable(ee_fmac_approximation_test ${R5900_TESTS_DIR}/smoke/ee_fmac_approximation_test.cpp)
     target_link_libraries(ee_fmac_approximation_test PRIVATE ee_core)
