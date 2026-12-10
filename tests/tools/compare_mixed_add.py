@@ -38,8 +38,11 @@ def compile_mixed(helpers, lanes, subtract, directory, clang, objdump, flags):
     sections = run([objdump, "--section-headers", obj])
     ir.with_suffix(".asm").write_text(assembly)
     ir.with_suffix(".sections.txt").write_text(sections)
-    if not re.search(r"\bv?add" + ("ss" if lanes == 1 else "ps") + r"\b", assembly):
-        raise RuntimeError("native add instruction missing")
+    # LLVM may fold sign inversion followed by ADD into native SUB.
+    operation = "(?:add|sub)" if subtract else "add"
+    width = "(?:ss|ps)" if lanes == 1 else "ps"
+    if not re.search(r"\bv?" + operation + width + r"\b", assembly):
+        raise RuntimeError(f"native {operation} instruction missing: {directory.name}\n{assembly}")
     lib = ir.with_suffix(".so")
     run([clang, *flags, "-shared", obj, "-o", lib])
     dll = ctypes.CDLL(str(lib))
