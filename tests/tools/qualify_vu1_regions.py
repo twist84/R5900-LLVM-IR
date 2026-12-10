@@ -9,13 +9,15 @@ import sys
 from compare_fmac_codegen import discover_tools, run
 from qualify_vu1_residency import compile_metrics
 
-CASES = ("mac-history", "region-wrap", "flags", "normal", "branches", "direct-branches")
+CASES = ("mac-history", "region-wrap", "region-loop", "flags", "normal", "branches", "direct-branches")
 
 
 def inventory(ir):
     guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
     blocks = re.findall(r"(?m)^pair_(\d+):$", guest)
+    assert len(set(blocks)) == len(blocks), blocks
     forwarded = []
+    predecessors = {}
     for pc in blocks:
         body = guest.split("body_" + pc + ":\n", 1)[1].split("next_" + pc + ":\n", 1)[0]
         if "; region SSA predecessor" in body:
@@ -25,8 +27,13 @@ def inventory(ir):
         # The prior pair's unconditional next edge must be the only one.
         edges = re.findall(r"label %pair_" + str(pc) + r"(?!\d)", guest)
         assert len(edges) == 1, (pc, edges)
-        assert re.search(r"next_(\d+):\n  br label %pair_" + str(pc) + r"\n", guest)
-    return dict(forwarded=forwarded, pair_count=len(blocks),
+        edge = re.search(r"next_(\d+):\n  br label %pair_" + str(pc) + r"\n", guest)
+        assert edge, pc
+        predecessor = int(edge.group(1))
+        assert blocks.index(str(predecessor)) + 1 == blocks.index(str(pc)), (predecessor, pc)
+        predecessors[pc] = predecessor
+    return dict(forwarded=forwarded, predecessors=predecessors,
+                pair_pcs=sorted(map(int, blocks)), pair_count=len(blocks),
                 budgets=len(re.findall(r"pair_\d+:\n[^\n]+\n[^\n]*icmp ult i32", guest)),
                 vf_acc_vector_loads=len(re.findall(r"load <4 x i32>, ptr %(?:vf_local_\d+|acc_local)", guest)),
                 stores=len(re.findall(r"(?m)^\s*store ", guest)))
@@ -64,15 +71,20 @@ def main():
         assert states[0] == states[1], case
         base, candidate = metrics
         assert not base["forwarded"], case
+        assert base["pair_pcs"] == candidate["pair_pcs"], case
         assert base["pair_count"] == candidate["pair_count"], case
         assert base["budgets"] == candidate["budgets"] == base["pair_count"], case
         assert base["stores"] == candidate["stores"], case
-        if case in ("normal", "branches"):
+        if case in ("normal", "branches", "direct-branches"):
             assert texts[0] == texts[1], case
         if case == "region-wrap":
             assert 0 in candidate["forwarded"], candidate
             assert candidate["vf_acc_vector_loads"] < base["vf_acc_vector_loads"], candidate
+        if case == "region-loop":
+            assert len(candidate["forwarded"]) >= 4, candidate
+            assert candidate["vf_acc_vector_loads"] < base["vf_acc_vector_loads"], candidate
         report["ir_pairs"].append(dict(case=case, baseline=base, candidate=candidate))
+        (out / "results.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     differential = pathlib.Path(__file__).resolve().parents[1] / "smoke" / "test_vu1_integer_ir_runtime.py"
     variants = [case + suffix for case in CASES for suffix in ("", "-region-ssa")]
     log = run([sys.executable, differential, fixture, *variants])

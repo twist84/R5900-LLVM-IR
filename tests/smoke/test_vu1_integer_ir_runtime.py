@@ -247,8 +247,8 @@ def main():
         mac_cases = ("normal", "wrap", "direct-branches", "acc-branches", "flags",
                      "mac-history", "q", "p")
         status_cases = ("integer", "normal", "wrap", "stores", "acc", "conversions", "flags", "q")
-        region_cases = ("mac-history", "region-wrap", "flags", "normal", "branches", "direct-branches")
-        extra_cases = (("mac-history", "region-wrap") +
+        region_cases = ("mac-history", "region-wrap", "region-loop", "flags", "normal", "branches", "direct-branches")
+        extra_cases = (("mac-history", "region-wrap", "region-loop") +
                        tuple(case + "-region-ssa" for case in region_cases) +
                        tuple(case + "-dead-mac" for case in set(mac_cases + status_cases)) +
                        tuple(case + "-status-chain" for case in status_cases) +

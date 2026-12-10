@@ -81,6 +81,7 @@ int main(int argc, char** argv)
         return 2;
     }
     const bool region_wrap = std::strcmp(argv[2], "region-wrap") == 0;
+    const bool region_loop = std::strcmp(argv[2], "region-loop") == 0;
     const uint32_t start = std::strcmp(argv[2], "wrap") == 0 ||
         std::strcmp(argv[2], "branch-wrap") == 0 || region_wrap ? 0x3ff0u : 0x80u;
     t_code code{}, data{};
@@ -120,6 +121,11 @@ int main(int argc, char** argv)
         pair(code, pc, lo, hi);
         pc = (pc + 8u) & 0x3fffu;
     };
+    const auto upper = [](uint32_t op, uint32_t fd, uint32_t fs,
+                          uint32_t ft, uint32_t mask)
+    {
+        return op | (fd << 6u) | (fs << 11u) | (ft << 16u) | (mask << 21u);
+    };
     if (region_wrap)
     {
         // Real wrapped RAW and partial writes with a later flag history
@@ -140,11 +146,6 @@ int main(int argc, char** argv)
     append(0x80000000u | (10u << 16u) | ((0x68u >> 2u) << 6u) | 0x3cu);
     append(0x80000000u | (11u << 16u) | ((0x69u >> 2u) << 6u) | 0x3du);
     append(0xdeadbeefu, k_upper | 0x80000000u);
-    const auto upper = [](uint32_t op, uint32_t fd, uint32_t fs,
-                          uint32_t ft, uint32_t mask)
-    {
-        return op | (fd << 6u) | (fs << 11u) | (ft << 16u) | (mask << 21u);
-    };
     if (std::strcmp(argv[2], "integer") != 0)
     {
         append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
@@ -325,7 +326,7 @@ int main(int argc, char** argv)
         append(k_nop, upper(0x2eu, 25u, 21u, 22u, 1u));
     }
     const bool history_case = region_wrap || std::strcmp(argv[2], "mac-history") == 0;
-    const bool flag_case = history_case || std::strcmp(argv[2], "flags") == 0;
+    const bool flag_case = history_case || region_loop || std::strcmp(argv[2], "flags") == 0;
     if (flag_case)
     {
         const auto lower_flag = [](uint32_t major, uint32_t it, uint32_t is, uint32_t imm)
@@ -399,6 +400,21 @@ int main(int argc, char** argv)
             append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
             append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
         }
+    }
+    if (region_loop)
+    {
+        // A link-free loop with an admitted chain on every iteration.
+        // The target has both an initial edge and a backedge, and must
+        // start a new region rather than consume stale SSA values.
+        append((0x08u << 25u) | (13u << 16u) | 3u);
+        append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
+        append(k_nop, upper(0x2au, 5u, 4u, 3u, 15u));
+        append(k_nop, upper(0x3eu, 0x2au >> 2u, 4u, 5u, 15u)); // MULA
+        append(k_nop, upper(0x3cu, 0x28u >> 2u, 5u, 4u, 10u)); // ADDA partial
+        append(k_nop, upper(0x29u, 4u, 4u, 5u, 15u)); // MADD reads ACC
+        append(integer(0x32u, 31u, 13u, 13u)); // -1
+        append((0x29u << 25u) | (13u << 11u) | 0x7f9u); // IBNE -7
+        append(k_nop); // delay; previous VI requires four iterations
     }
     const bool q_case = std::strcmp(argv[2], "q") == 0;
     if (q_case)
