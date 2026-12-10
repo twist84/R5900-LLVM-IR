@@ -1282,6 +1282,75 @@ int main()
               "VU0 IALU identity rejects invalid arguments");
     }
 
+    // Match the one-pass raw identity guard against the decoded preflight
+    // for every primary/secondary selector, excluded-bit positions,
+    // mixed operand payloads and upper flag variants.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 10u;
+        ee::s_ee_vu0_ialu_identity identity{};
+        identity.m_start_pc = state.m_micro_pc;
+        identity.m_pair_count = 1u;
+        const uint32_t nop = make_vu0_upper_nop();
+        constexpr uint32_t payloads[] = {
+            0u, 0x00000400u, 0x00008000u, 0x00100000u,
+            0x00200000u, 0x00400000u, 0x00800000u, 0x01000000u,
+            0x000f7bc0u, 0x01ffffc0u
+        };
+        const uint32_t uppers[] = {
+            nop, nop | 0x80000000u, nop | 0x40000000u,
+            nop | 0x20000000u, nop | 0x10000000u,
+            nop | 0x08000000u, nop ^ 1u
+        };
+        uint32_t comparisons = 0u;
+        uint32_t admissions = 0u;
+        uint32_t mismatches = 0u;
+        for (uint32_t primary = 0u; primary < 128u; ++primary)
+        {
+            for (uint32_t secondary = 0u; secondary < 64u; ++secondary)
+            {
+                for (const uint32_t payload : payloads)
+                {
+                    const uint32_t lower = (primary << 25u) | payload | secondary;
+                    for (const uint32_t upper : uppers)
+                    {
+                        install_vu0_pair(&state, 511u, lower, upper);
+                        identity.m_words[0][0] = lower;
+                        identity.m_words[0][1] = upper;
+                        const uint32_t expected =
+                            ee::ee_vu0_preflight_ialu_prefix(&state, 1u, 1u);
+                        const uint32_t actual = ee::ee_vu0_validate_ialu_identity(
+                            &state, &identity, 1u, 1u);
+                        ++comparisons;
+                        admissions += expected;
+                        mismatches += actual != expected ? 1u : 0u;
+                    }
+                }
+            }
+        }
+        check(comparisons == 573440u && admissions != 0u && mismatches == 0u,
+              "VU0 one-pass identity guard matches decoded preflight selector matrix");
+        check(state.m_micro_pc == 0xff8u && state.m_cycle == 10u,
+              "VU0 guard matrix leaves execution position unchanged");
+
+        // Same exact bytes must not admit unaligned or overflowed entry state.
+        identity.m_words[0][0] = make_vu0_iaddi(1u, 1u, 1);
+        identity.m_words[0][1] = nop;
+        install_vu0_pair(&state, 511u, identity.m_words[0][0], nop);
+        state.m_micro_pc = 0xff9u;
+        identity.m_start_pc = state.m_micro_pc;
+        check(ee::ee_vu0_validate_ialu_identity(&state, &identity, 1u, 1u) == 0u,
+              "VU0 one-pass identity guard rejects unaligned matching entry");
+        state.m_micro_pc = 0xff8u;
+        identity.m_start_pc = state.m_micro_pc;
+        state.m_cycle = UINT64_MAX;
+        check(ee::ee_vu0_validate_ialu_identity(&state, &identity, 1u, 1u) == 0u,
+              "VU0 one-pass identity guard rejects exhausted cycle headroom");
+    }
+
     // Read-only admission inventory: this is not native execution.
     {
         ee::s_ee_vu0_state state{};

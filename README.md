@@ -1485,3 +1485,11 @@ Capture both words of the admitted prefix and revalidate its original PC,
 current pipeline state, budgets and exact code bytes before any future
 native call. Directed runtime regressions added; no scheduler integration
 or native cache enabled. See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.5 — One-pass VU0 identity validation
+
+Fuse exact word comparison and restricted raw encoding validation in one
+traversal, keeping the original decoded preflight as the capture oracle.
+Add a 573,440-case selector differential matrix; execution and actual guard
+cost remain pending qualification. No native scheduler dispatch enabled.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).

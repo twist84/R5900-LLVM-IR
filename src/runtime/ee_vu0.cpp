@@ -1636,11 +1636,9 @@ bool vu0_execute_lower_ialu(
 }
 } // namespace
 
-uint32_t ee_vu0_preflight_ialu_prefix(
-    const s_ee_vu0_state* vu0,
-    uint64_t max_cycles,
-    uint32_t max_pairs
-)
+namespace
+{
+bool vu0_ialu_prefix_state_ready(const s_ee_vu0_state* vu0)
 {
     if (!vu0 || (vu0->m_vpu_status & 1u) == 0u ||
         vu0->m_running != 1u || vu0->m_e_bit != 0u ||
@@ -1650,29 +1648,77 @@ uint32_t ee_vu0_preflight_ialu_prefix(
         vu0->m_ialu_write_pos >= 4u || vu0->m_q_pending != 0u ||
         vu0->m_vf_memory_ready_cycle > vu0->m_cycle)
     {
-        return 0u;
+        return false;
     }
 
     for (const auto& issue : vu0->m_vf_memory_issues)
     {
         if (issue.m_ready_cycle > vu0->m_cycle)
         {
-            return 0u;
+            return false;
         }
     }
     for (const auto& issue : vu0->m_clip_issues)
     {
         if (issue.m_ready_cycle != 0u)
         {
-            return 0u;
+            return false;
         }
     }
     for (const auto& issue : vu0->m_upper_fmac_issues)
     {
         if (issue.m_ready_cycle != 0u)
         {
-            return 0u;
+            return false;
         }
+    }
+
+    return true;
+}
+
+// The original decoded preflight remains the independent admission oracle.
+// Validate only the exact seven canonical lower integer encodings here.
+bool vu0_ialu_prefix_word_eligible(uint32_t lower, uint32_t upper)
+{
+    constexpr uint32_t k_upper_nop = (11u << 6u) | 0x3fu;
+    if (upper != k_upper_nop)
+    {
+        return false;
+    }
+
+    switch (lower >> 25u)
+    {
+    case 0x08u:
+    case 0x09u:
+        return (lower & 0x00108000u) == 0u;
+    case 0x40u:
+        switch (lower & 0x3fu)
+        {
+        case 0x30u:
+        case 0x31u:
+        case 0x34u:
+        case 0x35u:
+            return (lower & 0x01f08400u) == 0u;
+        case 0x32u:
+            return (lower & 0x01f08000u) == 0u;
+        default:
+            return false;
+        }
+    default:
+        return false;
+    }
+}
+} // namespace
+
+uint32_t ee_vu0_preflight_ialu_prefix(
+    const s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+)
+{
+    if (!vu0_ialu_prefix_state_ready(vu0))
+    {
+        return 0u;
     }
 
     constexpr uint32_t k_upper_nop = (11u << 6u) | 0x3fu;
@@ -1756,8 +1802,9 @@ uint32_t ee_vu0_validate_ialu_identity(
         vu0->m_micro_pc != identity->m_start_pc ||
         identity->m_pair_count > max_cycles ||
         identity->m_pair_count > max_pairs ||
-        ee_vu0_preflight_ialu_prefix(vu0, max_cycles, identity->m_pair_count) !=
-            identity->m_pair_count)
+        !vu0_ialu_prefix_state_ready(vu0) ||
+        (identity->m_start_pc & 7u) != 0u ||
+        identity->m_pair_count > UINT64_MAX - vu0->m_cycle)
     {
         return 0u;
     }
@@ -1766,8 +1813,11 @@ uint32_t ee_vu0_validate_ialu_identity(
     for (uint32_t i = 0u; i < identity->m_pair_count; ++i)
     {
         const auto* bytes = &vu0->m_micro_memory[pc];
-        if (read_le32(bytes) != identity->m_words[i][0] ||
-            read_le32(bytes + 4u) != identity->m_words[i][1])
+        const uint32_t lower = read_le32(bytes);
+        const uint32_t upper = read_le32(bytes + 4u);
+        if (lower != identity->m_words[i][0] ||
+            upper != identity->m_words[i][1] ||
+            !vu0_ialu_prefix_word_eligible(lower, upper))
         {
             return 0u;
         }
