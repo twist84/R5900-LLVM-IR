@@ -71,3 +71,33 @@ Correct the wrapped fixture's use of the upper encoder before its local declarat
 Add a link-free conditional loop to the existing matched fixture. Its loop head has initial and backedge predecessors, so it starts a fresh region; the following dependent VF and full/partial ACC operations exercise forwarding on every iteration. Preserve previous-VI branch semantics and existing full interpreter/native comparison. Check at least four forwarded pairs and fewer vector loads in this fixture. Extend structural census to require identical reached pair-PC sets, unique pair labels and adjacency of each actual predecessor in emission order; retain existing single incoming edge, budget and store checks. Save partial results after each matched pair for diagnosis.
 
 Seven matched cases now plan 56 native objects and 28 O0/O3 MCJIT differential executions (replacing the prior 48/24 plan, no new job). No change to production lowering, defaults, ABI or parent. This is source review and a test-fixture correction, not evidence of native correctness or profitability. The exact queued revision still needs hosted compilation and execution before A6.19.2d selection.
+
+## A6.19.2d — Hosted qualification and disposition
+
+Published HEAD `8bab324ea26b8d35d67a195a6beb28e2622c4e18`, tree `6d580236e263c6d03a115d1b8f86775a8971652c`: exact-head [run 48662474358 (#318)](https://github.com/twist84/R5900-LLVM-IR/actions/runs/48662474358) completed successfully, all nine jobs passed. Existing pipeline CTest passed (293 graph and 14 decoded cases required by its fixture assertions). Strict combined artifact 16463968062, region-ssa/results.json, status passed; 28 MCJIT/interpreter differential executions and 56 native objects. All 14 emitted IR files' SHA-256 values match the report; all 56 expected object paths present. Full-state differential completion marker verified. No object hashes were recorded by the qualification script; byte comparisons below use the actual downloaded objects.
+
+| Case | Forwarded boundaries | Baseline vector loads | Pilot vector loads |
+| --- | ---: | ---: | ---: |
+| MAC history | 22 | 124 | 111 |
+| Wrapped | 25 | 133 | 115 |
+| Link-free loop | 8 | 88 | 75 |
+| Flags | 4 | 75 | 70 |
+| Normal | 0 | 0 | 0 |
+| Indirect branches | 0 | 53 | 53 |
+| Direct branches with BAL | 0 | 53 | 53 |
+| Total | 59 | 526 | 477 |
+
+All matched emitted dynamic pair counts (641 total), pair budgets (641 total) and IR stores (6946 total) unchanged. Three refusal/straight-line controls retain identical IR. Static suite sums, baseline → pilot:
+
+| Host / opt | Instructions | Guest symbol bytes | Stack references |
+| --- | --- | --- | --- |
+| x86-64 O0 | 69992 → 70054 | 323886 → 324302 | 19521 → 19559 |
+| x86-64-v3 O0 | 57210 → 57260 | 274935 → 275365 | 18777 → 18815 |
+| x86-64 O3 | 27376 → 27376 | 120980 → 120980 | 2690 → 2690 |
+| x86-64-v3 O3 | 18073 → 18073 | 82620 → 82620 | 3356 → 3356 |
+
+O3 aggregate text bytes unchanged (133204 generic, 90508 v3), as are reported branches, calls and SIMD instruction counts. Independently compared actual ELF executable sections for every matched O3 pair: 14/14 byte-identical. All allocated and relocation section contents also match in those 14 pairs. Entire object files are not byte-identical; do not confuse section comparison with complete binary identity. O0 executable section differences occur in the four affected cases per target, with aggregate instruction/size/stack regressions. The emitted-IR load reduction is not an O3 native reduction.
+
+**Disposition: qualified, not selected.** LLVM's existing optimization already produces equivalent native code for this sample. Keep pilot 8192 internal and off; no further SSA forwarding expansion, production CLI exposure, timing matrix or AOT rollback pilot required on this evidence. Do not claim retail speedup or universal equivalence for untested workloads/compilers. Keep the proof and fixture as evidence; remove the repeated standalone region matrix in a later explicitly scoped cleanup if desired, preserving regression coverage. No new runtime changes in this batch.
+
+A6.19 closed for explicit superblock forwarding. New compiled-entry cache remains deferred: existing compiled entries are already reused; obtain actual parent workload candidate/miss/reuse distributions and guard/registration cost before selecting cache work. Next A6.20 is matched parent-side combined retail qualification, requiring explicit parent integration authorization, exact revision/policy/artifact provenance and matched gameplay input/stop conditions. Parent PR #211 remains untouched at `484515480be9d37f88a0c3def2b26131dd1d9d2c`. No runtime measurement or new parent evidence obtained here.
