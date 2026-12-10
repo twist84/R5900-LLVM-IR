@@ -18,7 +18,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
@@ -77,7 +77,7 @@ jobs:
         run: |
           cmake --build build --target ee_fpu_compare_ir_fixture --parallel 2 -- -k 0
           .mmi-test-venv/bin/python tests/smoke/test_native_qfsrv_compare.py --mmi build/ee_mmi1_ir_fixture --cop1 build/ee_fpu_compare_ir_fixture --output qfsrv-compare-production
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-qfsrv-compare.outcome == 'success' || steps.native-qfsrv-compare.outcome == 'failure') }}
         with:
           name: qfsrv-compare-production
@@ -86,7 +86,7 @@ jobs:
       - name: Verify exact production VU0 SIMD comparisons
         id: native-vu0-compare
         run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_compare.py --fixture build/ee_vu0_transfer_ir_fixture --output vu0-compare-production
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-vu0-compare.outcome == 'success' || steps.native-vu0-compare.outcome == 'failure') }}
         with:
           name: vu0-compare-production
@@ -95,7 +95,7 @@ jobs:
       - name: Verify exact production VU0 MAC and STATUS reduction
         id: native-vu0-flags
         run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_flags.py --fixture build/ee_vu0_transfer_ir_fixture --output vu0-flags-production
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-vu0-flags.outcome == 'success' || steps.native-vu0-flags.outcome == 'failure') }}
         with:
           name: vu0-flags-production
@@ -108,7 +108,7 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_div1_ir_runtime.py build/ee_div1_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_divbw_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_native_divrem.py --scalar build/ee_div1_ir_fixture --packed build/ee_mmi_word_ir_fixture --output native-divrem-production
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-divrem.outcome == 'success' || steps.native-divrem.outcome == 'failure') }}
         with:
           name: native-divrem-production
@@ -117,7 +117,7 @@ jobs:
       - name: Verify native COP1 conversion reductions
         id: native-cop1-conversions
         run: .mmi-test-venv/bin/python tests/smoke/test_native_cop1_conversion.py --fixture build/ee_fpu_compare_ir_fixture --output native-cop1-conversion
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-cop1-conversions.outcome == 'success' || steps.native-cop1-conversions.outcome == 'failure') }}
         with:
           name: native-cop1-conversion
@@ -129,7 +129,7 @@ jobs:
           cmake --build build --target ee_unaligned_memory_test --parallel 2 -- -k 0
           build/ee_unaligned_memory_test
           .mmi-test-venv/bin/python tests/smoke/test_native_unaligned_memory.py --fixture build/ee_unaligned_memory_test --output native-unaligned-memory
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-unaligned-memory.outcome == 'success' || steps.native-unaligned-memory.outcome == 'failure') }}
         with:
           name: native-unaligned-memory
@@ -141,7 +141,7 @@ jobs:
           cmake --build build --target ee_vu0_jit_helpers ee_vu0_transfer_ir_fixture --parallel 2 -- -k 0
           .mmi-test-venv/bin/python tests/smoke/test_native_cop2_transfer.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-cop2-transfer
           .mmi-test-venv/bin/python tests/smoke/test_vu0_transfer_ir_runtime.py build/ee_vu0_transfer_ir_fixture build/libee_vu0_jit_helpers.so
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-cop2-transfer.outcome == 'success' || steps.native-cop2-transfer.outcome == 'failure') }}
         with:
           name: native-cop2-transfer
@@ -150,7 +150,7 @@ jobs:
       - name: Verify native VU0 indexed memory
         id: native-vu0-indexed
         run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_indexed.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-indexed
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-vu0-indexed.outcome == 'success' || steps.native-vu0-indexed.outcome == 'failure') }}
         with:
           name: native-vu0-indexed
@@ -159,7 +159,7 @@ jobs:
       - name: Verify shared VU0 cold failure exits
         id: native-vu0-cold-exit
         run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_cold_exit.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-vu0-cold-exit.outcome == 'success' || steps.native-vu0-cold-exit.outcome == 'failure') }}
         with:
           name: native-vu0-cold-exit
@@ -168,7 +168,7 @@ jobs:
       - name: Verify repeated quadword fallback outlining
         id: native-quadword-outline
         run: .mmi-test-venv/bin/python tests/smoke/test_native_quadword_outline.py --fixture build/ee_vu0_transfer_ir_fixture --output native-quadword-outline
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-quadword-outline.outcome == 'success' || steps.native-quadword-outline.outcome == 'failure') }}
         with:
           name: native-quadword-outline
@@ -187,7 +187,7 @@ jobs:
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
       - name: Retain strict combined module evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: strict-combined-arithmetic
           path: strict-combined-arithmetic/
@@ -196,7 +196,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-strict/combined
           cp strict-combined-arithmetic/combined-ee.ll strict-combined-arithmetic/vu1-{conversions,acc,q,p}.ll strict-combined-arithmetic/pipeline-results.json vu1-policy-strict/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-strict
           path: vu1-policy-strict/
@@ -205,7 +205,7 @@ jobs:
   fmac-approximate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
         with:
@@ -307,7 +307,7 @@ jobs:
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-approx/ee_vu1_ir_fixture --pipeline-policy v5 --output combined-arithmetic/pipeline-results.json
       - name: Retain native FMAC comparison
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fmac-codegen
           path: |
@@ -336,7 +336,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-v5/combined
           cp combined-arithmetic/combined-ee.ll combined-arithmetic/vu1-{conversions,acc,q,p}.ll combined-arithmetic/pipeline-results.json vu1-policy-v5/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-v5
           path: vu1-policy-v5/
@@ -345,7 +345,7 @@ jobs:
   fmac-aggressive:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
         with:
@@ -367,7 +367,7 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-aggressive/ee_vu1_ir_fixture --pipeline-policy v6 --output aggressive-combined/pipeline-results.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: aggressive-combined
           path: aggressive-combined/
@@ -376,7 +376,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-v6/combined
           cp aggressive-combined/combined-ee.ll aggressive-combined/vu1-{conversions,acc,q,p}.ll aggressive-combined/pipeline-results.json vu1-policy-v6/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-v6
           path: vu1-policy-v6/
@@ -385,7 +385,7 @@ jobs:
   fmac-mixed-add:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
         with:
@@ -409,7 +409,7 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-mixed-add/ee_vu1_ir_fixture --pipeline-policy v7 --output mixed-add-combined/pipeline-results.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: mixed-add-combined
           path: |
@@ -420,7 +420,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-v7/combined
           cp mixed-add-combined/combined-ee.ll mixed-add-combined/vu1-{conversions,acc,q,p}.ll mixed-add-combined/pipeline-results.json vu1-policy-v7/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-v7
           path: vu1-policy-v7/
@@ -429,7 +429,7 @@ jobs:
   fmac-estimate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
         with:
@@ -453,7 +453,7 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-estimate/ee_vu1_ir_fixture --pipeline-policy v8 --output estimate-combined/pipeline-results.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: estimate-combined
           path: |
@@ -464,7 +464,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-v8/combined
           cp estimate-combined/combined-ee.ll estimate-combined/vu1-{conversions,acc,q,p}.ll estimate-combined/pipeline-results.json vu1-policy-v8/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-v8
           path: vu1-policy-v8/
@@ -473,7 +473,7 @@ jobs:
   fmac-native-efu:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
         with:
@@ -497,7 +497,7 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-native-efu/ee_vu1_ir_fixture --pipeline-policy v9 --output efu-combined/pipeline-results.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: efu-combined
           path: |
@@ -508,7 +508,7 @@ jobs:
         run: |
           mkdir -p vu1-policy-v9/combined
           cp efu-combined/combined-ee.ll efu-combined/vu1-{conversions,acc,q,p}.ll efu-combined/pipeline-results.json vu1-policy-v9/combined/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-policy-v9
           path: vu1-policy-v9/
@@ -518,8 +518,8 @@ jobs:
     needs: [build, fmac-approximate, fmac-aggressive, fmac-mixed-add, fmac-estimate, fmac-native-efu]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: vu1-policy-*
           path: policy-artifacts
@@ -527,7 +527,7 @@ jobs:
         run: python3 tests/tools/test_vu1_cross_policy.py --artifacts policy-artifacts --output cross-policy-results.json
       - name: Measure matching production modules and consolidate acceptance
         run: python3 tests/tools/qualify_combined_acceptance.py --artifacts policy-artifacts --admission cross-policy-results.json --output combined-acceptance
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: vu1-cross-policy-results
           path: |
@@ -542,7 +542,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Configure focused loader test
         run: cmake -S tests/elf -B build-elf -DCMAKE_BUILD_TYPE=Release
       - name: Build focused loader test
