@@ -321,7 +321,15 @@ def main():
                                      r"  br i1 .*?, label %pair_\d+, label %dispatch", guest)
             if case in ("normal", "flags", "branches"):
                 guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
-                assert ("call { i32, i32 } @vu_flags_reduce(" in guest) != defer_mac
+                packed = "call { i32, i32 } @vu_flags_reduce(" in guest
+                projected = "call i32 @vu_status_sticky(" in guest
+                if sticky_status and case == "normal":
+                    # The terminal zero/single-lane producer can use the
+                    # scalar path: all earlier packed reductions may project.
+                    assert projected and not defer_mac
+                else:
+                    assert packed != defer_mac
+                    assert not projected
             if case in ("normal", "flags"):
                 guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
                 assert "call <4 x i32> @vu_extreme4(" in guest
