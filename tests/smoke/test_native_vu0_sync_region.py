@@ -20,6 +20,7 @@ from test_vu0_transfer_ir_runtime import (
     aligned_instance, register_runtime_symbols, UNEXPECTED_TRACES,
 )
 from compare_fmac_codegen import discover_tools, run
+from vu0_sync_region_timing import build_bench, qualify_and_time, write_results
 
 
 GUEST = "guest_vu0_transfer_test"
@@ -254,7 +255,9 @@ def main():
     llvm.initialize_native_asmprinter()
     target = llvm.Target.from_default_triple()
     library = register_runtime_symbols(args.library.resolve())
-    clang, _, objdump = discover_tools()
+    clang, cxx, objdump = discover_tools()
+    bench_lib, bench, bench_command = build_bench(root, cxx)
+    timing_rows = []
     rows, counts = [], {"admitted": 0, "refused": 0, "establish_failed": 0}
     direct_counts = dict(counts)
     invalid_offer_checks = 0
@@ -315,6 +318,7 @@ def main():
                     got = execute(candidate[0], observer_offset, "mutate", 0, 5900, invalid_offer)
                     assert got == want, (n, opt, invalid_offer, "invalid offer")
                     invalid_offer_checks += 1
+            timing_rows.append(qualify_and_time(bench, (a[0], b[0], c[0]), n, opt))
             if n in (2, 8, 32):
                 for arch in ("x86-64", "x86-64-v3"):
                     rows.append(dict(length=n, opt=opt, target=arch, selections=helpers,
@@ -329,12 +333,13 @@ def main():
                   total=sum(counts.values()) + sum(direct_counts.values()) + invalid_offer_checks,
                   metrics=rows,
                   clang=run([clang, "--version"]),
-                  scope="test-only explicit offer; indirect versus direct guard; no timing")
+                  scope="test-only explicit offer; indirect versus direct guard; native quiet callback timing")
+    write_results(root, timing_rows, bench_command, str(llvm.get_host_cpu_name()))
     (root / "results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(dict(comparisons=counts, direct_comparisons=direct_counts,
                           invalid_offer_checks=invalid_offer_checks,
                           total=result["total"], rows=len(rows))))
-    _ = library
+    _ = library, bench_lib
 
 
 if __name__ == "__main__":
