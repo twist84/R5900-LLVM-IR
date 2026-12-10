@@ -155,6 +155,7 @@ private:
     void emit_counted_alu_run(const std::vector<ee::s_ee_instruction>& block,
                               size_t first, size_t end);
     void emit_mmi_insn(const ee::s_ee_instruction& ins);
+    void emit_vu0_register_transfer(const ee::s_ee_instruction& ins, uint32_t sync_mode);
     // Return the low 32-bit quotient and remainder, in that order.
     std::pair<std::string, std::string> emit_divrem32(const std::string& lhs,
         const std::string& rhs, bool is_unsigned);

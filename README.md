@@ -1231,3 +1231,37 @@ and store-trace ordering/descriptor invalidation. Existing C++
 runtime merge regression remains active. Full emitter build and
 CI qualification remain outstanding; parent integration and
 matched retail performance remain deferred.
+
+### A6.13f — Specialized synchronized COP2 transfers
+
+QMFC2/QMTC2, CFC2 (all indices), and ordinary CTC2 transfers use
+decoded register indices directly in LLVM IR. Retain the existing
+GPR flush/invalidation and exact interlock mode, check both the
+installed state and scheduler callback, then call the callback
+once. A nonzero result exits at the guest transfer PC with the
+existing unsupported reason. All data reads occur after successful
+synchronization, including reloading the VU0 pointer for control
+register transfers. Missing post-sync state follows the original
+defined read-zero/write-discard behavior. VF0, GPR0, partial R
+readback, control masks, read-only registers, and CLIP mirroring
+are preserved. CTC2 STATUS, FBRST and CMSAR1 remain on the original
+helper path, including host control actions. No new runtime import,
+policy, ABI or scheduling assumption.
+
+A local standalone LLVM IR reproduction of the gate and specialized
+transfer sequences used a miniature ABI and an independent register
+oracle. Clang compiled 276 configurations for each of x86-64 and
+x86-64-v3 at O0/O3, and all 30,912 comparisons passed (four seeds
+and seven callback/state scenarios per configuration). This is
+isolated evidence, not the production emitter or C++ runtime.
+No instruction-count reduction or retail speedup is asserted:
+inline transfer sequences remove the generic helper call but
+duplicate some synchronization code at the guest site.
+
+Hosted CI emits 384 actual guest modules (192 configurations
+at O0/O3 host optimization), compares whole CPU and both VU states,
+callback records and state-pointer identity against the original
+C++ helpers, and retains representative x86 object metrics. The
+existing transfer regression additionally covers branch delay slots
+and GPR-cache producer/consumer chains. Full emitter build,
+integration qualification and retail measurements remain pending.

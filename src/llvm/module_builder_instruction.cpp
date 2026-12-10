@@ -7,6 +7,7 @@
 #include "ee_native_add_ir.h"
 #include "ee_runtime.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -54,6 +55,205 @@ std::pair<std::string, std::string> module_builder::emit_divrem32(
     m_out += "  " + quotient + " = select i1 " + zero + ", i32 " + fallback + ", i32 " + raw_q + "\n";
     m_out += "  " + remainder + " = select i1 " + zero + ", i32 " + lhs + ", i32 " + raw_r + "\n";
     return {quotient, remainder};
+}
+
+void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
+    uint32_t sync_mode)
+{
+    // Decoded register indices and mode are constants. Retain the original
+    // synchronization boundary, but eliminate the generic transfer dispatch.
+    const uint32_t gpr = ins.rt;
+    const uint32_t index = ins.rd;
+    const bool quad = ins.rs == 1u || ins.rs == 5u;
+    const bool read = ins.rs == 1u || ins.rs == 2u;
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string fields = "vu0_transfer_fields_" + suffix;
+    const std::string sync = "vu0_transfer_sync_" + suffix;
+    const std::string fail = "vu0_transfer_fail_" + suffix;
+    const std::string commit = "vu0_transfer_commit_" + suffix;
+    const std::string done = "vu0_transfer_done_" + suffix;
+
+    const auto gep = [&](const std::string& base, size_t offset)
+    {
+        const std::string ptr = newtemp();
+        m_out += "  " + ptr + " = getelementptr i8, ptr " + base + ", i64 " +
+                 std::to_string(offset) + "\n";
+        return ptr;
+    };
+    const auto load = [&](const char* type, const std::string& ptr)
+    {
+        const std::string value = newtemp();
+        m_out += "  " + value + " = load " + type + ", ptr " + ptr + "\n";
+        return value;
+    };
+    const auto mask = [&](const std::string& value, uint32_t bits)
+    {
+        if (bits == 0xffffffffu)
+        {
+            return value;
+        }
+        const std::string masked = newtemp();
+        m_out += "  " + masked + " = and i32 " + value + ", " + std::to_string(bits) + "\n";
+        return masked;
+    };
+    const std::string missing_rt = newtemp();
+    m_out += "  " + missing_rt + " = icmp eq ptr %rt, null\n";
+    m_out += "  br i1 " + missing_rt + ", label %" + fail + ", label %" + fields + "\n";
+    m_out += fields + ":\n";
+    const std::string state_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_state));
+    const std::string callback_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_sync));
+    const std::string state = load("ptr", state_ptr);
+    const std::string callback = load("ptr", callback_ptr);
+    const std::string no_state = newtemp();
+    const std::string no_callback = newtemp();
+    const std::string missing = newtemp();
+    m_out += "  " + no_state + " = icmp eq ptr " + state + ", null\n";
+    m_out += "  " + no_callback + " = icmp eq ptr " + callback + ", null\n";
+    m_out += "  " + missing + " = or i1 " + no_state + ", " + no_callback + "\n";
+    m_out += "  br i1 " + missing + ", label %" + fail + ", label %" + sync + "\n";
+    m_out += sync + ":\n";
+    const std::string user_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_user));
+    const std::string user = load("ptr", user_ptr);
+    const std::string result = newtemp();
+    const std::string ok = newtemp();
+    m_out += "  " + result + " = call i32 " + callback + "(ptr " + user +
+             ", ptr %cpu, ptr " + state + ", i32 " + std::to_string(sync_mode) +
+             ", i32 " + std::to_string(ins.pc) + ")\n";
+    m_out += "  " + ok + " = icmp eq i32 " + result + ", 0\n";
+    m_out += "  br i1 " + ok + ", label %" + commit + ", label %" + fail + "\n";
+    m_out += fail + ":\n";
+    const std::string pc_ptr = state_field(6);
+    const std::string exit_ptr = state_field(7);
+    m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
+    m_out += "  store i32 4, ptr " + exit_ptr + "\n";
+    m_out += "  ret i32 4\n";
+    m_out += commit + ":\n";
+
+    // The callback may modify either register bank or replace the VU
+    // state pointer. All transfer loads occur after successful sync.
+    if (quad)
+    {
+        const uint32_t dst = read ? gpr : index;
+        const uint32_t src = read ? index : gpr;
+        if (dst != 0u)
+        {
+            const size_t source_base = read ? offsetof(ee::s_ee_cpu_state, m_vu0)
+                                            : offsetof(ee::s_ee_cpu_state, m_gpr);
+            const size_t dest_base = read ? offsetof(ee::s_ee_cpu_state, m_gpr)
+                                          : offsetof(ee::s_ee_cpu_state, m_vu0);
+            std::string bits = read ? "<i64 0, i64 4575657221408423936>" : "zeroinitializer";
+            if (src != 0u)
+            {
+                const std::string ptr = gep("%cpu", source_base + src * sizeof(ee::s_ee_u128));
+                bits = newtemp();
+                m_out += "  " + bits + " = load <2 x i64>, ptr " + ptr + ", align 8\n";
+            }
+            const std::string ptr = gep("%cpu", dest_base + dst * sizeof(ee::s_ee_u128));
+            m_out += "  store <2 x i64> " + bits + ", ptr " + ptr + ", align 8\n";
+        }
+    }
+    else if (read && gpr != 0u)
+    {
+        const std::string active = load("ptr", state_ptr);
+        const std::string absent = newtemp();
+        const std::string available = "vu0_transfer_read_" + suffix;
+        const std::string merge = "vu0_transfer_read_join_" + suffix;
+        m_out += "  " + absent + " = icmp eq ptr " + active + ", null\n";
+        m_out += "  br i1 " + absent + ", label %" + merge + ", label %" + available + "\n";
+        m_out += available + ":\n";
+        size_t offset = offsetof(ee::s_ee_vu0_state, m_vi) + index * sizeof(uint32_t);
+        uint32_t bits = 0xffffffffu;
+        std::string value;
+        switch (index)
+        {
+        case 0: case 23: case 25: value = "0"; break;
+        case 19: value = "11824"; break;
+        case 16: offset = offsetof(ee::s_ee_vu0_state, m_status_flags); bits = 0xfffu; break;
+        case 17: offset = offsetof(ee::s_ee_vu0_state, m_mac_flags); bits = 0xffffu; break;
+        case 18: offset = offsetof(ee::s_ee_vu0_state, m_clip_flags); bits = 0xffffffu; break;
+        case 20: bits = 0x7fffffu; break;
+        case 24: bits = 0xc0cu; break;
+        case 26: offset = offsetof(ee::s_ee_vu0_state, m_tpc); bits = 0xffffu; break;
+        case 27: bits = 0xffffu; break;
+        case 28: offset = offsetof(ee::s_ee_vu0_state, m_fbrst); break;
+        case 29: offset = offsetof(ee::s_ee_vu0_state, m_vpu_status); break;
+        case 31: offset = offsetof(ee::s_ee_vu0_state, m_cmsar1); bits = 0xffffu; break;
+        default:
+            if (index < 16u)
+            {
+                bits = 0xffffu;
+            }
+            break;
+        }
+        if (value.empty())
+        {
+            value = mask(load("i32", gep(active, offset)), bits);
+        }
+        m_out += "  br label %" + merge + "\n";
+        m_out += merge + ":\n";
+        const std::string word = newtemp();
+        m_out += "  " + word + " = phi i32 [ 0, %" + commit + " ], [ " + value +
+                 ", %" + available + " ]\n";
+        const std::string dest = gep("%cpu", offsetof(ee::s_ee_cpu_state, m_gpr) +
+                                            gpr * sizeof(ee::s_ee_u128));
+        if (index == 20u)
+        {
+            // R writes only the low word, preserving all other GPR bits.
+            m_out += "  store i32 " + word + ", ptr " + dest + ", align 4\n";
+        }
+        else
+        {
+            const std::string extended = newtemp();
+            m_out += "  " + extended + " = sext i32 " + word + " to i64\n";
+            m_out += "  store i64 " + extended + ", ptr " + dest + ", align 8\n";
+        }
+    }
+    else if (!read && index != 0u && index != 17u && index != 19u &&
+             index != 23u && index != 25u && index != 26u && index != 29u)
+    {
+        // CTC2 FBRST/CMSAR1 and STATUS stay on the runtime helper path.
+        const std::string active = load("ptr", state_ptr);
+        const std::string absent = newtemp();
+        const std::string write = "vu0_transfer_write_" + suffix;
+        m_out += "  " + absent + " = icmp eq ptr " + active + ", null\n";
+        m_out += "  br i1 " + absent + ", label %" + done + ", label %" + write + "\n";
+        m_out += write + ":\n";
+        std::string value = "0";
+        if (gpr != 0u)
+        {
+            value = load("i32", gep("%cpu", offsetof(ee::s_ee_cpu_state, m_gpr) +
+                                           gpr * sizeof(ee::s_ee_u128)));
+        }
+        if (index < 16u || index == 27u)
+        {
+            value = mask(value, 0xffffu);
+        }
+        else if (index == 18u)
+        {
+            value = mask(value, 0xffffffu);
+        }
+        else if (index == 24u)
+        {
+            value = mask(value, 0xc0cu);
+        }
+        else if (index == 20u)
+        {
+            value = mask(value, 0x7fffffu);
+            const std::string implicit = newtemp();
+            m_out += "  " + implicit + " = or i32 " + value + ", 1065353216\n";
+            value = implicit;
+        }
+        const std::string dest = gep(active, offsetof(ee::s_ee_vu0_state, m_vi) +
+                                             index * sizeof(uint32_t));
+        m_out += "  store i32 " + value + ", ptr " + dest + "\n";
+        if (index == 18u)
+        {
+            const std::string mirror = gep(active, offsetof(ee::s_ee_vu0_state, m_clip_flags));
+            m_out += "  store i32 " + value + ", ptr " + mirror + "\n";
+        }
+    }
+    m_out += "  br label %" + done + "\n";
+    m_out += done + ":\n";
 }
 
 void module_builder::emit_guest_instruction_count(const ee::s_ee_instruction& ins)
@@ -1909,6 +2109,12 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const bool interlock = (ins.opcode_word & 1u) != 0u;
         const uint32_t sync_mode = interlock
             ? (reads_vu0 ? 1u : 2u) : 0u;
+        if (!vu0_macro && (ins.rs != 6u ||
+            (ins.rd != 16u && ins.rd != 28u && ins.rd != 31u)))
+        {
+            emit_vu0_register_transfer(ins, sync_mode);
+            break;
+        }
         const std::string result = newtemp();
         if (vu0_macro)
         {

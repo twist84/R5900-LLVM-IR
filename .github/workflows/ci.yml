@@ -135,6 +135,18 @@ jobs:
           name: native-unaligned-memory
           path: native-unaligned-memory/
           if-no-files-found: warn
+      - name: Verify native COP2 register transfers
+        id: native-cop2-transfer
+        run: |
+          cmake --build build --target ee_vu0_jit_helpers ee_vu0_transfer_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_native_cop2_transfer.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-cop2-transfer
+          .mmi-test-venv/bin/python tests/smoke/test_vu0_transfer_ir_runtime.py build/ee_vu0_transfer_ir_fixture build/libee_vu0_jit_helpers.so
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-cop2-transfer.outcome == 'success' || steps.native-cop2-transfer.outcome == 'failure') }}
+        with:
+          name: native-cop2-transfer
+          path: native-cop2-transfer/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

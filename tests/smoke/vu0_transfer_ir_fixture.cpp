@@ -278,6 +278,25 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         return true;
     }
 
+    // Raw transfer encoding: the real decoder still validates every word.
+    if (mode.rfind("transfer_", 0u) == 0u)
+    {
+        unsigned int word = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 9u, "%8x%n", &word, &consumed) != 1 ||
+            consumed != 8 || mode.size() != 17u || (word >> 26u) != 0x12u)
+        {
+            return false;
+        }
+        const uint32_t rs = (word >> 21u) & 31u;
+        if (rs != 1u && rs != 2u && rs != 5u && rs != 6u)
+        {
+            return false;
+        }
+        words = {static_cast<uint32_t>(word)};
+        return true;
+    }
+
     uint8_t cop2_rs = 0;
     if (mode.rfind("qmfc2", 0) == 0)
         cop2_rs = 0x01;
