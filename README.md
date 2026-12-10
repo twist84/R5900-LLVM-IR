@@ -1452,3 +1452,12 @@ native objects with static metrics and exact interpreter differential
 results under strict-combined-arithmetic/residency. Local syntax and
 synthetic ELF metric smoke checks passed; actual fixture qualification
 is pending CI. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md).
+
+### A6.13j.1 — Native VU0 microprogram feasibility
+
+Separate read-only explicit-PC micro decode from advancing fetch, retaining
+the existing decode tables and wrap semantics. This prepares conservative
+native preflight without selecting native execution. VU1 arithmetic helpers
+may be reusable, but its 16 KiB addressing, whole-program ABI and private
+pipeline contract cannot be substituted for the 4 KiB VU0 bounded scheduler.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).

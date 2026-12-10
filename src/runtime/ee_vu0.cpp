@@ -227,8 +227,9 @@ uint32_t ee_vu0_scheduler_sync_callback(
     return static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE);
 }
 
-extern "C" uint32_t ee_vu0_fetch_micro_instruction(
-    s_ee_vu0_state* vu0,
+extern "C" uint32_t ee_vu0_peek_micro_instruction(
+    const s_ee_vu0_state* vu0,
+    uint32_t byte_pc,
     s_ee_vu0_micro_instruction* out
 )
 {
@@ -237,7 +238,7 @@ extern "C" uint32_t ee_vu0_fetch_micro_instruction(
         return static_cast<uint32_t>(e_ee_vu0_sync_result::INVALID_ARGUMENT);
     }
 
-    const uint32_t pc = vu0->m_micro_pc & EE_VU0_MICRO_MEMORY_MASK;
+    const uint32_t pc = byte_pc & EE_VU0_MICRO_MEMORY_MASK;
     if ((pc & 7u) != 0)
     {
         return static_cast<uint32_t>(e_ee_vu0_sync_result::INVALID_ARGUMENT);
@@ -262,8 +263,21 @@ extern "C" uint32_t ee_vu0_fetch_micro_instruction(
     *out = {
         pc, lower, upper, flags, lower_fields, upper_fields
     };
-    vu0->m_micro_pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
     return static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE);
+}
+
+extern "C" uint32_t ee_vu0_fetch_micro_instruction(
+    s_ee_vu0_state* vu0,
+    s_ee_vu0_micro_instruction* out
+)
+{
+    const uint32_t result = ee_vu0_peek_micro_instruction(
+        vu0, vu0 ? vu0->m_micro_pc : 0u, out);
+    if (result == static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE))
+    {
+        vu0->m_micro_pc = (out->m_pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return result;
 }
 
 namespace

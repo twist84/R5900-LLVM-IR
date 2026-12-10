@@ -578,6 +578,15 @@ uint32_t ee_vu0_sync(s_ee_cpu_state* cpu, s_ee_runtime* rt,
 uint32_t ee_vu0_read_vi(const s_ee_vu0_state* vu0, uint32_t index);
 void     ee_vu0_write_vi(s_ee_vu0_state* vu0, uint32_t index, uint32_t value);
 
+// Decode a pair at an explicit byte PC without changing micro-engine state.
+// Wraps at the 4 KB program boundary. Invalid arguments leave out unchanged.
+// Classification is not execution admission.
+uint32_t ee_vu0_peek_micro_instruction(
+    const s_ee_vu0_state* vu0,
+    uint32_t byte_pc,
+    s_ee_vu0_micro_instruction* out
+);
+
 // Fetch one aligned 64-bit VU0 micro-instruction pair from m_micro_memory.
 // m_micro_pc is a byte offset and wraps at the 4 KB program-memory boundary.
 // The PC advances only after a successful fetch. Returns COMPLETE or

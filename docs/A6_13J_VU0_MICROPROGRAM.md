@@ -1,0 +1,32 @@
+# A6.13j.1 — Native VU0 microprogram feasibility
+
+Source basis: f4e3ee9c1c503406575bc3661aa78df4a221dcea. This is an independent preparation batch while A6.13i.5 awaits production results. No native microprogram execution is enabled.
+
+## Existing boundaries
+
+| Area | VU0 | Existing VU1 IR |
+| --- | --- | --- |
+| Code/data size | 4 KiB each, 512 pairs; mapped memory bit 14 must not alias ordinary RAM | 16 KiB each, 2048 pairs, 1024 quadwords |
+| PC | byte PC with 0xfff wrap, TPC is 9-bit slot | 0x3fff wrap and 2048-entry admission bitsets |
+| Invocation | bounded scheduler slice, live EE CPU and VU0 state | whole native invocation with disjoint ABI buffers and staged commit/rollback |
+| Registers | VF resides in EE CPU, VI/ACC and pending pipelines in VU0 state | VI/VF/ACC arrays, local storage, private scoreboard |
+| Synchronization | E/M stops, exact catch-up budget, pending branch/VI/FMAC/CLIP/Q publication | E delay and bounded CFG; VU1 kick/P/EFU support |
+
+Sources: include/ee/ee_runtime.h:31–33,115–176; src/runtime/ee_vu0.cpp:1630–2104,2106–2140; src/runtime/ee_vu1_ir.h:10–54; src/runtime/ee_vu1_ir.cpp:1298,2266–2290,2331–2492.
+
+A direct call to the VU1 lifter or a padded VU1 code image is not valid VU0 admission. The masks, mapped memory, register layout, pending-pipe state, M boundary, and restart contract differ. Reuse arithmetic IR helpers and verified opcode semantics where appropriate, not the existing VU1 entry ABI or state identity.
+
+## Read-only decode prerequisite
+
+Add ee_vu0_peek_micro_instruction(const state*, byte_pc, out), sharing the existing fetch decoder. It observes current code bytes at an explicit wrapped, aligned address without advancing PC or executing anything. Original fetch advances only on success. Unknown opcode classification and raw I-bit lower word are unchanged. No snapshot cache or code identity is introduced. Existing fetch tests remain; new cases cover explicit wrap, unchanged PC, invalid arguments, unchanged output fields on misalignment, and modified microcode bytes.
+
+This is a small prerequisite for conservative preflight, not a native speedup or a promise that the decoder recognizes an executable pair. The fetch implementation now delegates to the shared decoder; inspect optimized code before accepting any hot-path cost. No existing exported signature changes; one new decode entry point. Full build and tests pending hosted CI.
+
+## Native pilot sequence
+
+1. Establish read-only preflight for a narrow region of upper NOP and explicitly audited lower integer ops; reject all unproven flags, branches, memory, pending-pipe state and unsupported encodings. Stop at slice boundary, not arbitrary end-of-program. Code identity must be checked against actual memory before reuse.
+2. Prototype native arithmetic for admitted pairs with existing scheduler in control. Preserve VI0, low-16-bit writes, VI backup/retirement, PC/TPC progression, cycle and instruction limits, M/E handling. Keep interpreter as fallback before any effects. Never restart a partially executed slice.
+3. Differential comparison of full defined architectural and pending-pipe state after each bounded slice, launch, resume and termination. Include budget zero/one, wrap, malformed/unknown pair, code mutation, pending Q/FMAC/VI, E/M, branch-in-delay, VU1 mapped memory rejection. Extend scope only on measured benefit.
+4. Explore shared VU1 arithmetic IR, lane/flag helpers and parameterized memory addressing after the restricted pilot passes. Do not share scheduler or ABI through unchecked layout assumptions.
+
+No changes to parent integration, native admission, arithmetic policy, runtime scheduler, or interpreter opcode semantics. No local full compilation or timing evidence claimed.

@@ -1129,6 +1129,40 @@ int main()
         );
         write_le32(&micro_state.m_micro_memory[0xff8], 0xaabbccddu);
         write_le32(&micro_state.m_micro_memory[0xffc], 0x40000000u);
+        micro_state.m_micro_pc = 0x20u;
+        const ee::s_ee_vu0_state* read_only = &micro_state;
+        const uint32_t complete = static_cast<uint32_t>(
+            ee::e_ee_vu0_sync_result::COMPLETE);
+        const uint32_t invalid = static_cast<uint32_t>(
+            ee::e_ee_vu0_sync_result::INVALID_ARGUMENT);
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0x1ff8u,
+                  &instruction) == complete &&
+              instruction.m_pc == 0xff8u &&
+              instruction.m_lower == 0xaabbccddu &&
+              instruction.m_upper == 0x40000000u &&
+              instruction.m_flags == ee::EE_VU0_MICRO_FLAG_E &&
+              micro_state.m_micro_pc == 0x20u,
+              "VU0 peek wraps explicit PC without advancing engine");
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0xff9u,
+                  &instruction) == invalid &&
+              instruction.m_pc == 0xff8u &&
+              instruction.m_lower == 0xaabbccddu &&
+              instruction.m_upper == 0x40000000u &&
+              instruction.m_flags == ee::EE_VU0_MICRO_FLAG_E &&
+              micro_state.m_micro_pc == 0x20u,
+              "invalid VU0 peek leaves output and engine PC unchanged");
+        check(ee::ee_vu0_peek_micro_instruction(nullptr, 0,
+                  &instruction) == invalid &&
+              ee::ee_vu0_peek_micro_instruction(read_only, 0,
+                  nullptr) == invalid,
+              "VU0 peek rejects missing state or output");
+        write_le32(&micro_state.m_micro_memory[0xff8], 0x11223344u);
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0xff8u,
+                  &instruction) == complete &&
+              instruction.m_lower == 0x11223344u &&
+              micro_state.m_micro_pc == 0x20u,
+              "VU0 peek observes current micro-memory bytes");
+        write_le32(&micro_state.m_micro_memory[0xff8], 0xaabbccddu);
         micro_state.m_micro_pc = 0xff8u;
         check(
             ee::ee_vu0_fetch_micro_instruction(&micro_state, &instruction) ==
