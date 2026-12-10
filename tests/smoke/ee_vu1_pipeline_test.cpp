@@ -154,7 +154,7 @@ int main()
     if (!vu1_flag_liveness_fixture::qualify() || !vu1_flag_liveness_fixture::qualify_decoded() ||
         !vu1_flag_liveness_fixture::qualify_straight() ||
         !vu1_flag_liveness_fixture::qualify_lane_window() ||
-        !vu1_region_fixture::qualify())
+        !vu1_region_fixture::qualify() || !vu1_region_fixture::qualify_decoded())
     {
         return 1;
     }

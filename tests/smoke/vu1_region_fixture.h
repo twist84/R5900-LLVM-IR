@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_vu1_region_plan.h"
+#include "ee_vu1_ir.h"
 
 #include <cstdio>
 
@@ -226,5 +227,154 @@ inline bool qualify()
     }
     std::printf("VU1 bounded region proof: %u graph comparisons\n", checks);
     return pass && checks == 293u;
+}
+// Actual decoded discovery tests: the diagnostic plan must not affect
+// emitted IR or make an unsupported program native.
+inline bool qualify_decoded()
+{
+    using t_code = std::array<uint8_t, c_ee_vu1::k_memory_size>;
+    constexpr uint32_t nop_lo = 0x8000033cu;
+    constexpr uint32_t nop_hi = 0x000002ffu;
+    constexpr uint32_t add = (15u << 21u) | (3u << 16u) |
+        (2u << 11u) | (4u << 6u) | 0x28u;
+    constexpr uint32_t end = 0x40000000u;
+    constexpr uint32_t literal = 0x80000000u;
+    constexpr uint32_t status = 0x14u << 25u;
+    const auto pair = [](t_code& code, uint32_t pc, uint32_t lo, uint32_t hi)
+    {
+        for (uint32_t i = 0u; i < 4u; ++i)
+        {
+            code[pc + i] = static_cast<uint8_t>(lo >> (i * 8u));
+            code[pc + 4u + i] = static_cast<uint8_t>(hi >> (i * 8u));
+        }
+    };
+    const auto special = [](uint32_t index)
+    {
+        return 0x80000000u | ((index >> 2u) << 6u) | 0x3cu | (index & 3u);
+    };
+    uint32_t checks = 0u;
+    bool pass = true;
+    const auto inspect = [&](const t_code& code, uint32_t entry,
+        bool emitted, bool valid)
+    {
+        s_ee_vu1_cfg_admission facts{};
+        const auto lifted = vu1_lift_program_ir(code, entry, false, 0u, &facts);
+        const auto baseline = vu1_lift_program_ir(code, entry);
+        ++checks;
+        if ((!lifted.m_ir.empty()) != emitted ||
+            lifted.m_ir != baseline.m_ir ||
+            facts.m_region_plan.m_valid != valid)
+        {
+            std::fprintf(stderr, "VU1 decoded region case %u failed\n", checks);
+            pass = false;
+        }
+        return facts;
+    };
+    const auto previous = [&](const s_ee_vu1_cfg_admission& facts,
+        uint32_t pc, uint32_t expected)
+    {
+        pass = (facts.m_region_plan.m_previous[pc >> 3u] == expected) && pass;
+    };
+    const auto barrier = [&](const s_ee_vu1_cfg_admission& facts,
+        uint32_t pc, bool expected)
+    {
+        pass = (facts.m_region_barriers.test(pc >> 3u) == expected) && pass;
+    };
+
+    t_code code{};
+    pair(code, 0u, status, nop_hi);
+    pair(code, 8u, nop_lo, add);
+    pair(code, 16u, nop_lo, add);
+    pair(code, 24u, nop_lo, add);
+    pair(code, 32u, nop_lo, nop_hi | end);
+    pair(code, 40u, nop_lo, nop_hi);
+    auto facts = inspect(code, 0u, true, true);
+    barrier(facts, 0u, true);
+    previous(facts, 8u, k_vu1_region_unknown);
+    previous(facts, 16u, 8u);
+    previous(facts, 24u, 16u);
+    barrier(facts, 32u, true);
+    barrier(facts, 40u, true);
+
+    // Branch-looking literal is not a branch or callback.
+    pair(code, 16u, 0x24u << 25u, add | literal);
+    facts = inspect(code, 0u, true, true);
+    barrier(facts, 16u, false);
+    previous(facts, 16u, 8u);
+    previous(facts, 24u, 16u);
+
+    // Each lower observation or scalar operation splits the region.
+    for (const uint32_t lower : {status, 0x15u << 25u,
+                                  special(0x3bu), special(0x7bu), special(0x6cu)})
+    {
+        pair(code, 16u, lower, add);
+        facts = inspect(code, 0u, true, true);
+        barrier(facts, 16u, true);
+        previous(facts, 16u, k_vu1_region_unknown);
+        previous(facts, 24u, k_vu1_region_unknown);
+    }
+    // Upper Q arithmetic is outside the initial vector-only filter.
+    pair(code, 16u, nop_lo, (add & ~63u) | 0x20u);
+    facts = inspect(code, 0u, true, true);
+    barrier(facts, 16u, true);
+
+    // Wrap follows actual execution order, not numeric addresses.
+    code = {};
+    pair(code, 0x3ff0u, status, nop_hi);
+    pair(code, 0x3ff8u, nop_lo, add);
+    pair(code, 0u, nop_lo, add);
+    pair(code, 8u, nop_lo, nop_hi | end);
+    pair(code, 16u, nop_lo, nop_hi);
+    facts = inspect(code, 0x3ff0u, true, true);
+    previous(facts, 0u, 0x3ff8u);
+
+    // Direct branch has a separate delay pair, even when it is an FMAC.
+    code = {};
+    pair(code, 0u, (0x20u << 25u) | 3u, nop_hi);
+    pair(code, 8u, nop_lo, add);
+    pair(code, 32u, nop_lo, add);
+    pair(code, 40u, nop_lo, add);
+    pair(code, 48u, nop_lo, nop_hi | end);
+    pair(code, 56u, nop_lo, nop_hi);
+    facts = inspect(code, 0u, true, true);
+    barrier(facts, 0u, true);
+    barrier(facts, 8u, true);
+    previous(facts, 32u, k_vu1_region_unknown);
+    previous(facts, 40u, 32u);
+
+    // Conditional delay pair has two incoming delayed NPC values.
+    code = {};
+    pair(code, 0u, (0x28u << 25u) | (1u << 11u) | 3u, nop_hi);
+    pair(code, 8u, nop_lo, add);
+    pair(code, 16u, nop_lo, add);
+    pair(code, 24u, nop_lo, add);
+    pair(code, 32u, nop_lo, add);
+    pair(code, 40u, nop_lo, add);
+    pair(code, 48u, nop_lo, nop_hi | end);
+    pair(code, 56u, nop_lo, nop_hi);
+    facts = inspect(code, 0u, true, true);
+    pass = facts.m_ambiguous_npc.test(1u) && pass;
+    barrier(facts, 8u, true);
+    previous(facts, 32u, k_vu1_region_unknown);
+    previous(facts, 40u, 32u);
+
+    // Known link continuation does not admit an indirect graph.
+    code = {};
+    pair(code, 0u, (0x21u << 25u) | (1u << 16u) | 2u, add);
+    pair(code, 8u, nop_lo, add);
+    pair(code, 16u, nop_lo, nop_hi | end);
+    pair(code, 24u, 0x24u << 25u | (1u << 11u), nop_hi);
+    pair(code, 32u, nop_lo, nop_hi);
+    inspect(code, 0u, true, false);
+
+    // Straight-line and unsupported programs have no dynamic plan.
+    code = {};
+    pair(code, 0u, nop_lo, add | end);
+    pair(code, 8u, nop_lo, nop_hi);
+    inspect(code, 0u, true, false);
+    pair(code, 0u, status, nop_hi | 0x10000000u | end);
+    inspect(code, 0u, false, false);
+    std::printf("VU1 decoded region admission: %u cases\n", checks);
+    return pass && checks == 14u;
 }
 } // namespace vu1_region_fixture

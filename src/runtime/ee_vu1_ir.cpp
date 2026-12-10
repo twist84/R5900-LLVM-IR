@@ -188,6 +188,29 @@ bool branch_delay_exempt(uint32_t lo)
     }
 }
 
+// Deliberately narrow initial region vocabulary. This is an additional
+// conservative admission filter, not a substitute for emit() validation.
+// Only vector FMAC (including ACC variants) and NOP with inert lower
+// operations are admitted. Q/I arithmetic variants are not yet selected.
+bool region_pair_barrier(uint32_t lo, uint32_t hi)
+{
+    if ((hi & 0x78000000u) != 0u ||
+        ((hi & 0x80000000u) == 0u && lo != 0x8000033cu))
+    {
+        return true;
+    }
+    const uint32_t funct = hi & 63u;
+    const bool special = funct >= 0x3cu;
+    const uint32_t op = special ?
+        (((hi >> 6u) & 31u) << 2u) | (funct & 3u) : funct;
+    if (special && op == 0x2fu)
+    {
+        return false;
+    }
+    return op != 0x28u && op != 0x29u && op != 0x2au &&
+        op != 0x2cu && op != 0x2du;
+}
+
 uint32_t relative_target(uint32_t pc, uint32_t lo)
 {
     const uint32_t raw = lo & 0x7ffu;
@@ -2916,6 +2939,46 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
         {
             return {};
         }
+    }
+    // Diagnostic only: reuse the successful production discovery and
+    // emission. No change to normal admission, pair order or generated IR.
+    if (admission != nullptr)
+    {
+        auto barriers = incoming_npc_ambiguous |
+            (ending_seen & nonending_seen) | link_continuations;
+        for (uint32_t i = 0u; i < reached.size(); ++i)
+        {
+            if (!reached.test(i))
+            {
+                continue;
+            }
+            const uint32_t lo = read_word(code.data() + i * 8u);
+            const uint32_t hi = read_word(code.data() + i * 8u + 4u);
+            if (region_pair_barrier(lo, hi))
+            {
+                barriers.set(i);
+            }
+            // The actual incoming NPC of a branch is its delay pair.
+            // Mark every discovered outgoing edge, not a guessed PC+8.
+            if (is_branch(lo, hi) || (hi & 0x40000000u) != 0u)
+            {
+                for (const uint32_t successor :
+                    {direct_successors[i], alternate_successors[i]})
+                {
+                    if (successor < c_ee_vu1::k_memory_size)
+                    {
+                        barriers.set(successor >> 3u);
+                    }
+                }
+            }
+        }
+        const auto terminal = ending_seen & ~nonending_seen;
+        admission->m_region_barriers = barriers | terminal;
+        // Link continuations can introduce conservative extra roots;
+        // refuse all link-bearing graphs in the initial experiment.
+        admission->m_region_plan = vu1_make_region_plan(start, reached,
+            terminal, barriers, direct_successors, alternate_successors,
+            complete_graph && link_continuations.none());
     }
     // The full image remains in library metadata, but the loader only
     // needs to compare instruction bytes for emitted switch cases.
