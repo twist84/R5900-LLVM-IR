@@ -21,6 +21,7 @@ from test_vu0_transfer_ir_runtime import (
 )
 from compare_fmac_codegen import discover_tools, run
 from vu0_sync_region_timing import build_bench, qualify_and_time, write_results
+from vu0_sync_region_profitability import write_profitability
 
 
 GUEST = "guest_vu0_transfer_test"
@@ -336,6 +337,7 @@ def main():
                   scope="test-only explicit offer; indirect versus direct guard; native quiet callback timing")
     write_results(root, timing_rows, bench_command, str(llvm.get_host_cpu_name()))
     (root / "results.json").write_text(json.dumps(result, indent=2))
+    write_profitability(root)
     print(json.dumps(dict(comparisons=counts, direct_comparisons=direct_counts,
                           invalid_offer_checks=invalid_offer_checks,
                           total=result["total"], rows=len(rows))))
