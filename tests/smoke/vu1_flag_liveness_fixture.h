@@ -429,4 +429,74 @@ inline bool qualify_straight()
     std::printf("VU1 straight MAC liveness: %u cases\\n", checks);
     return pass && checks == 24u;
 }
+
+inline bool qualify_lane_window()
+{
+    const uint32_t vf = encode_upper(0x28u, 15u, false);
+    const uint32_t partial = encode_upper(0x2au, 5u, false);
+    const uint32_t acc = encode_upper(0x28u, 15u, true);
+    const uint32_t acc_partial = encode_upper(0x2cu, 10u, true);
+    uint32_t checks = 0u;
+    bool pass = true;
+    const auto run = [&](const t_code& code, uint32_t start, uint32_t pilots,
+        uint32_t expected, bool latch = false)
+    {
+        const auto ir = ee::vu1_lift_straight_line_ir(code, start, pilots);
+        const std::string marker = "; dead upper lanes ";
+        const auto pos = ir.m_ir.find(marker);
+        const auto latch_pos = ir.m_ir.find("; dead ACC latch lanes ");
+        ++checks;
+        const bool found = expected != 0u;
+        if (ir.m_ir.empty() || (pos != std::string::npos) != found ||
+            (latch_pos != std::string::npos) != latch ||
+            (found && (ir.m_ir.find(marker + std::to_string(expected) + "\n") != pos ||
+                ir.m_ir.find(marker, pos + marker.size()) != std::string::npos)))
+        {
+            std::fprintf(stderr, "VU1 lane window case %u failed\n", checks);
+            pass = false;
+        }
+    };
+    for (const uint32_t distance : {1u, 2u, 4u, 8u, 9u})
+    {
+        t_code code{};
+        pair(code, 0u, k_lower_nop, vf);
+        for (uint32_t i = 1u; i < distance; ++i)
+        {
+            pair(code, i, 0x12345678u, k_upper_nop | k_immediate);
+        }
+        pair(code, distance, k_lower_nop, partial | k_end);
+        pair(code, distance + 1u, k_lower_nop, k_upper_nop);
+        run(code, 0u, 2048u | 4096u, distance <= 8u ? 5u : 0u);
+        run(code, 0u, 2048u, distance == 1u ? 5u : 0u);
+        run(code, 0u, 4096u, 0u);
+    }
+    t_code code{};
+    pair(code, 0u, k_lower_nop, acc);
+    pair(code, 1u, k_lower_nop, k_upper_nop);
+    pair(code, 2u, k_lower_nop, acc_partial | k_end);
+    pair(code, 3u, k_lower_nop, k_upper_nop);
+    run(code, 0u, 6144u, 10u, true);
+    run(code, 0u, 2048u, 0u);
+    run(code, 0u, 6144u | 1u, 0u);
+    // End delay is neutral: a later overwrite is not executed.
+    pair(code, 0u, k_lower_nop, vf | k_end);
+    pair(code, 1u, k_lower_nop, k_upper_nop);
+    pair(code, 2u, k_lower_nop, partial);
+    run(code, 0u, 6144u, 0u);
+    // E on an intervening NOP still permits its one terminal overwrite.
+    pair(code, 0u, k_lower_nop, vf);
+    pair(code, 1u, k_lower_nop, k_upper_nop | k_end);
+    run(code, 0u, 6144u, 5u);
+    // Lower SQ is an observation even when its upper is NOP.
+    pair(code, 1u, (1u << 25u) | (15u << 21u) | (4u << 11u),
+        k_upper_nop | k_end);
+    run(code, 0u, 6144u, 0u);
+    // Wrapped neutral pair and overwrite at the actual terminal slot.
+    code = {};
+    pair(code, 2047u, k_lower_nop, vf);
+    pair(code, 0u, k_lower_nop, k_upper_nop | k_end);
+    pair(code, 1u, k_lower_nop, partial);
+    run(code, 0x3ff8u, 6144u, 5u);
+    return pass && checks == 22u;
+}
 }

@@ -2368,6 +2368,31 @@ static uint32_t dead_adjacent_upper_lanes(uint32_t hi, uint32_t next_lo,
     return ((hi >> 21u) & (next_hi >> 21u)) & 15u;
 }
 
+// Extend only across neutral pairs with no VF/ACC/latch observations.
+// Retain adjacent proof for the actual overwriter; cap lift-time work.
+static uint32_t dead_window_upper_lanes(
+    const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
+    uint32_t pc, uint32_t hi, uint32_t steps)
+{
+    bool terminal = (hi & 0x40000000u) != 0u;
+    for (uint32_t distance = 1u; distance <= 8u && steps + distance <= 2049u;
+        ++distance)
+    {
+        pc = (pc + 8u) & 0x3fffu;
+        const uint32_t lo = read_word(code.data() + pc);
+        const uint32_t upper = read_word(code.data() + pc + 4u);
+        // Only exact upper NOP (with I/E controls), and lower NOP or I.
+        // Never skip the terminal delay pair or unsupported debug bits.
+        if (terminal || (upper & 0x3fffffffu) != 0x000002ffu ||
+            ((upper & 0x80000000u) == 0u && lo != 0x8000033cu))
+        {
+            return dead_adjacent_upper_lanes(hi, lo, upper);
+        }
+        terminal = (upper & 0x40000000u) != 0u;
+    }
+    return 0u;
+}
+
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
     uint32_t address, uint32_t register_pilots)
@@ -2435,8 +2460,10 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
             (register_pilots & (1u | 16u | 512u)) == 0u)
         {
             const uint32_t next_pc = (pc + 8u) & 0x3fffu;
-            dead_lanes = dead_adjacent_upper_lanes(hi,
-                read_word(code.data() + next_pc), read_word(code.data() + next_pc + 4u));
+            dead_lanes = (register_pilots & 4096u) != 0u ?
+                dead_window_upper_lanes(code, pc, hi, steps) :
+                dead_adjacent_upper_lanes(hi, read_word(code.data() + next_pc),
+                    read_word(code.data() + next_pc + 4u));
         }
         emitter.set_dead_upper_lanes(dead_lanes);
         if (is_flag_pair(lo, hi) || is_q_pair(lo, hi) ||

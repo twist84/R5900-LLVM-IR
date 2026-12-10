@@ -73,8 +73,9 @@ int main(int argc, char** argv)
     const bool status_chain = argc == 4 && std::strcmp(argv[3], "--status-chain") == 0;
     const bool sticky_status = argc == 4 && std::strcmp(argv[3], "--sticky-status") == 0;
     const bool lane_dead = argc == 4 && std::strcmp(argv[3], "--dead-lanes") == 0;
+    const bool lane_window = argc == 4 && std::strcmp(argv[3], "--lane-window") == 0;
     if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac &&
-        !status_chain && !sticky_status && !lane_dead)
+        !status_chain && !sticky_status && !lane_dead && !lane_window)
     {
         return 2;
     }
@@ -85,7 +86,8 @@ int main(int argc, char** argv)
     {
         data[i] = static_cast<uint8_t>((i * 13u + (i >> 8u)) & 255u);
     }
-    const bool lane_case = std::strcmp(argv[2], "lane-liveness") == 0;
+    const bool window_case = std::strcmp(argv[2], "lane-window") == 0;
+    const bool lane_case = std::strcmp(argv[2], "lane-liveness") == 0 || window_case;
     const bool conversion_case = std::strcmp(argv[2], "conversions") == 0;
     if (conversion_case)
     {
@@ -228,6 +230,17 @@ int main(int argc, char** argv)
         append(k_nop, acc_op(0x28u, 21u, 22u, 10u));
         append(k_nop, acc_op(0x29u, 21u, 22u, 15u));
         append(k_nop, upper(0x29u, 30u, 21u, 22u, 15u));
+        if (window_case)
+        {
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+            append(k_nop, k_upper);
+            append(0x12345678u, k_upper | 0x80000000u);
+            append(k_nop, upper(0x2au, 24u, 21u, 22u, 5u));
+            append(k_nop, acc_op(0x28u, 21u, 22u, 15u));
+            append(k_nop, k_upper);
+            append(k_nop, acc_op(0x2cu, 21u, 22u, 10u));
+            append(k_nop, upper(0x29u, 30u, 21u, 22u, 15u));
+        }
     }
     if (conversion_case)
     {
@@ -583,7 +596,7 @@ int main(int argc, char** argv)
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
     const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
-        register_cache ? 1u : lane_dead ? 2048u :
+        register_cache ? 1u : lane_window ? (2048u | 4096u) : lane_dead ? 2048u :
         sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
         dead_mac ? 256u : defer_mac ? 16u : 0u);
     if (scalar_readiness && (q_case || p_case))

@@ -207,6 +207,8 @@ jobs:
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_sticky_status.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/sticky-status
       - name: Qualify adjacent VU1 upper lane liveness
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_dead_lanes.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/dead-lanes
+      - name: Qualify bounded VU1 lane liveness lookahead
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_lane_window.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/lane-window
       - name: Qualify restricted native VU0 IALU lowering prototype
         run: |
           cmake --build build --target ee_vu0_ialu_ir_fixture --parallel 2 -- -k 0
