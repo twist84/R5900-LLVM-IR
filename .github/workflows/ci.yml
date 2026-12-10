@@ -152,6 +152,9 @@ jobs:
       - name: Compare exact SIMD MAX MINI and CLIP
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_vu_simd.py --codegen fmac-codegen --output vu-simd
+      - name: Compare exact narrow MMI ABS and MIN
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_mmi.py --codegen fmac-codegen --output native-mmi
       - name: Compare native VU fixed-point conversions
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
@@ -175,6 +178,7 @@ jobs:
             native-efu/
             native-efu-poly/
             vu-simd/
+            native-mmi/
             native-fma/
             fused-mac-guard/
             native-timing/

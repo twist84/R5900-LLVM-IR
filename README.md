@@ -823,3 +823,17 @@ recreates the existing lane staging/CLIP bit assembly. Require exact
 results, packed integer instruction emission, and retain assembly
 metrics. No production selection, register writes, flags, history or
 ABI changes. Cross product and conversion lowering are unchanged.
+
+### A6.8a — Narrow exact MMI absolute and minimum candidates
+
+The existing PABSH widens eight halfwords to eight words; PABSW uses
+a sign/negate/select and explicit minimum correction. Use lane-sized
+LLVM abs with INT_MIN defined (false poison argument), followed by
+unsigned minimum against INT_MAX. PMINH/PMINW use explicit signed
+minimum intrinsics instead of compare/select. PMAX already uses smax
+and is unchanged. Standalone codegen compares the current emitter's
+operation sequence with the candidate and an independent signed
+integer reference. Exhaust all 65536 halfword inputs, add directed
+word limits and random vectors, and require exact bits and native
+packed instruction emission. No production change or claimed
+speedup pending evidence.
