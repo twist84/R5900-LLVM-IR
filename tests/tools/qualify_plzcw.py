@@ -4,14 +4,13 @@ import hashlib
 import itertools
 import json
 import pathlib
-import random
 import sys
 
 import llvmlite.binding as llvm
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "smoke"))
 from ee_diagnostic_stubs import register_ee_diagnostic_stubs
-from test_mmi0_extended_ir_runtime import compile_guest, run_case, require
+from test_mmi0_extended_ir_runtime import compile_guest, run_case, require, plzcw_patterns
 from compare_fmac_codegen import discover_tools, object_metrics, run
 from compare_pmfhl_codegen import guest_metrics
 
@@ -30,14 +29,7 @@ def main():
     llvm.initialize_native_asmprinter()
     register_ee_diagnostic_stubs()
     target = llvm.Target.from_default_triple()
-    rng = random.Random(5900)
-    words = sorted({0, 0xffffffff, 0x80000000, 0x7fffffff,
-                    *(value for n in range(32) for value in
-                      (1 << n, (1 << n) - 1, 0xffffffff ^ (1 << n),
-                       0xffffffff ^ ((1 << n) - 1)))})
-    patterns = [(a | (b << 32) | (rng.getrandbits(64) << 64), rng.getrandbits(128))
-                for a, b in zip(words, reversed(words))]
-    patterns.extend((rng.getrandbits(128), rng.getrandbits(128)) for _ in range(256))
+    patterns = plzcw_patterns()
     count = 0
     for opt, (suffix, rd) in itertools.product(
             (0, 3), (("", 6), ("_alias_rs", 4), ("_alias_rt", 5), ("_zero", 0))):

@@ -210,6 +210,28 @@ def run_case(fn, full_mode, source_a, source_b, rd):
     return bytes(cpu)
 
 
+def plzcw_patterns():
+    rng = random.Random(5900)
+    words = sorted({0, 0xffffffff, 0x80000000, 0x7fffffff,
+                    *(value for n in range(32) for value in
+                      (1 << n, (1 << n) - 1, 0xffffffff ^ (1 << n),
+                       0xffffffff ^ ((1 << n) - 1)))})
+    patterns = [(a | (b << 32) | (rng.getrandbits(64) << 64), rng.getrandbits(128))
+                for a, b in zip(words, reversed(words))]
+    patterns.extend((rng.getrandbits(128), rng.getrandbits(128)) for _ in range(256))
+    return patterns
+
+
+def pixel_broadcast_patterns():
+    rng = random.Random(5900)
+    mask = (1 << 128) - 1
+    patterns = [(0, 0), (mask, mask)]
+    patterns.extend((rng.getrandbits(128), 1 << bit) for bit in range(128))
+    patterns.extend((rng.getrandbits(128), mask ^ (1 << bit)) for bit in range(128))
+    patterns.extend((rng.getrandbits(128), rng.getrandbits(128)) for _ in range(256))
+    return patterns
+
+
 def main():
     require(len(sys.argv) == 2,
             "usage: test_mmi0_extended_ir_runtime.py fixture")
@@ -231,6 +253,11 @@ def main():
     ]
     patterns += [(rng.getrandbits(128), rng.getrandbits(128))
                  for _ in range(5)]
+    directed = {"plzcw": plzcw_patterns()}
+    pixel_patterns = pixel_broadcast_patterns()
+    directed.update({mode: pixel_patterns for mode in ("pcpyh", "pext5", "ppac5")})
+    require(len(directed["plzcw"]) == 380 and len(pixel_patterns) == 514,
+            "A6.14 qualification corpus changed")
     executions = 0
     with tempfile.TemporaryDirectory(prefix="ee-mmi0-exact-") as tmp:
         for opt_level in (0, 3):
@@ -245,11 +272,14 @@ def main():
                         fixture, pathlib.Path(tmp), full_mode,
                         opt_level, target,
                     )
-                    for a, b in patterns:
+                    for a, b in patterns + directed.get(base, []):
                         run_case(fn, full_mode, a, b, destination)
                         executions += 1
                     _ = engine, module, target_machine
 
+    expected = 8 * (len(MODES) * len(patterns) +
+                    sum(len(cases) for cases in directed.values()))
+    require(executions == expected, "incomplete A6.14 regression corpus")
     print(f"mmi0_extended_ir_runtime: PASS ({executions} executions; "
           "O0/O3, signed saturation, packed lanes, 128-bit aliases/zero)")
 

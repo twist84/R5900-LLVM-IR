@@ -74,27 +74,11 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture psravw
           .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
-      - name: Qualify PMFHL packed narrowing against baseline
-        id: native-pmfhl
+      - name: Verify accepted MMI packing and partial writes
         run: |
-          baseline=d460bec8c6fe74d905300c9770379568a0bfc33b
-          git fetch --no-tags origin "$baseline"
-          git worktree add --detach "$RUNNER_TEMP/pmfhl-baseline" "$baseline"
-          cmake -S "$RUNNER_TEMP/pmfhl-baseline" -B "$RUNNER_TEMP/pmfhl-baseline-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          # Identical fixture driver on both cores; only test source is overlaid.
-          cp tests/smoke/mmi0_extended_ir_fixture.cpp "$RUNNER_TEMP/pmfhl-baseline/tests/smoke/mmi0_extended_ir_fixture.cpp"
-          cmake --build "$RUNNER_TEMP/pmfhl-baseline-build" --target ee_mmi_hilo_ir_fixture ee_mmi0_extended_ir_fixture --parallel 2 -- -k 0
           cmake --build build --target ee_mmi_hilo_ir_fixture ee_mmi0_extended_ir_fixture --parallel 2 -- -k 0
-          .mmi-test-venv/bin/python tests/smoke/test_mmi_hilo_ir_runtime.py build/ee_mmi_hilo_ir_fixture "$RUNNER_TEMP/pmfhl-baseline-build/ee_mmi_hilo_ir_fixture"
-          python3 tests/tools/compare_pmfhl_codegen.py --baseline "$RUNNER_TEMP/pmfhl-baseline-build/ee_mmi_hilo_ir_fixture" --candidate build/ee_mmi_hilo_ir_fixture --output native-pmfhl
-          .mmi-test-venv/bin/python tests/tools/qualify_plzcw.py --baseline "$RUNNER_TEMP/pmfhl-baseline-build/ee_mmi0_extended_ir_fixture" --candidate build/ee_mmi0_extended_ir_fixture --output native-pmfhl/plzcw
-          .mmi-test-venv/bin/python tests/tools/qualify_mmi_pixel_broadcast.py --baseline "$RUNNER_TEMP/pmfhl-baseline-build/ee_mmi0_extended_ir_fixture" --candidate build/ee_mmi0_extended_ir_fixture --output native-pmfhl/pixel-broadcast
-      - uses: actions/upload-artifact@v7.0.2
-        if: ${{ !cancelled() && (steps.native-pmfhl.outcome == 'success' || steps.native-pmfhl.outcome == 'failure') }}
-        with:
-          name: native-pmfhl
-          path: native-pmfhl/
-          if-no-files-found: warn
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_hilo_ir_runtime.py build/ee_mmi_hilo_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi0_extended_ir_runtime.py build/ee_mmi0_extended_ir_fixture
       - name: Verify native QFSRV and COP1 equality reductions
         id: native-qfsrv-compare
         run: |

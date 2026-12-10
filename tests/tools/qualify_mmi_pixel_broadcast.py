@@ -4,14 +4,13 @@ import hashlib
 import itertools
 import json
 import pathlib
-import random
 import sys
 
 import llvmlite.binding as llvm
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "smoke"))
 from ee_diagnostic_stubs import register_ee_diagnostic_stubs
-from test_mmi0_extended_ir_runtime import compile_guest, run_case, require
+from test_mmi0_extended_ir_runtime import compile_guest, run_case, require, pixel_broadcast_patterns
 from compare_fmac_codegen import discover_tools, object_metrics, run
 from compare_pmfhl_codegen import guest_metrics
 
@@ -30,12 +29,7 @@ def main():
     llvm.initialize_native_asmprinter()
     register_ee_diagnostic_stubs()
     target = llvm.Target.from_default_triple()
-    rng = random.Random(5900)
-    mask = (1 << 128) - 1
-    patterns = [(0, 0), (mask, mask)]
-    patterns.extend((rng.getrandbits(128), 1 << bit) for bit in range(128))
-    patterns.extend((rng.getrandbits(128), mask ^ (1 << bit)) for bit in range(128))
-    patterns.extend((rng.getrandbits(128), rng.getrandbits(128)) for _ in range(256))
+    patterns = pixel_broadcast_patterns()
     modes = ("pcpyh", "pext5", "ppac5")
     count = 0
     for op, opt, (suffix, rd) in itertools.product(
