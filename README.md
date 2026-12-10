@@ -1443,3 +1443,12 @@ production execution already uses local storage independent of bit 1;
 this probe is not production pilot-on/off qualification. Retain existing
 implementation. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
 and `tools/probe_vu1_residency.py`.
+
+### A6.13i.5a — Emitted VU1 residency qualification
+
+Add a strict CI comparison of the real VU1 register-cache pilot on/off
+for normal, stores, acc and acc-branches. Retain eight modules and 32
+native objects with static metrics and exact interpreter differential
+results under strict-combined-arithmetic/residency. Local syntax and
+synthetic ELF metric smoke checks passed; actual fixture qualification
+is pending CI. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md).

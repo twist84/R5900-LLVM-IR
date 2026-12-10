@@ -185,6 +185,8 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
+      - name: Qualify existing VU1 register residency pilot
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_residency.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/residency
       - name: Retain strict combined module evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2
