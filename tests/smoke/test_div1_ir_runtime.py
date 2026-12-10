@@ -10,6 +10,7 @@ import tempfile
 import llvmlite.binding as llvm
 
 from division_hardware_vectors import HARDWARE_DIVISION
+from ee_diagnostic_stubs import register_ee_diagnostic_stubs
 
 
 class U128(ctypes.Structure):
@@ -188,6 +189,7 @@ def run_case(fixture, temp_dir, opt_level, case, target_machine):
 def main():
     require(len(sys.argv) == 2, "usage: test_div1_ir_runtime.py path/to/ee_div1_ir_fixture")
     fixture = pathlib.Path(sys.argv[1]).resolve()
+    register_ee_diagnostic_stubs()
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     target = llvm.Target.from_default_triple()

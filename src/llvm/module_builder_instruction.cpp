@@ -16,6 +16,46 @@ namespace llvm
 {
 using module_builder_detail::u32hex;
 
+std::pair<std::string, std::string> module_builder::emit_divrem32(
+    const std::string& lhs, const std::string& rhs, bool is_unsigned)
+{
+    const std::string zero = newtemp();
+    m_out += "  " + zero + " = icmp eq i32 " + rhs + ", 0\n";
+    std::string exceptional = zero;
+    std::string fallback = "-1";
+    if (!is_unsigned)
+    {
+        const std::string is_min = newtemp();
+        const std::string is_neg_one = newtemp();
+        const std::string overflow = newtemp();
+        exceptional = newtemp();
+        m_out += "  " + is_min + " = icmp eq i32 " + lhs + ", -2147483648\n";
+        m_out += "  " + is_neg_one + " = icmp eq i32 " + rhs + ", -1\n";
+        m_out += "  " + overflow + " = and i1 " + is_min + ", " + is_neg_one + "\n";
+        m_out += "  " + exceptional + " = or i1 " + zero + ", " + overflow + "\n";
+        const std::string negative = newtemp();
+        fallback = newtemp();
+        m_out += "  " + negative + " = icmp slt i32 " + lhs + ", 0\n";
+        m_out += "  " + fallback + " = select i1 " + negative + ", i32 1, i32 -1\n";
+    }
+
+    // INT_MIN / 1 already yields the required wrapped quotient and
+    // zero remainder for guest INT_MIN / -1. No numerator repair or
+    // post-division overflow selection is needed. Division by zero
+    // still selects the guest's deterministic quotient/remainder.
+    const std::string safe_rhs = newtemp();
+    const std::string raw_q = newtemp();
+    const std::string raw_r = newtemp();
+    const std::string quotient = newtemp();
+    const std::string remainder = newtemp();
+    m_out += "  " + safe_rhs + " = select i1 " + exceptional + ", i32 1, i32 " + rhs + "\n";
+    m_out += "  " + raw_q + " = " + (is_unsigned ? "udiv" : "sdiv") + " i32 " + lhs + ", " + safe_rhs + "\n";
+    m_out += "  " + raw_r + " = " + (is_unsigned ? "urem" : "srem") + " i32 " + lhs + ", " + safe_rhs + "\n";
+    m_out += "  " + quotient + " = select i1 " + zero + ", i32 " + fallback + ", i32 " + raw_q + "\n";
+    m_out += "  " + remainder + " = select i1 " + zero + ", i32 " + lhs + ", i32 " + raw_r + "\n";
+    return {quotient, remainder};
+}
+
 void module_builder::emit_guest_instruction_count(const ee::s_ee_instruction& ins)
 {
     m_out += "  call void @ee_count_guest_instruction(ptr %rt, i32 " +
@@ -863,72 +903,15 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             const bool is_unsigned = funct == ee::e_ee_opcode::FUNCT_DIVU;
             const std::string lhs32 = newtemp();
             const std::string rhs32 = newtemp();
-            const std::string div_zero = newtemp();
-            const std::string safe_rhs = newtemp();
-            const std::string quotient_raw = newtemp();
-            const std::string remainder_raw = newtemp();
-            std::string quotient = quotient_raw;
-            std::string remainder = remainder_raw;
-            const std::string hi_ptr = state_field(1);
-            const std::string lo_ptr = state_field(2);
-
             m_out += "  " + lhs32 + " = trunc i64 " + src_lo(ins.rs) + " to i32\n";
             m_out += "  " + rhs32 + " = trunc i64 " + src_lo(ins.rt) + " to i32\n";
-            m_out += "  " + div_zero + " = icmp eq i32 " + rhs32 + ", 0\n";
-            m_out += "  " + safe_rhs + " = select i1 " + div_zero +
-                     ", i32 1, i32 " + rhs32 + "\n";
-            if (is_unsigned)
-            {
-                m_out += "  " + quotient_raw + " = udiv i32 " + lhs32 + ", " + safe_rhs + "\n";
-                m_out += "  " + remainder_raw + " = urem i32 " + lhs32 + ", " + safe_rhs + "\n";
-            }
-            else
-            {
-                // R5900 signed INT_MIN / -1 produces quotient INT_MIN and
-                // remainder zero. Use safe operands to avoid LLVM poison.
-                const std::string is_min = newtemp();
-                const std::string is_neg_one = newtemp();
-                const std::string overflow = newtemp();
-                const std::string safe_lhs = newtemp();
-                const std::string safe_signed_rhs = newtemp();
-                quotient = newtemp();
-                remainder = newtemp();
-                m_out += "  " + is_min + " = icmp eq i32 " + lhs32 + ", -2147483648\n";
-                m_out += "  " + is_neg_one + " = icmp eq i32 " + rhs32 + ", -1\n";
-                m_out += "  " + overflow + " = and i1 " + is_min + ", " + is_neg_one + "\n";
-                m_out += "  " + safe_lhs + " = select i1 " + overflow +
-                         ", i32 0, i32 " + lhs32 + "\n";
-                m_out += "  " + safe_signed_rhs + " = select i1 " + overflow +
-                         ", i32 1, i32 " + safe_rhs + "\n";
-                m_out += "  " + quotient_raw + " = sdiv i32 " +
-                         safe_lhs + ", " + safe_signed_rhs + "\n";
-                m_out += "  " + remainder_raw + " = srem i32 " +
-                         safe_lhs + ", " + safe_signed_rhs + "\n";
-                m_out += "  " + quotient + " = select i1 " + overflow +
-                         ", i32 -2147483648, i32 " + quotient_raw + "\n";
-                m_out += "  " + remainder + " = select i1 " + overflow +
-                         ", i32 0, i32 " + remainder_raw + "\n";
-            }
-
+            const auto [quotient, remainder] = emit_divrem32(lhs32, rhs32, is_unsigned);
             const std::string quotient64 = newtemp();
             const std::string remainder64 = newtemp();
-            std::string fallback = "-1";
-            if (!is_unsigned)
-            {
-                const std::string negative = newtemp();
-                fallback = newtemp();
-                m_out += "  " + negative + " = icmp slt i32 " + lhs32 + ", 0\n";
-                m_out += "  " + fallback + " = select i1 " + negative +
-                         ", i32 1, i32 -1\n";
-            }
-            const std::string final_hi = newtemp();
-            const std::string final_lo = newtemp();
-            m_out += "  " + final_hi + " = select i1 " + div_zero +
-                     ", i32 " + lhs32 + ", i32 " + remainder + "\n";
-            m_out += "  " + final_lo + " = select i1 " + div_zero +
-                     ", i32 " + fallback + ", i32 " + quotient + "\n";
-            m_out += "  " + quotient64 + " = sext i32 " + final_lo + " to i64\n";
-            m_out += "  " + remainder64 + " = sext i32 " + final_hi + " to i64\n";
+            const std::string hi_ptr = state_field(1);
+            const std::string lo_ptr = state_field(2);
+            m_out += "  " + quotient64 + " = sext i32 " + quotient + " to i64\n";
+            m_out += "  " + remainder64 + " = sext i32 " + remainder + " to i64\n";
             m_out += "  store i64 " + remainder64 + ", ptr " + hi_ptr + "\n";
             m_out += "  store i64 " + quotient64 + ", ptr " + lo_ptr + "\n";
         }

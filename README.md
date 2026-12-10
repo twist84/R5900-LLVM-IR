@@ -1078,3 +1078,37 @@ VMUL module and checks the same oracle at O0/O3 on both x86 targets
 for the closure and 12 actual guest modules, including both outer
 product forms, empty/single/full masks and an ACC chain. Fresh full
 production emitter build and integration qualification remain pending.
+
+### A6.13c.1 — Exact native word division
+
+DIV/DIVU, DIV1/DIVU1, PDIVW/PDIVUW share one inline IR emission
+routine. Signed INT_MIN/-1 uses INT_MIN/1, which already yields the
+correct wrapped quotient and zero remainder, eliminating numerator
+repair and both overflow-result selections. A zero divisor still
+selects the deterministic guest quotient and original dividend.
+PDIVW/UW uses i32 rather than i64 division, retaining signed extension
+of the two independent HI/LO banks. No policy/ABI change.
+
+Local Clang 17 matched C++ arithmetic wrappers on baseline x86-64 and
+x86-64-v3 at O0/O3 passed 65,680 integer-oracle pairs for each of six
+implementations (1,576,320 comparisons total, including the exploratory
+branch alternative). O3 wrapper instruction/symbol byte counts:
+
+| Operation | Before | Revised |
+| --- | ---: | ---: |
+| Scalar signed | 36 / 106 | 24 / 61 |
+| Packed signed per lane | 32 / 83 | 24 / 61 |
+| Packed unsigned per lane | 14 / 35 | 14 / 35 |
+
+These are isolated C++ wrappers, not full guest module measurements.
+Hosted CI retains the actual emitted scalar and packed-word modules
+at O0/O3 on both x86 targets and checks 26,304 randomized/directed
+guest executions, in addition to existing console-vector and packed
+division regressions. No local full-emitter qualification is claimed.
+
+PDIVBW remains unchanged: the straightforward per-lane i32 alternative
+increased the four-lane O3 wrapper instruction count from 84 to 86
+(223 bytes unchanged). The exploratory shared zero/-1 branch reduced
+it to 74 instructions / 198 bytes on both x86 targets and passed all
+65,536 signed halfword divisor values per target against the oracle.
+Evaluate that shared control-flow form separately in A6.13c.2.

@@ -101,6 +101,19 @@ jobs:
           name: vu0-flags-production
           path: vu0-flags-production/
           if-no-files-found: error
+      - name: Verify exact native integer division
+        id: native-divrem
+        run: |
+          cmake --build build --target ee_div1_ir_fixture ee_mmi_word_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_div1_ir_runtime.py build/ee_div1_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_divbw_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_native_divrem.py --scalar build/ee_div1_ir_fixture --packed build/ee_mmi_word_ir_fixture --output native-divrem-production
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-divrem.outcome == 'success' || steps.native-divrem.outcome == 'failure') }}
+        with:
+          name: native-divrem-production
+          path: native-divrem-production/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

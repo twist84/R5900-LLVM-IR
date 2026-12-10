@@ -150,6 +150,9 @@ private:
     void emit_counted_alu_run(const std::vector<ee::s_ee_instruction>& block,
                               size_t first, size_t end);
     void emit_mmi_insn(const ee::s_ee_instruction& ins);
+    // Return the low 32-bit quotient and remainder, in that order.
+    std::pair<std::string, std::string> emit_divrem32(const std::string& lhs,
+        const std::string& rhs, bool is_unsigned);
 
     // IR text optimisation passes (Phase 7). Operates on the emitted LLVM IR
     // text before it is written to disk.
