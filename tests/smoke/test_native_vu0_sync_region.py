@@ -22,6 +22,7 @@ from test_vu0_transfer_ir_runtime import (
 from compare_fmac_codegen import discover_tools, run
 from vu0_sync_region_timing import build_bench, qualify_and_time, write_results
 from vu0_sync_region_profitability import write_profitability
+from vu0_sync_region_census import scan_module, summarize
 
 
 GUEST = "guest_vu0_transfer_test"
@@ -266,6 +267,10 @@ def main():
         raw = root / f"chain-{n}-raw.ll"
         subprocess.run([args.fixture.resolve(), raw, f"sync_fmac_chain_{n}"], check=True)
         original = raw.read_text()
+        census = scan_module(original)
+        assert census == dict(recognized_guest_functions=1, regions=[dict(
+            function=GUEST, block_pc=ENTRY_PC, first_pc=ENTRY_PC,
+            last_pc=ENTRY_PC + (n - 1) * 4, length=n, within_pilot_bound=True)])
         observer = function(original, "ee_observe_timing_event").group()
         match = re.search(r"%cb_ptr = getelementptr i8, ptr %rt, i64 (\d+)", observer)
         assert match
@@ -338,6 +343,9 @@ def main():
     write_results(root, timing_rows, bench_command, str(llvm.get_host_cpu_name()))
     (root / "results.json").write_text(json.dumps(result, indent=2))
     write_profitability(root)
+    census = summarize([root / f"chain-{n}-raw.ll" for n in (2, 4, 8, 16, 32)])
+    assert census["recognized_regions"] == 5
+    (root / "census.json").write_text(json.dumps(census, indent=2))
     print(json.dumps(dict(comparisons=counts, direct_comparisons=direct_counts,
                           invalid_offer_checks=invalid_offer_checks,
                           total=result["total"], rows=len(rows))))
