@@ -137,11 +137,39 @@ def qualify(case, reference, candidate, count):
     return dict(tested=tested, compared_words=tested * (1 if case == "clip" else 4))
 
 
+def production_metrics(fixture, directory, clang, objdump, flags, opt):
+    rows = []
+    for case in ("normal", "flags"):
+        out = directory / ("production-" + case)
+        out.mkdir()
+        ir = out / "guest.ll"
+        run([fixture, ir, case])
+        source = ir.read_text(encoding="utf-8")
+        guest = source.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\\n}", 1)[0]
+        if "call <4 x i32> @vu_extreme4(" not in guest:
+            raise RuntimeError(f"missing packed comparison: {case}")
+        if case == "flags" and "call i32 @vu_clip6_simd(" not in guest:
+            raise RuntimeError("missing packed CLIP")
+        for host_opt in ("0", opt):
+            obj = out / f"guest-o{host_opt}.o"
+            selected = [flag for flag in flags if not flag.startswith("-O")]
+            run([clang, *selected, "-O" + host_opt, "-fPIC", "-x", "ir", "-c", ir, "-o", obj])
+            asm = run([objdump, "-d", "--no-show-raw-insn", obj])
+            sections = run([objdump, "--section-headers", obj])
+            obj.with_suffix(".asm").write_text(asm)
+            obj.with_suffix(".sections.txt").write_text(sections)
+            rows.append(dict(case=case, host_opt=host_opt,
+                             metrics=object_metrics(asm, sections)))
+    (directory / "production.json").write_text(json.dumps(rows, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codegen", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--samples", type=int, default=8192)
+    parser.add_argument("--fixture", type=pathlib.Path,
+                        help="actual production VU1 IR fixture")
     args = parser.parse_args()
     info = json.loads((args.codegen / "toolchain.json").read_text())
     if info["target"] != "x86_64-unknown-linux-gnu":
@@ -162,6 +190,9 @@ def main():
         rows.append(row)
         print(json.dumps(row, sort_keys=True))
     (out / "results.json").write_text(json.dumps(rows, indent=2))
+    if args.fixture is not None:
+        production_metrics(args.fixture.resolve(), out, clang, objdump,
+                           flags, info["opt"])
     (out / "toolchain.json").write_text(json.dumps(info, indent=2))
 
 

@@ -9,6 +9,7 @@
 #include "../llvm/ee_cop1_mul_ir.h"
 #include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
+#include "../llvm/ee_vu_simd_compare_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
 #include <algorithm>
@@ -501,6 +502,7 @@ public:
         line("ret i32 0");
         m_ir += "}\n";
         initialize_dynamic_vectors();
+        append_simd_compare_helpers();
         return m_ir;
     }
 
@@ -744,10 +746,20 @@ public:
         {
             initialize_dynamic_vectors();
         }
+        append_simd_compare_helpers();
         return m_ir;
     }
 
 private:
+    void append_simd_compare_helpers()
+    {
+        if (m_ir.find("call <4 x i32> @vu_extreme4(") != std::string::npos ||
+            m_ir.find("call i32 @vu_clip6_simd(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_simd_compare_ir;
+        }
+    }
+
     void init_scalar(const std::string& name)
     {
         line("%" + name + "_ready = alloca i32, align 4");
@@ -1803,22 +1815,10 @@ private:
             {
                 return false;
             }
-            const auto abs_w = operation("and i32 " + vf(ft, 3u) + ", 2147483647");
-            const auto limit = operation("call i32 @vu_key(i32 " + abs_w + ")");
-            const auto neg = operation("sub i32 0, " + limit);
-            std::string bits = "0";
-            for (uint32_t lane = 0u; lane < 3u; ++lane)
-            {
-                const auto x = operation("call i32 @vu_key(i32 " + vf(fs, lane) + ")");
-                const auto above = operation("icmp sgt i32 " + x + ", " + limit);
-                const auto below = operation("icmp slt i32 " + x + ", " + neg);
-                const auto p = operation("select i1 " + above + ", i32 " +
-                    std::to_string(1u << (lane * 2u)) + ", i32 0");
-                const auto n = operation("select i1 " + below + ", i32 " +
-                    std::to_string(2u << (lane * 2u)) + ", i32 0");
-                bits = operation("or i32 " + bits + ", " + p);
-                bits = operation("or i32 " + bits + ", " + n);
-            }
+            const auto source = vf_vector(fs);
+            const auto w = vf(ft, 3u);
+            const auto bits = operation("call i32 @vu_clip6_simd(<4 x i32> " +
+                source + ", i32 " + w + ")");
             const auto old = operation("load i32, ptr %clip, align 4");
             const auto shifted = operation("shl i32 " + old + ", 6");
             const auto combined = operation("or i32 " + shifted + ", " + bits);
@@ -1867,6 +1867,46 @@ private:
             op == 0x22u || op == 0x23u || op == 0x26u || op == 0x27u;
         const uint32_t write_mask = cross ? 0xeu : mask;
         std::array<std::string, 4> values{};
+        // Multi-lane MAX/MINI preserve raw guest ordering, including
+        // signed zero and every exponent payload. Stage before lower writes.
+        const bool extreme = !special && ((op >= 0x10u && op <= 0x17u) ||
+            op == 0x1du || op == 0x1fu || op == 0x2bu || op == 0x2fu);
+        if (extreme && (write_mask & (write_mask - 1u)) != 0u)
+        {
+            const auto lhs = vf_vector(fs);
+            std::string rhs;
+            if (op <= 0x17u)
+            {
+                rhs = splat(vf(ft, funct & 3u));
+            }
+            else if (uses_i)
+            {
+                rhs = splat(operation("load i32, ptr %i, align 4"));
+            }
+            else
+            {
+                rhs = vf_vector(ft);
+            }
+            const bool maximum = op <= 0x13u || op == 0x1du || op == 0x2bu;
+            const auto bits = operation("call <4 x i32> @vu_extreme4(<4 x i32> " +
+                lhs + ", <4 x i32> " + rhs + ", i1 " +
+                (maximum ? "true" : "false") + ")");
+            m_upper_vector = bits;
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                if ((write_mask & (8u >> lane)) != 0u)
+                {
+                    values[lane] = operation("extractelement <4 x i32> " + bits +
+                        ", i32 " + std::to_string(lane));
+                }
+            }
+            m_upper_target = fd;
+            m_upper_mask = write_mask;
+            m_upper_values = std::move(values);
+            m_upper_flags = false;
+            m_upper_acc = false;
+            return true;
+        }
         // Stage all active lanes before lower execution. Single-lane FMAC
         // keeps scalar lowering; multi-lane FMAC uses integer vectors.
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT

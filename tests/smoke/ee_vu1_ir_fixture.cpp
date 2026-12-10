@@ -133,6 +133,16 @@ int main(int argc, char** argv)
         append(k_nop, upper(0x01u, 3u, 2u, 3u, 15u)); // broadcast alias
         append(k_nop, upper(0x2bu, 7u, 2u, 3u, 15u));
         append(k_nop, upper(0x2fu, 8u, 2u, 3u, 15u));
+        if (std::strcmp(argv[2], "normal") == 0)
+        {
+            append(k_nop, upper(0x11u, 21u, 21u, 22u, 10u)); // MAXy, partial fs alias
+            append(k_nop, upper(0x17u, 22u, 21u, 22u, 5u)); // MINIw, partial ft alias
+            append(k_nop, upper(0x1du, 20u, 0u, 0u, 15u)); // MAXi, VF0
+            append(k_nop, upper(0x1fu, 20u, 22u, 0u, 10u)); // MINIi, partial
+            append(k_nop, upper(0x2bu, 0u, 21u, 22u, 15u)); // discard VF0
+            append(k_nop, upper(0x2fu, 20u, 21u, 22u, 1u)); // scalar W
+            append(k_nop, upper(0x2bu, 20u, 21u, 22u, 0u)); // zero mask
+        }
         append(k_nop, upper(0x3du, 7u, 2u, 9u, 15u)); // ABS special 0x1d
         append(0x40000000u, upper(0x22u, 10u, 2u, 0u, 15u) | 0x80000000u);
         append(k_nop, upper(0x20u, 11u, 2u, 0u, 15u)); // ADDq

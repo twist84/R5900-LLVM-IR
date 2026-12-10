@@ -227,8 +227,11 @@ def main():
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
-        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
-                     "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache"):
+        cases = ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
+                 "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache")
+        selected = sys.argv[2:] or cases
+        assert all(case in cases for case in selected)
+        for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
             readiness = case.endswith("-readiness")
             register_cache = case.endswith("-cache")
@@ -271,6 +274,11 @@ def main():
                                      r"  br i1 .*?, label %pair_\d+, label %alternate_\d+", guest)
                     assert re.search(r"alternate_\d+:\n  %\w+ = icmp eq i32 .*?\n"
                                      r"  br i1 .*?, label %pair_\d+, label %dispatch", guest)
+            if case in ("normal", "flags"):
+                guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
+                assert "call <4 x i32> @vu_extreme4(" in guest
+                if case == "flags":
+                    assert "call i32 @vu_clip6_simd(" in guest
             if case == "stores":
                 # The full-width memory path must be explicit in the
                 # emitted IR, not dependent on backend scalar combining.
