@@ -7,12 +7,14 @@ import random
 import re
 
 from compare_fmac_codegen import discover_tools, recorded_tools, run
+from census_cold_paths import capture_census
 
 
 def compile_module(clang, flags, path):
     for opt in ("0", "3"):
         run([clang, *flags, "-O" + opt, "-x", "ir", "-c", path,
              "-o", path.with_suffix(".O" + opt + ".o")])
+    capture_census(path)
 
 
 def require_text(path, markers):
