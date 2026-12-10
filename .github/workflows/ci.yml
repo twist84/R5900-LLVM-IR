@@ -73,7 +73,7 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_mmi_mac_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
       - name: Verify strict compiled VU1 library admission
-        run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
+        run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression
         run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile strict combined production arithmetic modules
@@ -90,6 +90,11 @@ jobs:
           name: strict-combined-arithmetic
           path: strict-combined-arithmetic/
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-strict
+          path: vu1-policy-strict/
+          if-no-files-found: error
 
   fmac-approximate:
     runs-on: ubuntu-latest
@@ -107,7 +112,7 @@ jobs:
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-add-mac-v5 build-approx/ee_game_runner
       - name: Verify approximate compiled VU1 library admission
-        run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018
+        run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018 --retain vu1-policy-v5
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^(ee_orc_training_export|ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
 
@@ -221,6 +226,11 @@ jobs:
             native-conversion/
             combined-arithmetic/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-v5
+          path: vu1-policy-v5/
+          if-no-files-found: error
 
   fmac-aggressive:
     runs-on: ubuntu-latest
@@ -237,7 +247,7 @@ jobs:
       - name: Verify aggressive identity and ABI
         run: |
           python3 tests/tools/test_fmac_policy.py build-aggressive/ee_recomp build-aggressive/vu1_recomp native-direct-mul-v6 build-aggressive/ee_game_runner
-          python3 tests/tools/test_vu1_policy_library.py build-aggressive/vu1_recomp build-aggressive/ee_vu1_aot_fixture 0x80000019
+          python3 tests/tools/test_vu1_policy_library.py build-aggressive/vu1_recomp build-aggressive/ee_vu1_aot_fixture 0x80000019 --retain vu1-policy-v6
       - name: Run existing VU and policy regressions
         run: ctest --test-dir build-aggressive --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined aggressive EE and VU1 modules
@@ -251,6 +261,11 @@ jobs:
         with:
           name: aggressive-combined
           path: aggressive-combined/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-v6
+          path: vu1-policy-v6/
           if-no-files-found: error
 
   fmac-mixed-add:
@@ -268,7 +283,7 @@ jobs:
       - name: Verify mixed-add identity and ABI
         run: |
           python3 tests/tools/test_fmac_policy.py build-mixed-add/ee_recomp build-mixed-add/vu1_recomp native-mixed-add-v7 build-mixed-add/ee_game_runner
-          python3 tests/tools/test_vu1_policy_library.py build-mixed-add/vu1_recomp build-mixed-add/ee_vu1_aot_fixture 0x8000001a
+          python3 tests/tools/test_vu1_policy_library.py build-mixed-add/vu1_recomp build-mixed-add/ee_vu1_aot_fixture 0x8000001a --retain vu1-policy-v7
       - name: Run existing VU and policy regressions
         run: ctest --test-dir build-mixed-add --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined mixed-add EE and VU1 modules
@@ -287,6 +302,11 @@ jobs:
             mixed-add-combined/
             fused-production/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-v7
+          path: vu1-policy-v7/
+          if-no-files-found: error
 
   fmac-estimate:
     runs-on: ubuntu-latest
@@ -303,7 +323,7 @@ jobs:
       - name: Verify estimate identity and ABI
         run: |
           python3 tests/tools/test_fmac_policy.py build-estimate/ee_recomp build-estimate/vu1_recomp native-estimate-x86-64-v8r1 build-estimate/ee_game_runner
-          python3 tests/tools/test_vu1_policy_library.py build-estimate/vu1_recomp build-estimate/ee_vu1_aot_fixture 0x8000001d
+          python3 tests/tools/test_vu1_policy_library.py build-estimate/vu1_recomp build-estimate/ee_vu1_aot_fixture 0x8000001d --retain vu1-policy-v8
       - name: Run existing VU and policy regressions
         run: ctest --test-dir build-estimate --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined estimate EE and VU1 modules
@@ -322,6 +342,11 @@ jobs:
             estimate-combined/
             estimate-production/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-v8
+          path: vu1-policy-v8/
+          if-no-files-found: error
 
   fmac-native-efu:
     runs-on: ubuntu-latest
@@ -338,7 +363,7 @@ jobs:
       - name: Verify EFU identity and ABI
         run: |
           python3 tests/tools/test_fmac_policy.py build-native-efu/ee_recomp build-native-efu/vu1_recomp native-efu-x86-64-v9r1 build-native-efu/ee_game_runner
-          python3 tests/tools/test_vu1_policy_library.py build-native-efu/vu1_recomp build-native-efu/ee_vu1_aot_fixture 0x8000001e
+          python3 tests/tools/test_vu1_policy_library.py build-native-efu/vu1_recomp build-native-efu/ee_vu1_aot_fixture 0x8000001e --retain vu1-policy-v9
       - name: Run existing VU and policy regressions
         run: ctest --test-dir build-native-efu --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined EFU EE and VU1 modules
@@ -356,6 +381,28 @@ jobs:
           path: |
             efu-combined/
             efu-production/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-policy-v9
+          path: vu1-policy-v9/
+          if-no-files-found: error
+
+  vu1-cross-policy:
+    needs: [build, fmac-approximate, fmac-aggressive, fmac-mixed-add, fmac-estimate, fmac-native-efu]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vu1-policy-*
+          path: policy-artifacts
+      - name: Verify independently compiled cross-policy VU1 admission
+        run: python3 tests/tools/test_vu1_cross_policy.py --artifacts policy-artifacts --output cross-policy-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vu1-cross-policy-results
+          path: cross-policy-results.json
           if-no-files-found: error
 
   elf-symbol-strides:

@@ -973,3 +973,10 @@ native arithmetic. This prevents a rounded exact Q result from changing
 downstream zero/sticky STATUS flags in the directed pipeline fixture.
 The previous V8/V9 ABI values 0x8000001b/0x8000001c are retired;
 corrected builds use 0x8000001d/0x8000001e respectively.
+
+Combined cross-policy qualification retains the actual generated VU1 IR,
+compiled library, matching loader and capture for each of the six builds.
+A dependent CI job verifies identical capture identity and file hashes,
+then exercises all 36 loader/library combinations (six positive, thirty
+negative) without rewriting the libraries' metadata. The existing
+synthetic obsolete-ABI checks continue to cover retired values.

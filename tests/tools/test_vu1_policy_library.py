@@ -3,17 +3,25 @@
 Wrong-ABI variants change only the metadata of a valid generated module;
 they are not independently built historical arithmetic implementations.
 """
+import argparse
+import hashlib
+import json
 import pathlib
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 
 def main():
-    recomp, fixture = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
-    abi = int(sys.argv[3], 0)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("recomp", type=pathlib.Path)
+    parser.add_argument("fixture", type=pathlib.Path)
+    parser.add_argument("abi", type=lambda value: int(value, 0))
+    parser.add_argument("--retain", type=pathlib.Path)
+    args = parser.parse_args()
+    recomp, fixture = args.recomp.resolve(), args.fixture.resolve()
+    abi = args.abi
     clang = shutil.which("clang")
     if clang is None:
         raise RuntimeError("clang required for compiled VU1 admission")
@@ -45,13 +53,30 @@ def main():
         libraries = []
         for candidate in variants:
             source = root / f"abi-{candidate:08x}.ll"
-            source.write_text(pattern.sub(
-                lambda m: m.group(1) + str(candidate) + m.group(3), text))
+            # The retained matching artifact must come from the actual
+            # emitter, with no metadata rewriting.
+            if candidate == abi:
+                shutil.copyfile(ir, source)
+            else:
+                source.write_text(pattern.sub(
+                    lambda m: m.group(1) + str(candidate) + m.group(3), text))
             library = source.with_suffix(".so")
             subprocess.run([clang, "-O3", "-shared", "-fPIC", "-x", "ir",
                             source, "-o", library], check=True)
             libraries.append(library)
         subprocess.run([fixture, "policy-admission", *libraries], check=True)
+        if args.retain is not None:
+            out = args.retain.resolve()
+            out.mkdir(parents=True, exist_ok=False)
+            files = {"generated.ll": ir, "native.so": libraries[0],
+                     "loader": fixture, "capture.bin": binary}
+            hashes = {}
+            for name, origin in files.items():
+                destination = out / name
+                shutil.copyfile(origin, destination)
+                hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
+            (out / "manifest.json").write_text(json.dumps(dict(
+                abi=abi, pc=pc, sha256=hashes), indent=2))
         print(f"VU1 ABI {abi:#010x}: admitted current library, "
               f"refused {len(libraries)-1} obsolete/opposite ABI variants")
 
