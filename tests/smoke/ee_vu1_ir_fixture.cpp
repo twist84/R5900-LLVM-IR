@@ -72,8 +72,9 @@ int main(int argc, char** argv)
     const bool defer_mac = argc == 4 && std::strcmp(argv[3], "--defer-mac") == 0;
     const bool status_chain = argc == 4 && std::strcmp(argv[3], "--status-chain") == 0;
     const bool sticky_status = argc == 4 && std::strcmp(argv[3], "--sticky-status") == 0;
+    const bool lane_dead = argc == 4 && std::strcmp(argv[3], "--dead-lanes") == 0;
     if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac &&
-        !status_chain && !sticky_status)
+        !status_chain && !sticky_status && !lane_dead)
     {
         return 2;
     }
@@ -84,6 +85,7 @@ int main(int argc, char** argv)
     {
         data[i] = static_cast<uint8_t>((i * 13u + (i >> 8u)) & 255u);
     }
+    const bool lane_case = std::strcmp(argv[2], "lane-liveness") == 0;
     const bool conversion_case = std::strcmp(argv[2], "conversions") == 0;
     if (conversion_case)
     {
@@ -197,6 +199,35 @@ int main(int argc, char** argv)
             append(special(0x3fu, 2u, 1u, 6u), k_upper);
             append((15u << 21u) | (20u << 16u) | (1u << 11u), k_upper);
         }
+    }
+    if (lane_case)
+    {
+        const auto acc_op = [&](uint32_t op, uint32_t fs, uint32_t ft, uint32_t mask)
+        {
+            return upper(0x3cu | (op & 3u), op >> 2u, fs, ft, mask);
+        };
+        // VF: full overwrite, partial overlap, alias refusal, same-pair
+        // lower SQ observes the preceding upper result, and literal I.
+        append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+        append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+        append(k_nop, upper(0x2cu, 25u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 25u, 21u, 22u, 5u));
+        append(k_nop, upper(0x2au, 26u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 26u, 26u, 22u, 15u));
+        append(k_nop, upper(0x28u, 27u, 21u, 22u, 15u));
+        append((1u << 25u) | (15u << 21u) | (27u << 11u) | 0x220u,
+            upper(0x2au, 27u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 28u, 21u, 22u, 10u));
+        append(0x12345678u, upper(0x2cu, 28u, 21u, 22u, 15u) | 0x80000000u);
+        // ACC: dead full/partial value and latch writes; preserve both
+        // when a following MADD reads the old accumulator.
+        append(k_nop, acc_op(0x28u, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x2au, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x2cu, 21u, 22u, 5u));
+        append(k_nop, upper(0x29u, 29u, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x28u, 21u, 22u, 10u));
+        append(k_nop, acc_op(0x29u, 21u, 22u, 15u));
+        append(k_nop, upper(0x29u, 30u, 21u, 22u, 15u));
     }
     if (conversion_case)
     {
@@ -552,7 +583,8 @@ int main(int argc, char** argv)
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
     const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
-        register_cache ? 1u : sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
+        register_cache ? 1u : lane_dead ? 2048u :
+        sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
         dead_mac ? 256u : defer_mac ? 16u : 0u);
     if (scalar_readiness && (q_case || p_case))
     {
@@ -573,7 +605,7 @@ int main(int argc, char** argv)
         }
     }
     if (program.m_ir.empty() || (program.m_steps == 0u) != (branches || flag_case || q_case || p_case) ||
-        program.m_writes_data != (conversion_case || acc_case || flag_case || q_case ||
+        program.m_writes_data != (conversion_case || acc_case || flag_case || q_case || lane_case ||
             std::strcmp(argv[2], "stores") == 0))
     {
         return 1;

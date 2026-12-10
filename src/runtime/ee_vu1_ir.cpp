@@ -513,6 +513,11 @@ public:
         m_dead_mac = dead;
     }
 
+    void set_dead_upper_lanes(uint32_t mask)
+    {
+        m_dead_upper_lanes = mask;
+    }
+
     bool emit(uint32_t lo, uint32_t hi)
     {
         // Compute upper operands before the lower executes, then
@@ -1518,13 +1523,24 @@ private:
 
     void commit_upper()
     {
+        // The original mask remains authoritative for arithmetic and flags.
+        // Only architectural destination/latch publication is suppressed.
+        const uint32_t live_mask = m_upper_mask & ~m_dead_upper_lanes;
+        if (live_mask != m_upper_mask)
+        {
+            line("; dead upper lanes " + std::to_string(m_upper_mask & m_dead_upper_lanes));
+            if (m_upper_acc)
+            {
+                line("; dead ACC latch lanes " + std::to_string(m_upper_mask & m_dead_upper_lanes));
+            }
+        }
         if (m_upper_acc)
         {
-            if (local_vectors() && m_upper_mask != 0u)
+            if (local_vectors() && live_mask != 0u)
             {
                 m_dynamic_acc_written = true;
             }
-            if (m_upper_mask == 15u)
+            if (live_mask == 15u)
             {
                 const auto value = m_upper_vector.empty()
                     ? assemble_vector(m_upper_values) : m_upper_vector;
@@ -1532,13 +1548,13 @@ private:
                 m_acc_vector = value;
                 m_acc_lanes = {};
             }
-            else if (m_upper_mask != 0u)
+            else if (live_mask != 0u)
             {
                 m_acc_vector = merge_cached_vector(m_acc_vector,
-                    m_upper_mask, m_upper_values, m_upper_vector);
+                    live_mask, m_upper_values, m_upper_vector);
                 for (uint32_t lane = 0u; lane < 4u; ++lane)
                 {
-                    if ((m_upper_mask & (8u >> lane)) != 0u)
+                    if ((live_mask & (8u >> lane)) != 0u)
                     {
                         line("store i32 " + m_upper_values[lane] + ", ptr " +
                             acc_pointer(lane) + ", align 4");
@@ -1546,21 +1562,21 @@ private:
                     }
                 }
             }
-            if (m_upper_flags && m_upper_mask != 0u)
+            if (m_upper_flags && live_mask != 0u)
             {
                 const auto latch = operation("load i32, ptr %acc_overflow, align 4");
-                auto next = operation("and i32 " + latch + ", " + std::to_string(~m_upper_mask));
+                auto next = operation("and i32 " + latch + ", " + std::to_string(~live_mask));
                 if (!m_upper_over_vector.empty())
                 {
                     next = operation("or i32 " + next + ", " +
-                        pack_flags(m_upper_over_vector, m_upper_mask));
+                        pack_flags(m_upper_over_vector, live_mask));
                 }
                 else
                 {
                     for (uint32_t lane = 0u; lane < 4u; ++lane)
                     {
                         const uint32_t bit = 8u >> lane;
-                        if ((m_upper_mask & bit) != 0u)
+                        if ((live_mask & bit) != 0u)
                         {
                             const auto flag = operation("select i1 " + m_upper_overflow[lane] +
                                 ", i32 " + std::to_string(bit) + ", i32 0");
@@ -1573,7 +1589,7 @@ private:
         }
         else
         {
-            write_vector(m_upper_target, m_upper_mask, m_upper_values, m_upper_vector);
+            write_vector(m_upper_target, live_mask, m_upper_values, m_upper_vector);
         }
         if (m_upper_flags)
         {
@@ -2271,6 +2287,7 @@ private:
     std::bitset<144> m_runtime_ready{};
     bool m_defer_mac = false;
     bool m_dead_mac = false;
+    uint32_t m_dead_upper_lanes = 0u;
     std::string m_straight_status;
     std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
@@ -2312,6 +2329,44 @@ private:
     uint32_t m_counter = 0u;
 };
 } // namespace
+
+// Restrict the first pilot to adjacent ADD/SUB/MUL vector or ACC
+// writes. Unlike scoreboard timing metadata, this proof refuses any
+// possible next upper source alias and any nonliteral lower observer.
+static uint32_t dead_adjacent_upper_lanes(uint32_t hi, uint32_t next_lo,
+    uint32_t next_hi)
+{
+    if ((next_hi & 0x38000000u) != 0u ||
+        ((next_hi & 0x80000000u) == 0u && next_lo != 0x8000033cu))
+    {
+        return 0u;
+    }
+    const auto decode = [](uint32_t word)
+    {
+        const uint32_t funct = word & 63u;
+        return funct >= 0x3cu ? (((word >> 6u) & 31u) << 2u) | (funct & 3u) : funct;
+    };
+    const auto independent = [](uint32_t op)
+    {
+        return op == 0x28u || op == 0x2au || op == 0x2cu;
+    };
+    const bool acc = (hi & 63u) >= 0x3cu;
+    const bool next_acc = (next_hi & 63u) >= 0x3cu;
+    if (acc != next_acc || !independent(decode(hi)) || !independent(decode(next_hi)))
+    {
+        return 0u;
+    }
+    if (!acc)
+    {
+        const uint32_t fd = (hi >> 6u) & 31u;
+        if (fd == 0u || fd != ((next_hi >> 6u) & 31u) ||
+            fd == ((next_hi >> 11u) & 31u) || fd == ((next_hi >> 16u) & 31u))
+        {
+            return 0u;
+        }
+    }
+    return ((hi >> 21u) & (next_hi >> 21u)) & 15u;
+}
 
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
@@ -2373,6 +2428,17 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
         const uint32_t lo = read_word(code.data() + pc);
         const uint32_t hi = read_word(code.data() + pc + 4u);
         emitter.set_dead_mac(steps < last_mac && upper_writes_mac(hi));
+        // Never inspect beyond the actual E delay slot, including wrap.
+        // Exclude existing residency and rejected STATUS chain pilots.
+        uint32_t dead_lanes = 0u;
+        if (!ending && (register_pilots & 2048u) != 0u &&
+            (register_pilots & (1u | 16u | 512u)) == 0u)
+        {
+            const uint32_t next_pc = (pc + 8u) & 0x3fffu;
+            dead_lanes = dead_adjacent_upper_lanes(hi,
+                read_word(code.data() + next_pc), read_word(code.data() + next_pc + 4u));
+        }
+        emitter.set_dead_upper_lanes(dead_lanes);
         if (is_flag_pair(lo, hi) || is_q_pair(lo, hi) ||
             is_p_pair(lo, hi) || is_kick_pair(lo, hi) || !emitter.emit(lo, hi))
         {
