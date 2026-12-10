@@ -11,6 +11,7 @@
 #include "../llvm/ee_vu_fmac_ir.h"
 #include "../llvm/ee_vu_simd_compare_ir.h"
 #include "../llvm/ee_vu_flag_reduce_ir.h"
+#include "../llvm/ee_efu_select_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
 #include <algorithm>
@@ -763,6 +764,12 @@ private:
         {
             m_ir += llvm::k_vu_flag_reduce_ir;
         }
+#ifdef EE_NATIVE_EFU
+        if (m_ir.find("call i64 @efu_selected(") != std::string::npos)
+        {
+            llvm::append_native_efu_ir(m_ir);
+        }
+#endif
     }
 
     void init_scalar(const std::string& name)
@@ -859,7 +866,13 @@ private:
         // EFU math is a shared host callback, preserving the interpreter's
         // float normalization and platform math implementation. The P
         // dependency pipeline and destination writeback remain native IR.
+#ifdef EE_NATIVE_EFU
+        // Keep the original six operands and callback ABI. The helper
+        // returns the identical packed latency/result contract on either path.
+        std::string call = "call i64 @efu_selected(ptr %efu, i32 " + std::to_string(index) +
+#else
         std::string call = "call i64 %efu(i32 " + std::to_string(index) +
+#endif
             ", i32 " + std::to_string((lo >> 21u) & 3u);
         for (uint32_t lane = 0u; lane < 4u; ++lane)
         {

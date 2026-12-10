@@ -764,6 +764,15 @@ produce different low bits across CPU implementations; parent native
 generation admission must account for that target identity before
 integration. The existing generic, V5, V6 and V7 policies retain their
 root/division paths. No retail throughput claim is made.
+
+The opt-in `-DEE_ARITHMETIC_POLICY=native-efu` V9 pilot
+(`native-efu-x86-64-v9`, VU1 ABI `0x8000001c`) inherits V8 and
+selects guarded native simple and polynomial VU1 EFU arithmetic.
+Every eligible opcode returns the existing packed result/latency;
+refusal calls the original six-argument runtime callback exactly once.
+P scheduling, WAITP, MFP, readiness and publication remain in the
+original emitter path. Target restrictions and cache identity
+requirements from V8 remain. No production FMA is enabled.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 

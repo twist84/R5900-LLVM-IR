@@ -20,7 +20,8 @@ def main():
            "full-significand-native-root-conversion-add-mac-v5": 0x80000018,
            "native-direct-mul-v6": 0x80000019,
            "native-mixed-add-v7": 0x8000001a,
-           "native-estimate-x86-64-v8": 0x8000001b}[expected]
+           "native-estimate-x86-64-v8": 0x8000001b,
+           "native-efu-x86-64-v9": 0x8000001c}[expected]
     for tool in (vu, *runners):
         query = subprocess.run([tool, "--vu1-aot-abi"], check=True,
                                capture_output=True, text=True)

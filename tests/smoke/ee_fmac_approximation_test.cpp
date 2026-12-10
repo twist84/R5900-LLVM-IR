@@ -110,7 +110,11 @@ namespace
 
     void test_policy_admission()
     {
-#if defined(EE_NATIVE_ESTIMATE_X86_64)
+#if defined(EE_NATIVE_EFU)
+        require(ee::k_vu1_aot_abi == 0x8000001cu, "native EFU ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-efu-x86-64-v9", "native EFU policy differs");
+#elif defined(EE_NATIVE_ESTIMATE_X86_64)
         require(ee::k_vu1_aot_abi == 0x8000001bu, "estimate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
             "native-estimate-x86-64-v8", "estimate policy differs");
