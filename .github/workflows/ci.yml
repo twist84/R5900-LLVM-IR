@@ -258,10 +258,14 @@ jobs:
         run: ctest --test-dir build-mixed-add --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined mixed-add EE and VU1 modules
         run: python3 tests/tools/test_combined_arithmetic.py --mixed-add --ee build-mixed-add/ee_vu0_transfer_ir_fixture --vu build-mixed-add/ee_vu1_ir_fixture --output mixed-add-combined
+      - name: Qualify fused MAC against production V7 modules
+        run: python3 tests/tools/qualify_fused_production.py --combined mixed-add-combined --output fused-production
       - uses: actions/upload-artifact@v4
         with:
           name: mixed-add-combined
-          path: mixed-add-combined/
+          path: |
+            mixed-add-combined/
+            fused-production/
           if-no-files-found: error
 
   elf-symbol-strides:

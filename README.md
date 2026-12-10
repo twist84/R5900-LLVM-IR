@@ -738,6 +738,14 @@ fallback; the mixed path may still execute the vector fallback when
 any lane requires it. Strict, V5 and V6 selections are unchanged.
 The mixed candidate grew in complete-object size; retail benefit is
 unestablished and the new policy is opt-in.
+
+The fused MAC experiment is not a production policy yet. The V7 CI
+job qualifies the actual emitted EE and VU1 helper closures and
+compares unmodified generic/capable objects against explicitly fused
+capable objects. A separate target-capability and native-generation
+admission contract is required before production activation: an IR
+emission-host feature check alone cannot prove an AOT or ORC target
+supports FMA. Generic targets retain the existing non-fused path.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 
