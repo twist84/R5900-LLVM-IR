@@ -606,6 +606,35 @@ uint32_t ee_vu0_preflight_ialu_prefix(
     uint32_t max_pairs
 );
 
+// Exact, ordered code words of one admitted IALU prefix, including both
+// halves and the original byte PC. Not a native executable or cache key
+// for a different arithmetic contract, state layout or target.
+struct s_ee_vu0_ialu_identity
+{
+    uint32_t m_start_pc;
+    uint32_t m_pair_count;
+    uint32_t m_words[EE_VU0_MICRO_MEMORY_SIZE / 8u][2];
+};
+
+// Capture exactly pair_count admitted pairs. Returns 1 on success, 0 on
+// rejection; rejection leaves out unchanged. State and output must be disjoint.
+uint32_t ee_vu0_capture_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    uint32_t pair_count,
+    s_ee_vu0_ialu_identity* out
+);
+
+// Recheck current state, remaining budgets and both code words of every
+// pair. Returns 1 on match, 0 on rejection. Read-only. The scheduler must
+// hold exclusive state/code ownership from validation through execution;
+// this function does not authorize dispatch or handle concurrent writes.
+uint32_t ee_vu0_validate_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    const s_ee_vu0_ialu_identity* identity,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+);
+
 // Conservative VU0 interpreter slice: lower integer ALU/control-flow and
 // ordinary data-memory ILW/ISW, LQ/SQ, and indexed LQI/SQI/LQD/SQD
 // operations paired with upper NOP only.

@@ -1478,3 +1478,10 @@ Strict CI compares 32 planned native objects with real interpreter slices
 (512 state comparisons planned). No scheduler dispatch or cache admission.
 The actual VU1 residency artifact from run 48602506174 passed 16 fixture
 executions; mixed size results leave the existing pilot opt-in.
+
+### A6.13j.4 — Exact VU0 IALU code identity
+
+Capture both words of the admitted prefix and revalidate its original PC,
+current pipeline state, budgets and exact code bytes before any future
+native call. Directed runtime regressions added; no scheduler integration
+or native cache enabled. See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).

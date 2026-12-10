@@ -1716,6 +1716,66 @@ uint32_t ee_vu0_preflight_ialu_prefix(
     return count;
 }
 
+uint32_t ee_vu0_capture_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    uint32_t pair_count,
+    s_ee_vu0_ialu_identity* out
+)
+{
+    if (!vu0 || !out || pair_count == 0u ||
+        pair_count > EE_VU0_MICRO_MEMORY_SIZE / 8u ||
+        ee_vu0_preflight_ialu_prefix(vu0, pair_count, pair_count) != pair_count)
+    {
+        return 0u;
+    }
+
+    s_ee_vu0_ialu_identity captured{};
+    captured.m_start_pc = vu0->m_micro_pc;
+    captured.m_pair_count = pair_count;
+    uint32_t pc = captured.m_start_pc & EE_VU0_MICRO_MEMORY_MASK;
+    for (uint32_t i = 0u; i < pair_count; ++i)
+    {
+        const auto* bytes = &vu0->m_micro_memory[pc];
+        captured.m_words[i][0] = read_le32(bytes);
+        captured.m_words[i][1] = read_le32(bytes + 4u);
+        pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    *out = captured;
+    return 1u;
+}
+
+uint32_t ee_vu0_validate_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    const s_ee_vu0_ialu_identity* identity,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+)
+{
+    if (!vu0 || !identity || identity->m_pair_count == 0u ||
+        identity->m_pair_count > EE_VU0_MICRO_MEMORY_SIZE / 8u ||
+        vu0->m_micro_pc != identity->m_start_pc ||
+        identity->m_pair_count > max_cycles ||
+        identity->m_pair_count > max_pairs ||
+        ee_vu0_preflight_ialu_prefix(vu0, max_cycles, identity->m_pair_count) !=
+            identity->m_pair_count)
+    {
+        return 0u;
+    }
+
+    uint32_t pc = identity->m_start_pc & EE_VU0_MICRO_MEMORY_MASK;
+    for (uint32_t i = 0u; i < identity->m_pair_count; ++i)
+    {
+        const auto* bytes = &vu0->m_micro_memory[pc];
+        if (read_le32(bytes) != identity->m_words[i][0] ||
+            read_le32(bytes + 4u) != identity->m_words[i][1])
+        {
+            return 0u;
+        }
+        pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return 1u;
+}
+
 uint32_t ee_vu0_execute_ialu_callback(
     void* user,
     s_ee_cpu_state* cpu,

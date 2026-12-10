@@ -1205,6 +1205,83 @@ int main()
         );
     }
 
+    // The native identity guard must recheck the live code, not just opcode
+    // eligibility. A different legal IALU instruction is still a cache miss.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 12u;
+        const uint32_t nop = make_vu0_upper_nop();
+        const uint32_t first = make_vu0_iaddi(1u, 1u, -16);
+        const uint32_t second = make_vu0_iaddiu(2u, 1u, 0x7fffu);
+        install_vu0_pair(&state, 511u, first, nop);
+        install_vu0_pair(&state, 0u, second, nop);
+        install_vu0_pair(&state, 1u, 0xffffffffu, nop);
+        ee::s_ee_vu0_ialu_identity identity{};
+        const auto valid = [&](uint64_t cycles = 2u, uint32_t pairs = 2u)
+        {
+            return ee::ee_vu0_validate_ialu_identity(&state, &identity,
+                cycles, pairs) == 1u;
+        };
+        check(ee::ee_vu0_capture_ialu_identity(&state, 2u, &identity) == 1u &&
+              identity.m_start_pc == 0xff8u && identity.m_pair_count == 2u &&
+              identity.m_words[0][0] == first && identity.m_words[0][1] == nop &&
+              identity.m_words[1][0] == second && identity.m_words[1][1] == nop &&
+              valid(), "VU0 IALU identity captures exact wrapped pair sequence");
+        check(!valid(1u, 2u) && !valid(2u, 1u) && !valid(0u, 0u),
+              "VU0 IALU identity checks remaining budgets");
+        const auto previous = identity;
+        check(ee::ee_vu0_capture_ialu_identity(&state, 3u, &identity) == 0u &&
+              identity.m_start_pc == previous.m_start_pc &&
+              identity.m_pair_count == previous.m_pair_count &&
+              identity.m_words[1][0] == previous.m_words[1][0],
+              "failed VU0 IALU identity capture leaves identity unchanged");
+        state.m_vi[1] = 0xfeed1234u;
+        state.m_cycle = 99u;
+        install_vu0_pair(&state, 1u, make_vu0_iaddi(3u, 2u, 1), nop);
+        check(valid() && state.m_micro_pc == 0xff8u &&
+              state.m_vi[1] == 0xfeed1234u && state.m_cycle == 99u,
+              "VU0 IALU identity permits dynamic inputs and unrelated code edits");
+        install_vu0_pair(&state, 511u, make_vu0_iaddi(1u, 1u, -15), nop);
+        check(!valid(), "VU0 IALU identity rejects changed legal first lower word");
+        install_vu0_pair(&state, 511u, first, nop);
+        install_vu0_pair(&state, 0u, make_vu0_iaddiu(2u, 1u, 0x7ffeu), nop);
+        check(!valid(), "VU0 IALU identity rejects changed legal final lower word");
+        install_vu0_pair(&state, 0u, second, make_vu0_upper_nop(0x20000000u));
+        check(!valid(), "VU0 IALU identity rejects changed upper word");
+        install_vu0_pair(&state, 0u, second, nop);
+        check(valid(), "VU0 IALU identity accepts restored code");
+        state.m_micro_pc = 0u;
+        check(!valid(), "VU0 IALU identity rejects another entry PC");
+        state.m_micro_pc = 0xff8u;
+        state.m_q_pending = 2u;
+        check(!valid(), "VU0 IALU identity rejects new pending Q");
+        state.m_q_pending = 0u;
+        state.m_vi_backup_cycles = 2u;
+        check(!valid(), "VU0 IALU identity rejects new VI backup");
+        state.m_vi_backup_cycles = 0u;
+        state.m_cycle = UINT64_MAX - 1u;
+        check(!valid(), "VU0 IALU identity rejects cycle overflow");
+        state.m_cycle = 99u;
+        state.m_running = 0u;
+        check(!valid(), "VU0 IALU identity rejects inactive engine");
+        state.m_running = 1u;
+        identity.m_pair_count = 513u;
+        check(!valid(1000u, 1000u), "VU0 IALU identity rejects oversized descriptor");
+        identity = previous;
+        install_vu0_pair(&state, 511u, 0xffffffffu, nop);
+        identity.m_words[0][0] = 0xffffffffu;
+        check(!valid(), "VU0 IALU identity rejects matching but ineligible forged code");
+        check(ee::ee_vu0_capture_ialu_identity(nullptr, 2u, &identity) == 0u &&
+              ee::ee_vu0_capture_ialu_identity(&state, 2u, nullptr) == 0u &&
+              ee::ee_vu0_capture_ialu_identity(&state, 0u, &identity) == 0u &&
+              ee::ee_vu0_validate_ialu_identity(nullptr, &identity, 2u, 2u) == 0u &&
+              ee::ee_vu0_validate_ialu_identity(&state, nullptr, 2u, 2u) == 0u,
+              "VU0 IALU identity rejects invalid arguments");
+    }
+
     // Read-only admission inventory: this is not native execution.
     {
         ee::s_ee_vu0_state state{};

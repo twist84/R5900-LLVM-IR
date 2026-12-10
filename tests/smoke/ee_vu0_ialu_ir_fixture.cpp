@@ -70,7 +70,9 @@ private:
 // preflight snapshot. It is not a guarded executable or reusable code cache.
 std::string lift_prefix(const s_ee_vu0_state& state, uint32_t count)
 {
-    if (count == 0u || ee::ee_vu0_preflight_ialu_prefix(&state, count, count) != count)
+    ee::s_ee_vu0_ialu_identity identity{};
+    if (ee::ee_vu0_capture_ialu_identity(&state, count, &identity) != 1u ||
+        ee::ee_vu0_validate_ialu_identity(&state, &identity, count, count) != 1u)
     {
         return {};
     }
@@ -82,7 +84,9 @@ std::string lift_prefix(const s_ee_vu0_state& state, uint32_t count)
     for (uint32_t pair = 0u; pair < count; ++pair)
     {
         ee::s_ee_vu0_micro_instruction ins{};
-        if (ee::ee_vu0_peek_micro_instruction(&state, pc, &ins) != 0u)
+        if (ee::ee_vu0_peek_micro_instruction(&state, pc, &ins) != 0u ||
+            ins.m_lower != identity.m_words[pair][0] ||
+            ins.m_upper != identity.m_words[pair][1])
         {
             return {};
         }
