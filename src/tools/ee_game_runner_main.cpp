@@ -6,6 +6,7 @@
 #include "ee_runner_host_file.h"
 #include "ee_runtime.h"
 #include "ee_fmac_policy.h"
+#include "ee_fma_target.h"
 #include "ee_dispatch_index.h"
 #include "ee_native_target_cache.h"
 #include "ee_native_successor_links.h"
@@ -857,6 +858,13 @@ uint32_t kernel_remove_interrupt_handler(
 
 int main(int argc, char** argv)
 {
+    // Diagnostic capability query, independent of arithmetic policy and
+    // inherited session settings. It does not admit a native artifact.
+    if (argc == 2 && std::strcmp(argv[1], "--host-fma") == 0)
+    {
+        std::puts(ee::host_has_fma() ? "1" : "0");
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--arithmetic-policy") == 0)
     {
         std::puts(ee::k_fmac_arithmetic_policy);

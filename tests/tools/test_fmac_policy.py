@@ -25,6 +25,9 @@ def main():
                                capture_output=True, text=True)
         assert query.stdout.strip() == str(abi) and not query.stderr, query
     for runner in runners:
+        host_fma = subprocess.run([runner, "--host-fma"], check=True,
+                                  capture_output=True, text=True)
+        assert host_fma.stdout.strip() in ("0", "1") and not host_fma.stderr, host_fma
         opposite = ("strict-booth-v1" if expected != "strict-booth-v1"
                     else "full-significand-native-root-conversion-add-mac-v5")
         env = dict(os.environ, PS2_EE_ARITHMETIC_POLICY=opposite)

@@ -746,6 +746,12 @@ capable objects. A separate target-capability and native-generation
 admission contract is required before production activation: an IR
 emission-host feature check alone cannot prove an AOT or ORC target
 supports FMA. Generic targets retain the existing non-fused path.
+The runner's `--host-fma` diagnostic checks FMA3, AVX, XSAVE,
+OSXSAVE and XCR0 XMM/YMM state (not the entire x86-64-v3 feature set).
+It is a host observation only, not permission to load a target-specific
+generation. The shared target predicate also requires an explicit
+compiler target contract; native-generation provenance and all
+AOT/ORC admission paths must bind that contract before activation.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 

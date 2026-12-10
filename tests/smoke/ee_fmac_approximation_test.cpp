@@ -6,6 +6,7 @@
 #include "ee_vu_fmac_fp.h"
 #include "ee_vu1_aot.h"
 #include "ee_fmac_policy.h"
+#include "ee_fma_target.h"
 
 #include <array>
 #include <cstdint>
@@ -72,6 +73,39 @@ namespace
     const std::uint8_t* unexpected_code()
     {
         throw std::runtime_error("opposite policy code was read");
+    }
+
+    void test_fma_target_contract()
+    {
+        // Exercise every subset of the required CPUID bits and every
+        // low XCR0 state, including SSE-only and AVX-only refusal.
+        constexpr std::uint32_t flags[] = {
+            ee::k_fma_cpuid, ee::k_xsave_cpuid, ee::k_osxsave_cpuid, ee::k_avx_cpuid
+        };
+        for (std::uint32_t subset = 0u; subset < 16u; ++subset)
+        {
+            std::uint32_t ecx = 0u;
+            for (std::uint32_t bit = 0u; bit < 4u; ++bit)
+            {
+                if ((subset & (1u << bit)) != 0u)
+                {
+                    ecx |= flags[bit];
+                }
+            }
+            require(ee::fma_xsave_admitted(ecx) == (subset == 15u), "FMA CPUID admission differs");
+            for (std::uint64_t xcr0 = 0u; xcr0 < 16u; ++xcr0)
+            {
+                const bool expected = subset == 15u && (xcr0 & 6u) == 6u;
+                require(ee::fma_host_admitted(ecx, xcr0) == expected, "FMA host admission differs");
+                require(!ee::fused_target_admitted(ee::e_fma_target::generic, expected),
+                    "generic target admitted FMA");
+                require(ee::fused_target_admitted(ee::e_fma_target::x86_avx_fma, expected) == expected,
+                    "explicit FMA target admission differs");
+            }
+        }
+        const bool host_fma = ee::host_has_fma();
+        require(!ee::fused_target_admitted(ee::e_fma_target::generic, host_fma),
+            "generic target admitted actual host FMA");
     }
 
     void test_policy_admission()
@@ -338,6 +372,7 @@ int main()
 {
     try
     {
+        test_fma_target_contract();
         test();
         return 0;
     }
