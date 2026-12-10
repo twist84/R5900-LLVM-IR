@@ -123,6 +123,18 @@ jobs:
           name: native-cop1-conversion
           path: native-cop1-conversion/
           if-no-files-found: warn
+      - name: Verify guarded native unaligned memory merges
+        id: native-unaligned-memory
+        run: |
+          cmake --build build --target ee_unaligned_memory_test --parallel 2 -- -k 0
+          build/ee_unaligned_memory_test
+          .mmi-test-venv/bin/python tests/smoke/test_native_unaligned_memory.py --fixture build/ee_unaligned_memory_test --output native-unaligned-memory
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-unaligned-memory.outcome == 'success' || steps.native-unaligned-memory.outcome == 'failure') }}
+        with:
+          name: native-unaligned-memory
+          path: native-unaligned-memory/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

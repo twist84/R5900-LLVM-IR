@@ -1180,3 +1180,54 @@ guest executions covering distinct and aliased FPR destinations,
 all raw exponent classes, integer precision boundaries, full guest
 state preservation, and FE_INVALID; retain actual emitted objects
 for both x86 targets. Fresh full emitter build and CI are outstanding.
+
+### A6.13e — Guarded native unaligned memory merges
+
+LWL/LWR/LDL/LDR and SWL/SWR/SDL/SDR use the existing opt-in
+scalar physical RAM descriptors for the aligned containing word
+or doubleword. Factor the existing scalar gate without changing
+its emitted guard body. The new direct arm uses bounded shifts
+and a shifted all-ones mask to merge only the affected byte lanes.
+LWL sign-extends; LWR sign-extends only a complete word, retaining
+bits 32..63 on a partial merge. The high 64 GPR bits are untouched.
+
+The original unaligned helper calls remain in the rejected arm
+with the original effective address and old/source value. Null,
+disabled, short and nonphysical spans do not take the direct path.
+Stores retain the original observation before checking the span,
+including a callback that changes the descriptor. No guest
+alignment exception is added, no memory fault/bus ABI or arithmetic
+policy changes. Both descriptors remain opt-in.
+
+Local standalone LLVM IR mirroring the new gate and merge sequences
+passed 196,608 independent byte-oracle checks compiled by Clang 17
+(O0/O3, x86-64 and x86-64-v3). Of these, 49,152 used direct RAM and
+147,456 used the instrumented fallback. The isolated fixture uses
+synthetic descriptor offsets and a callback instead of the real
+bus; this is not full production emitter or MMIO qualification.
+
+O3 isolated wrapper instruction counts (including guard and
+instrumented fallback):
+
+| Operation | x86-64 | x86-64-v3 |
+| --- | ---: | ---: |
+| LWL | 29 | 24 |
+| LWR | 34 | 31 |
+| LDL | 28 | 23 |
+| LDR | 26 | 23 |
+| SWL | 32 | 30 |
+| SWR | 30 | 28 |
+| SDL | 32 | 30 |
+| SDR | 30 | 28 |
+
+The direct arm eliminates the unaligned runtime helper call for
+eligible RAM, but adds inline code relative to the call-only guest
+site. No total host instruction reduction or retail speedup is
+claimed. Hosted CI retains real emitted modules and object metrics
+and plans 26,112 guest executions (6,144 direct, 19,968 rejected)
+with register alias/discard, negative displacement, byte offsets,
+boundary and wrap cases, full guest state, fallback arguments,
+and store-trace ordering/descriptor invalidation. Existing C++
+runtime merge regression remains active. Full emitter build and
+CI qualification remain outstanding; parent integration and
+matched retail performance remain deferred.

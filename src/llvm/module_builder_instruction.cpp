@@ -448,9 +448,13 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             ins.opcode == ee::e_ee_opcode::OP_LWR ? "lwr" :
             ins.opcode == ee::e_ee_opcode::OP_LDL ? "ldl" : "ldr";
         const std::string addr = emit_effective_address(ins);
-        std::string merged = newtemp();
-        m_out += "  " + merged + " = call i64 @ee_mem_" + name +
-                 "(ptr %rt, i32 " + addr + ", i64 " + src_lo(ins.rt) + ")\n";
+        const std::string old = src_lo(ins.rt);
+        const bool word = ins.opcode == ee::e_ee_opcode::OP_LWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_LWR;
+        const bool left = ins.opcode == ee::e_ee_opcode::OP_LWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_LDL;
+        const std::string merged = emit_unaligned_access(ins, addr, old, word ? 4u : 8u,
+                                                         left, false, name);
         set_gpr_lo64(ins.rt, merged);
         break;
     }
@@ -468,13 +472,10 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const bool is_word =
             ins.opcode == ee::e_ee_opcode::OP_SWL ||
             ins.opcode == ee::e_ee_opcode::OP_SWR;
-        const std::string aligned = newtemp();
-        m_out += "  " + aligned + " = and i32 " + addr +
-                 (is_word ? ", -4\n" : ", -8\n");
-        emit_guest_store_trace(ins, addr, aligned, is_word ? 4u : 8u,
-                               src_lo(ins.rt), 0u);
-        m_out += std::string("  call void @ee_mem_") + name + "(ptr %rt, i32 " + addr +
-                 ", i64 " + src_lo(ins.rt) + ")\n";
+        const bool left = ins.opcode == ee::e_ee_opcode::OP_SWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_SDL;
+        const std::string source = src_lo(ins.rt);
+        emit_unaligned_access(ins, addr, source, is_word ? 4u : 8u, left, true, name);
         break;
     }
     case ee::e_ee_opcode::OP_LQC2:
