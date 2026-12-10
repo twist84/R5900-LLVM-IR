@@ -166,7 +166,9 @@ jobs:
           if-no-files-found: warn
       - name: Verify shared VU0 cold failure exits
         id: native-vu0-cold-exit
-        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_cold_exit.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit
+        run: |
+          .mmi-test-venv/bin/python tests/smoke/test_native_vu0_cold_exit.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit
+          .mmi-test-venv/bin/python tests/smoke/test_native_vu0_sync_region.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit/sync-regions
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && (steps.native-vu0-cold-exit.outcome == 'success' || steps.native-vu0-cold-exit.outcome == 'failure') }}
         with:

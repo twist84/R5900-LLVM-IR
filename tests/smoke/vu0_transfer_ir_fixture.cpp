@@ -324,6 +324,33 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         return true;
     }
 
+    if (mode.rfind("sync_fmac_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0u;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 16u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 16u + static_cast<std::size_t>(consumed) ||
+            (count != 2u && count != 4u && count != 8u && count != 16u && count != 32u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            switch (i % 8u)
+            {
+            case 0u: words.push_back(vu_macro(0x28u, 15u, 1u, 2u, 3u)); break;
+            case 1u: words.push_back(vu_special(0x2au, 10u, 3u, 2u)); break;
+            case 2u: words.push_back(vu_macro(0x09u, 15u, 3u, 2u, 3u)); break;
+            case 3u: words.push_back(vu_macro(0x2du, 8u, 3u, 1u, 4u)); break;
+            case 4u: words.push_back(vu_macro(0x2au, 0u, 4u, 2u, 0u)); break;
+            case 5u: words.push_back(vu_macro(0x2cu, 5u, 4u, 3u, 1u)); break;
+            case 6u: words.push_back(vu_special(0x28u, 15u, 1u, 4u)); break;
+            default: words.push_back(vu_macro(0x18u, 15u, 1u, 4u, 2u)); break;
+            }
+        }
+        return true;
+    }
+
     if (mode == "cold_vu0_mixed")
     {
         // Include two failure edges at one indexed instruction PC and
