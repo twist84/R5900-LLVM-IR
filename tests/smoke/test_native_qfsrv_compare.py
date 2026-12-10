@@ -97,6 +97,9 @@ def test_compare(fixture, root, opt, target):
             b &= 0x807fffff
         pairs.append((a, b))
     for a, b in pairs:
+        # Each invocation must enter the guest instruction, not dispatch_unknown.
+        state.pc = 0x00130000
+        state.exit_reason = 0
         state.fpr[1] = a
         state.fpr[2] = b
         initial = rng.getrandbits(32)
