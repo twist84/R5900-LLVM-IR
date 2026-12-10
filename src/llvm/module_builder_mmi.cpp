@@ -601,72 +601,86 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
         return;
     }
 
-    // PMADDW, PMSUBW and PMADDUW reconstruct two 64-bit HI:LO
-    // accumulators from the low words of each sign-extended bank.
-    // PCSX2's x86 recompiler uses wrapping 64-bit arithmetic; its older
-    // interpreter contains unexplained signed MAC correction heuristics.
-    // This is the independently testable recompiler model, not a claim
-    // of bit-exact hardware multiply behaviour.
-    if ((fn == 0x09 && (sa == 0x00 || sa == 0x04)) ||
-        (fn == 0x29 && sa == 0x00))
+    // Packed word multiply and MAC share two wrapping i64 products.
+    // Only even GPR words participate. The existing little-endian MMI
+    // vector lane convention maps the accumulator banks LO0, HI0, LO1, HI1.
+    // Preserve the deterministic recompiler MAC model, not a new hardware
+    // accuracy claim.
+    if ((fn == 0x09 && (sa == 0x00 || sa == 0x04 || sa == 0x0c)) ||
+        (fn == 0x29 && (sa == 0x00 || sa == 0x0c)))
     {
-        const bool unsigned_product = fn == 0x29;
-        const bool subtract = sa == 0x04;
-        const char* extension = unsigned_product ? "zext" : "sext";
-        std::string results[2];
-        for (uint32_t lane = 0u; lane < 2u; ++lane)
-        {
-            const std::string& lhs = lane == 0u ? a.first : a.second;
-            const std::string& rhs = lane == 0u ? b.first : b.second;
-            const std::string lo_ptr = state_field(lane == 0u ? 2u : 4u);
-            const std::string hi_ptr = state_field(lane == 0u ? 1u : 3u);
-            const std::string lhs32 = newtemp(), rhs32 = newtemp();
-            const std::string lhs64 = newtemp(), rhs64 = newtemp();
-            const std::string lo_before = newtemp(), hi_before = newtemp();
-            const std::string lo32_before = newtemp(), hi32_before = newtemp();
-            const std::string lo_bits = newtemp(), hi_bits = newtemp();
-            const std::string hi_shifted = newtemp(), accum = newtemp();
-            const std::string product = newtemp(), updated = newtemp();
-            const std::string lo32_after = newtemp(), hi_shifted_after = newtemp();
-            const std::string hi32_after = newtemp();
-            const std::string lo_after = newtemp(), hi_after = newtemp();
+        const bool accumulate = sa != 0x0c;
+        const char* extension = fn == 0x29 ? "zext" : "sext";
+        const uint32_t field_indices[4] = {2u, 1u, 4u, 3u};
+        // Truncate each independent GPR half to select words 0 and 2.
+        const std::string lhs = build2i64(a.first, a.second);
+        const std::string rhs = build2i64(b.first, b.second);
+        const std::string lhs_words = newtemp();
+        const std::string rhs_words = newtemp();
+        const std::string lhs_wide = newtemp();
+        const std::string rhs_wide = newtemp();
+        const std::string products = newtemp();
+        m_out += "  " + lhs_words + " = trunc <2 x i64> " +
+                 lhs + " to <2 x i32>\n";
+        m_out += "  " + rhs_words + " = trunc <2 x i64> " +
+                 rhs + " to <2 x i32>\n";
+        m_out += "  " + lhs_wide + " = " + extension + " <2 x i32> " +
+                 lhs_words + " to <2 x i64>\n";
+        m_out += "  " + rhs_wide + " = " + extension + " <2 x i32> " +
+                 rhs_words + " to <2 x i64>\n";
+        m_out += "  " + products + " = mul <2 x i64> " +
+                 lhs_wide + ", " + rhs_wide + "\n";
 
-            m_out += "  " + lhs32 + " = trunc i64 " + lhs + " to i32\n";
-            m_out += "  " + rhs32 + " = trunc i64 " + rhs + " to i32\n";
-            m_out += "  " + lhs64 + " = " + extension + " i32 " + lhs32 + " to i64\n";
-            m_out += "  " + rhs64 + " = " + extension + " i32 " + rhs32 + " to i64\n";
-            m_out += "  " + lo_before + " = load i64, ptr " + lo_ptr + "\n";
-            m_out += "  " + hi_before + " = load i64, ptr " + hi_ptr + "\n";
-            m_out += "  " + lo32_before + " = trunc i64 " + lo_before + " to i32\n";
-            m_out += "  " + hi32_before + " = trunc i64 " + hi_before + " to i32\n";
-            m_out += "  " + lo_bits + " = zext i32 " + lo32_before + " to i64\n";
-            m_out += "  " + hi_bits + " = zext i32 " + hi32_before + " to i64\n";
-            m_out += "  " + hi_shifted + " = shl i64 " + hi_bits + ", 32\n";
-            m_out += "  " + accum + " = or i64 " + hi_shifted + ", " + lo_bits + "\n";
-            m_out += "  " + product + " = mul i64 " + lhs64 + ", " + rhs64 + "\n";
-            // No LLVM nsw/nuw: two's-complement arithmetic wraps modulo 2^64.
-            m_out += "  " + updated + " = " + (subtract ? "sub" : "add") +
-                     " i64 " + accum + ", " + product + "\n";
-            m_out += "  " + lo32_after + " = trunc i64 " + updated + " to i32\n";
-            m_out += "  " + hi_shifted_after + " = lshr i64 " + updated + ", 32\n";
-            m_out += "  " + hi32_after + " = trunc i64 " + hi_shifted_after + " to i32\n";
-            m_out += "  " + lo_after + " = sext i32 " + lo32_after + " to i64\n";
-            m_out += "  " + hi_after + " = sext i32 " + hi32_after + " to i64\n";
-            m_out += "  store i64 " + lo_after + ", ptr " + lo_ptr + "\n";
-            m_out += "  store i64 " + hi_after + ", ptr " + hi_ptr + "\n";
-            results[lane] = updated;
+        std::string result = products;
+        if (accumulate)
+        {
+            std::string prior_banks = "poison";
+            for (uint32_t bank = 0u; bank < 4u; ++bank)
+            {
+                const std::string prior = newtemp();
+                const std::string next = newtemp();
+                m_out += "  " + prior + " = load i64, ptr " +
+                         state_field(field_indices[bank]) + "\n";
+                m_out += "  " + next + " = insertelement <4 x i64> " +
+                         prior_banks + ", i64 " + prior +
+                         ", i32 " + std::to_string(bank) + "\n";
+                prior_banks = next;
+            }
+            const std::string prior_words = newtemp();
+            const std::string prior_acc = newtemp();
+            m_out += "  " + prior_words + " = trunc <4 x i64> " +
+                     prior_banks + " to <4 x i32>\n";
+            m_out += "  " + prior_acc + " = bitcast <4 x i32> " +
+                     prior_words + " to <2 x i64>\n";
+            result = newtemp();
+            // No nsw/nuw: accumulation wraps modulo 2^64.
+            m_out += "  " + result + " = " + (sa == 0x04 ? "sub" : "add") +
+                     " <2 x i64> " + prior_acc + ", " + products + "\n";
         }
-        store_gpr(ins.rd, results[0], results[1]);
+
+        // Each 32-bit LO/HI result word is sign-extended, including UW.
+        const std::string result_words = newtemp();
+        const std::string result_banks = newtemp();
+        m_out += "  " + result_words + " = bitcast <2 x i64> " +
+                 result + " to <4 x i32>\n";
+        m_out += "  " + result_banks + " = sext <4 x i32> " +
+                 result_words + " to <4 x i64>\n";
+        for (uint32_t bank = 0u; bank < 4u; ++bank)
+        {
+            const std::string value = newtemp();
+            m_out += "  " + value + " = extractelement <4 x i64> " +
+                     result_banks + ", i32 " + std::to_string(bank) + "\n";
+            m_out += "  store i64 " + value + ", ptr " +
+                     state_field(field_indices[bank]) + "\n";
+        }
+        store_vec2i64(result);
         return;
     }
 
-    if ((fn == 0x09 || fn == 0x29) &&
-        (sa == 0x0c || sa == 0x0d)) // PMULTW/UW and PDIVW/UW
+    if ((fn == 0x09 || fn == 0x29) && sa == 0x0d) // PDIVW/UW
     {
         const bool is_unsigned = fn == 0x29;
-        const bool multiply = sa == 0x0c;
         const char* extension = is_unsigned ? "zext" : "sext";
-        std::string full_results[2];
         for (uint32_t lane = 0u; lane < 2u; ++lane)
         {
             const std::string& lhs = lane == 0u ? a.first : a.second;
@@ -684,67 +698,50 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
 
             std::string lo32;
             std::string hi32;
-            if (multiply)
+            // All hardware division-by-zero results are undefined.
+            // Follow PCSX2's explicit deterministic values rather than
+            // generate LLVM's undefined sdiv/udiv on a zero divisor.
+            // Signed INT_MIN/-1 is evaluated in i64, then narrowed.
+            const std::string zero = newtemp();
+            const std::string safe_rhs = newtemp();
+            const std::string quotient = newtemp();
+            const std::string remainder = newtemp();
+            const std::string quotient32 = newtemp();
+            const std::string remainder32 = newtemp();
+            const std::string fallback_q = newtemp();
+            lo32 = newtemp();
+            hi32 = newtemp();
+            m_out += "  " + zero + " = icmp eq i32 " + rhs32 + ", 0\n";
+            m_out += "  " + safe_rhs + " = select i1 " + zero +
+                     ", i64 1, i64 " + rhs64 + "\n";
+            m_out += "  " + quotient + " = " +
+                     (is_unsigned ? "udiv" : "sdiv") +
+                     " i64 " + lhs64 + ", " + safe_rhs + "\n";
+            m_out += "  " + remainder + " = " +
+                     (is_unsigned ? "urem" : "srem") +
+                     " i64 " + lhs64 + ", " + safe_rhs + "\n";
+            m_out += "  " + quotient32 + " = trunc i64 " +
+                     quotient + " to i32\n";
+            m_out += "  " + remainder32 + " = trunc i64 " +
+                     remainder + " to i32\n";
+            if (is_unsigned)
             {
-                const std::string product = newtemp();
-                const std::string high_shift = newtemp();
-                lo32 = newtemp();
-                hi32 = newtemp();
-                m_out += "  " + product + " = mul i64 " + lhs64 +
-                         ", " + rhs64 + "\n";
-                m_out += "  " + lo32 + " = trunc i64 " + product + " to i32\n";
-                m_out += "  " + high_shift + " = lshr i64 " + product + ", 32\n";
-                m_out += "  " + hi32 + " = trunc i64 " + high_shift +
-                         " to i32\n";
-                full_results[lane] = product;
+                m_out += "  " + fallback_q + " = or i32 0, -1\n";
             }
             else
             {
-                // All hardware division-by-zero results are undefined.
-                // Follow PCSX2's explicit deterministic values rather than
-                // generate LLVM's undefined sdiv/udiv on a zero divisor.
-                // Signed INT_MIN/-1 is evaluated in i64, then narrowed.
-                const std::string zero = newtemp();
-                const std::string safe_rhs = newtemp();
-                const std::string quotient = newtemp();
-                const std::string remainder = newtemp();
-                const std::string quotient32 = newtemp();
-                const std::string remainder32 = newtemp();
-                const std::string fallback_q = newtemp();
-                lo32 = newtemp();
-                hi32 = newtemp();
-                m_out += "  " + zero + " = icmp eq i32 " + rhs32 + ", 0\n";
-                m_out += "  " + safe_rhs + " = select i1 " + zero +
-                         ", i64 1, i64 " + rhs64 + "\n";
-                m_out += "  " + quotient + " = " +
-                         (is_unsigned ? "udiv" : "sdiv") +
-                         " i64 " + lhs64 + ", " + safe_rhs + "\n";
-                m_out += "  " + remainder + " = " +
-                         (is_unsigned ? "urem" : "srem") +
-                         " i64 " + lhs64 + ", " + safe_rhs + "\n";
-                m_out += "  " + quotient32 + " = trunc i64 " +
-                         quotient + " to i32\n";
-                m_out += "  " + remainder32 + " = trunc i64 " +
-                         remainder + " to i32\n";
-                if (is_unsigned)
-                {
-                    m_out += "  " + fallback_q + " = or i32 0, -1\n";
-                }
-                else
-                {
-                    const std::string negative = newtemp();
-                    m_out += "  " + negative + " = icmp slt i32 " +
-                             lhs32 + ", 0\n";
-                    m_out += "  " + fallback_q + " = select i1 " +
-                             negative + ", i32 1, i32 -1\n";
-                }
-                m_out += "  " + lo32 + " = select i1 " + zero +
-                         ", i32 " + fallback_q + ", i32 " +
-                         quotient32 + "\n";
-                m_out += "  " + hi32 + " = select i1 " + zero +
-                         ", i32 " + lhs32 + ", i32 " +
-                         remainder32 + "\n";
+                const std::string negative = newtemp();
+                m_out += "  " + negative + " = icmp slt i32 " +
+                         lhs32 + ", 0\n";
+                m_out += "  " + fallback_q + " = select i1 " +
+                         negative + ", i32 1, i32 -1\n";
             }
+            m_out += "  " + lo32 + " = select i1 " + zero +
+                     ", i32 " + fallback_q + ", i32 " +
+                     quotient32 + "\n";
+            m_out += "  " + hi32 + " = select i1 " + zero +
+                     ", i32 " + lhs32 + ", i32 " +
+                     remainder32 + "\n";
 
             const std::string lo64 = newtemp();
             const std::string hi64 = newtemp();
@@ -754,10 +751,6 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
                      state_field(lane == 0u ? 2u : 4u) + "\n";
             m_out += "  store i64 " + hi64 + ", ptr " +
                      state_field(lane == 0u ? 1u : 3u) + "\n";
-        }
-        if (multiply) // PDIVW/UW has no GPR destination.
-        {
-            store_gpr(ins.rd, full_results[0], full_results[1]);
         }
         return;
     }
