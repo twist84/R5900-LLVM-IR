@@ -773,6 +773,17 @@ refusal calls the original six-argument runtime callback exactly once.
 P scheduling, WAITP, MFP, readiness and publication remain in the
 original emitter path. Target restrictions and cache identity
 requirements from V8 remain. No production FMA is enabled.
+
+Combined P/Q qualification executes the generated fixture under all
+six arithmetic policies at O0/O3, with and without scalar readiness
+planning. Within each policy, complete state and callback traces must
+agree exactly; interpreter control state and the directed exact P
+observations must agree across policies. Approximate interpreter
+differences are recorded, not treated as strict arithmetic acceptance.
+The V9 P fixture requires callback bypass on admitted operations and
+one callback on the rejected zero scalar root. Existing ABI rejection
+tests remain; independent cross-policy library provenance and retail
+acceptance are separate checks.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 

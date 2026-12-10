@@ -78,6 +78,11 @@ jobs:
         run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile strict combined production arithmetic modules
         run: python3 tests/tools/test_combined_arithmetic.py --strict --ee build/ee_vu0_transfer_ir_fixture --vu build/ee_vu1_ir_fixture --output strict-combined-arithmetic
+      - name: Verify strict P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
       - name: Retain strict combined module evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -184,6 +189,11 @@ jobs:
         run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --conversion native-conversion --output native-timing
       - name: Audit guarded MAC entry and fallback assembly
         run: python3 tests/tools/audit_native_mac.py --fma native-fma --timing native-timing --output native-mac-audit
+      - name: Verify v5 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-approx/ee_vu1_ir_fixture --pipeline-policy v5 --output combined-arithmetic/pipeline-results.json
       - name: Retain native FMAC comparison
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -232,6 +242,11 @@ jobs:
         run: ctest --test-dir build-aggressive --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined aggressive EE and VU1 modules
         run: python3 tests/tools/test_combined_arithmetic.py --aggressive --ee build-aggressive/ee_vu0_transfer_ir_fixture --vu build-aggressive/ee_vu1_ir_fixture --output aggressive-combined
+      - name: Verify v6 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-aggressive/ee_vu1_ir_fixture --pipeline-policy v6 --output aggressive-combined/pipeline-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: aggressive-combined
@@ -260,6 +275,11 @@ jobs:
         run: python3 tests/tools/test_combined_arithmetic.py --mixed-add --ee build-mixed-add/ee_vu0_transfer_ir_fixture --vu build-mixed-add/ee_vu1_ir_fixture --output mixed-add-combined
       - name: Qualify fused MAC against production V7 modules
         run: python3 tests/tools/qualify_fused_production.py --combined mixed-add-combined --output fused-production
+      - name: Verify v7 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-mixed-add/ee_vu1_ir_fixture --pipeline-policy v7 --output mixed-add-combined/pipeline-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: mixed-add-combined
@@ -290,6 +310,11 @@ jobs:
         run: python3 tests/tools/test_combined_arithmetic.py --estimate --ee build-estimate/ee_vu0_transfer_ir_fixture --vu build-estimate/ee_vu1_ir_fixture --output estimate-combined
       - name: Qualify actual emitted estimate helpers
         run: python3 tests/tools/qualify_estimate_production.py --combined estimate-combined --output estimate-production
+      - name: Verify v8 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-estimate/ee_vu1_ir_fixture --pipeline-policy v8 --output estimate-combined/pipeline-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: estimate-combined
@@ -320,6 +345,11 @@ jobs:
         run: python3 tests/tools/test_combined_arithmetic.py --estimate --ee build-native-efu/ee_vu0_transfer_ir_fixture --vu build-native-efu/ee_vu1_ir_fixture --output efu-combined
       - name: Qualify actual emitted EFU dispatch and callback
         run: python3 tests/tools/qualify_efu_production.py --fixture build-native-efu/ee_vu1_ir_fixture --probe build-native-efu/ee_vu1_efu_probe --output efu-production
+      - name: Verify v9 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-native-efu/ee_vu1_ir_fixture --pipeline-policy v9 --output efu-combined/pipeline-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: efu-combined

@@ -397,6 +397,18 @@ int main(int argc, char** argv)
             append(k_nop);
         }
         append(special(0x64u, 30u, 15u)); // natural P retirement
+        append(special(0x70u, 0u, 0u));
+        append(special(0x7bu, 0u, 0u));
+        // VF0.w = 1: admitted native scalar root. VF0.x = 0:
+        // rejected scalar root must use the original callback.
+        append(special(0x78u, 0u, 3u));
+        append(special(0x64u, 26u, 15u)); // previous P before WAITP
+        append(special(0x7bu, 0u, 0u));
+        append(special(0x64u, 27u, 15u)); // 1 after WAITP
+        append(special(0x78u, 0u, 0u));
+        append(special(0x64u, 28u, 15u)); // still 1
+        append(special(0x7bu, 0u, 0u));
+        append(special(0x64u, 29u, 15u)); // 0 after fallback
         append(special(0x70u, 0u, 0u)); // final drain
     }
     const bool random_case = std::strcmp(argv[2], "random") == 0;

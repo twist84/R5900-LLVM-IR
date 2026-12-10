@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify and execute the initial VU1 integer IR against the real interpreter."""
 import ctypes
+import argparse
+import json
 import pathlib
 import random
 import subprocess
@@ -224,13 +226,24 @@ define i32 @test_min(i32 %a, i32 %b) {
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixture")
+    parser.add_argument("cases", nargs="*")
+    parser.add_argument("--pipeline-policy", choices=("strict", "v5", "v6", "v7", "v8", "v9"))
+    parser.add_argument("--output", type=pathlib.Path)
+    args = parser.parse_args()
+    if args.pipeline_policy and args.cases:
+        parser.error("pipeline qualification selects its own cases")
+    reports = []
+    baselines = {}
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
         cases = ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
                  "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache",
                  "branches-dead-mac", "branches-defer-mac")
-        selected = sys.argv[2:] or cases
+        selected = (("q", "q-readiness", "p", "p-readiness") if args.pipeline_policy
+                    else args.cases or cases)
         assert all(case in cases for case in selected)
         for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
@@ -250,7 +263,7 @@ def main():
                        ["--register-cache"] if register_cache else
                        ["--dead-mac"] if dead_mac else ["--defer-mac"] if defer_mac else [])
             expected = list(map(int, subprocess.check_output(
-                [sys.argv[1], str(path), case] + options,
+                [args.fixture, str(path), case] + options,
                 text=True).split()))
             ir = path.read_text(encoding="utf-8")
             if register_cache and case == "normal":
@@ -373,14 +386,25 @@ def main():
                 cycles = ctypes.c_uint32(0)
                 last_pc = ctypes.c_uint32(0)
                 acc_overflow = ctypes.c_uint32(0)
-                # ESADD fixture only reads canonical VF0.xyz. Share
-                # the interpreter's exact zero result and 11-cycle latency.
+                # Canonical VF0 is the entire P fixture input.
+                # Record actual callback invocations, not inferred admission.
                 efu = None
+                callback_trace = []
+                callback_errors = []
                 if case == "p":
-                    def esadd(index, component, x, y, z, w):
-                        assert (index, component, x, y, z, w) == (0x70, 0, 0, 0, 0, 0x3f800000)
-                        return 11 << 32
-                    efu = ctypes.CFUNCTYPE(ctypes.c_uint64, *([ctypes.c_uint32] * 6))(esadd)
+                    def callback(index, component, x, y, z, w):
+                        event = (index, component, x, y, z, w)
+                        callback_trace.append(event)
+                        if (x, y, z, w) != (0, 0, 0, 0x3f800000):
+                            callback_errors.append(event)
+                            return 0
+                        if (index, component) == (0x70, 0):
+                            return 11 << 32
+                        if index == 0x78 and component in (0, 3):
+                            return (12 << 32) | (w if component == 3 else x)
+                        callback_errors.append(event)
+                        return 0
+                    efu = ctypes.CFUNCTYPE(ctypes.c_uint64, *([ctypes.c_uint32] * 6))(callback)
                 steps = function(vi, ctypes.byref(immediate), ctypes.byref(tpc),
                                  0x12345, 0x23456, vf, ctypes.byref(q),
                                  ctypes.byref(mac), ctypes.byref(status), data,
@@ -388,10 +412,51 @@ def main():
                                  ctypes.byref(p), ctypes.byref(r), efu, ctypes.byref(acc_overflow))
                 actual = [steps, cycles.value, tpc.value, immediate.value, last_pc.value,
                           *vi, *vf, mac.value, status.value, clip.value, q.value, p.value, r.value, *acc, acc_overflow.value, *data]
-                assert actual == expected, (case, opt, actual, expected)
+                assert not callback_errors, callback_errors
+                if not args.pipeline_policy or args.pipeline_policy == "strict":
+                    assert actual == expected, (case, opt, actual, expected)
+                if args.pipeline_policy:
+                    # Strict comparison is mandatory for the control state
+                    # even when arithmetic policy changes floating results.
+                    # State layout: 5 execution words, 16 VI, 128 VF,
+                    # 6 flags/scalars, 4 ACC, overflow latch, 16 KiB data.
+                    vf_base = 21
+                    control = list(range(vf_base)) + list(range(149, 152))
+                    control += [154, 159]
+                    assert all(actual[i] == expected[i] for i in control), (
+                        case, opt, [(i, actual[i], expected[i]) for i in control
+                                    if actual[i] != expected[i]])
+                    if case == "p":
+                        # MFP observations and final P must be bit-exact;
+                        # these operands are exact under every policy.
+                        p_words = list(range(vf_base + 26 * 4, vf_base + 31 * 4)) + [153]
+                        assert all(actual[i] == expected[i] for i in p_words)
+                        assert actual[vf_base + 27 * 4:vf_base + 28 * 4] == [0x3f800000] * 4
+                        assert actual[vf_base + 28 * 4:vf_base + 29 * 4] == [0x3f800000] * 4
+                        assert actual[vf_base + 29 * 4:vf_base + 30 * 4] == [0] * 4
+                        if args.pipeline_policy == "v9":
+                            assert callback_trace == [(0x78, 0, 0, 0, 0, 0x3f800000)], callback_trace
+                        else:
+                            assert any(event[:2] == (0x70, 0) for event in callback_trace)
+                            assert [event[:2] for event in callback_trace if event[0] == 0x78] == [
+                                (0x78, 3), (0x78, 0)]
+                    # No arithmetic tolerance between equivalent executions
+                    # of the same policy on this same host.
+                    baseline = baselines.setdefault(case, (actual, callback_trace))
+                    assert actual == baseline[0] and callback_trace == baseline[1], (
+                        case, opt, readiness, "same-policy state or callback trace changed")
+                    reports.append(dict(policy=args.pipeline_policy, case=case, opt=opt,
+                                        readiness=readiness, steps=steps, cycles=cycles.value,
+                                        state_words=len(actual), callbacks=len(callback_trace),
+                                        interpreter_differing_words=sum(a != b for a, b in zip(actual, expected))))
                 if case == "q":
                     assert [vi[i] for i in (10, 11, 9, 13, 14)] == [0, 0, 0x820, 0x800, 0], (opt, list(vi))
-    print("VU1 integer LLVM interpreter differential: PASS")
+    if args.pipeline_policy:
+        if args.output is not None:
+            args.output.write_text(json.dumps(reports, indent=2))
+        print(json.dumps(reports, sort_keys=True))
+    else:
+        print("VU1 integer LLVM interpreter differential: PASS")
 
 
 if __name__ == "__main__":
