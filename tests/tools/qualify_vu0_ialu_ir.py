@@ -68,7 +68,7 @@ def main():
                 log = run([fixture, stem, scenario, count, 0, library])
                 values = [list(map(float, line.split())) for line in log.splitlines()]
                 modes = ("two_pass_guard", "one_pass_guard", "native_only",
-                         "guarded_native", "interpreter")
+                         "guarded_native", "interpreter", "native_slice_adapter")
                 if len(values) != len(modes) or any(
                         len(row) != 3 or not 0 <= row[0] <= row[1] <= row[2]
                         for row in values):

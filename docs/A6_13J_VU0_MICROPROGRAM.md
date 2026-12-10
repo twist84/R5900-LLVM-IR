@@ -71,3 +71,20 @@ Retrieved strict-combined-arithmetic artifact 16433658241 from successful run 48
 These are actual fixture-emitted bodies, not interpreter-relative code-size reductions or guard-inclusive throughput measurements. The j.5/j.6a benchmark is currently running on published head 0f85817f; no timing results available yet. Do not infer native scheduler readiness from compact bodies alone.
 
 Extend the fixture to 16/32/64-pair repeated sequences, maintaining both existing eight-pair workloads and their original prefix encodings and wrap behaviour. Add six high/boundary uint32 seeds to the original sixteen for varied VI words and initial 64-bit cycle values. Expected qualification grows to fourteen modules, 56 native objects, 1,232 full-state comparisons and 28 O3 timing configurations (161,280 measured path invocations excluding warm-up). These are repeated synthetic instruction sequences executed against the real interpreter, not observed retail prefix distributions. Longer prefixes test amortization and code-size scaling; do not select a production minimum or maximum prefix length until guard-inclusive timings and actual workload evidence are available. The fixture only changes under BUILD_TESTING; no production or workflow changes. Source diff and ancestry reviewed; expanded fixture execution remains pending CI. Next evaluate j.6a results, then extended timings, and decide whether to implement a guarded scheduler pilot or close the restricted IALU experiment.
+
+## A6.13j.7 — Guarded performance evidence and opt-in full-slice adapter
+
+Retrieved strict-combined-arithmetic artifact 16436045588, run 48608002723 at 0f85817f810bc5236ea2ae7a8ae574e33d9b9838. Archive SHA-256 973a9eece1ea9a55578955da69b2ac196ecd90077edff84ff68b82699deef0ba. All 512 differential comparisons passed, 32 object rows and 16 timing configurations retained. O3 x86-64-v3 arithmetic median ns per prefix:
+
+| Pairs | Old guard | New guard | Native body | Guarded native | Interpreter | Interpreter / guarded native |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 20.039 | 17.297 | 5.094 | 18.555 | 46.734 | 2.519 |
+| 2 | 31.859 | 20.656 | 5.320 | 21.133 | 87.906 | 4.160 |
+| 4 | 52.992 | 26.375 | 5.789 | 28.492 | 167.969 | 5.895 |
+| 8 | 97.836 | 38.430 | 6.492 | 40.617 | 322.875 | 7.949 |
+
+Across all configurations guarded native is 2.519–8.082 times faster in these warm fixtures. Eight-pair arithmetic v3 guard median drops 60.7%. No cache lookup, compilation, scheduler lookup or retail frequency is included. Longer-prefix results remain pending at 14c8ed8e. Select a conservative explicit adapter, not automatic registration or a retail claim.
+
+Add ee_vu0_execute_ialu_native_slice as a separate opt-in entry point with caller-owned trusted compiled function and exact descriptor. It admits only a complete requested cycle slice (pair_count == max_cycles), known flags, available instruction budget, current valid code/state and exclusive ownership. All admitted pairs are unflagged and consume one cycle; no intermediate E/M/branch or pending pipeline publication is allowed. A miss delegates to the existing interpreter before any native effect. Unexpected native return fails without replay; no general rollback or untrusted entry authentication is promised. Existing callback/engine layout, default scheduler, launch path and parent are unchanged. No native cache, loader, automatic dispatch or production default is added.
+
+The existing Linux fixture adds adapter timing as a sixth mode plus seven matched adapter/fallback checks per O3 configuration (196 planned checks for 28 configurations). Check null entry/identity, shortened budget, changed code, M marker, instruction cap and invalid flags against the real interpreter. All six modes check full state outside timed regions. The adapter is only exercised in the fixture with its own compiled native code; caller must bind code, ABI, target and lifetime before use. Extended CI qualification and adapter performance remain pending. Next inspect extended measurements and adapter differential results; then evaluate actual runtime workload coverage before deciding cache and scheduler wiring.

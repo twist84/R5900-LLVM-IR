@@ -1826,6 +1826,39 @@ uint32_t ee_vu0_validate_ialu_identity(
     return 1u;
 }
 
+uint32_t ee_vu0_execute_ialu_native_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    const s_ee_vu0_ialu_identity* identity,
+    t_ee_vu0_ialu_native_entry entry
+)
+{
+    constexpr uint32_t k_supported_flags = EE_VU0_EXECUTE_STOP_AT_E |
+        EE_VU0_EXECUTE_STOP_AT_M | EE_VU0_EXECUTE_EXACT_CYCLES;
+    const uint32_t limit = engine && engine->m_max_instructions_per_call != 0u
+        ? engine->m_max_instructions_per_call : 65536u;
+
+    if (engine && cpu && vu0 && identity && entry &&
+        (flags & ~k_supported_flags) == 0u &&
+        max_cycles == identity->m_pair_count &&
+        ee_vu0_validate_ialu_identity(vu0, identity, max_cycles, limit) == 1u)
+    {
+        // All admitted pairs consume exactly one cycle and cannot stop at
+        // E/M or branch. The entire requested slice fits, with no remaining
+        // interpreter work or intermediate scheduler publication required.
+        const uint32_t expected = identity->m_pair_count;
+        const uint32_t executed = entry(vu0);
+        return static_cast<uint32_t>(executed == expected
+            ? e_ee_vu0_sync_result::COMPLETE : e_ee_vu0_sync_result::FAILED);
+    }
+
+    return ee_vu0_execute_ialu_callback(engine, cpu, vu0, max_cycles, flags, pc);
+}
+
 uint32_t ee_vu0_execute_ialu_callback(
     void* user,
     s_ee_cpu_state* cpu,

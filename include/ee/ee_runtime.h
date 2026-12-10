@@ -660,6 +660,25 @@ uint32_t ee_vu0_execute_ialu_callback(
     uint32_t pc
 );
 
+// Explicit opt-in full-slice adapter. The caller supplies a trusted native
+// entry compiled for this exact immutable identity, ABI and host target,
+// and owns its lifetime and exclusive CPU/VU0 state through the call.
+// Missing/mismatched entries fall back before effects. A native entry
+// returns the number of executed pairs; an unexpected result fails without
+// replaying potentially committed effects. No loader or cache is installed.
+using t_ee_vu0_ialu_native_entry = uint32_t (*)(s_ee_vu0_state*);
+
+uint32_t ee_vu0_execute_ialu_native_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    const s_ee_vu0_ialu_identity* identity,
+    t_ee_vu0_ialu_native_entry entry
+);
+
 // IALU reservation queue. A schedule call records the destination mask and
 // latency at the current VU cycle. Read-stall advances m_cycle to the latest
 // completion among pending entries that overlap read_mask. Retire removes

@@ -1508,3 +1508,11 @@ eight-pair O3 bodies use 20 instructions/93 bytes (arithmetic) and
 14 instructions/80 bytes (VI backup). Extend matched qualification to
 64 pairs and 22 seeds: 56 objects, 1,232 planned comparisons and 28
 O3 timing configurations. Guard-inclusive timing and dispatch remain pending.
+
+### A6.13j.7 — Explicit guarded native VU0 slice adapter
+
+Completed CI shows 2.52–8.08x warm guarded-native fixture speedup over
+interpreter slices. Add a separate opt-in full-slice adapter for a trusted
+caller-provided compiled entry and exact identity, with interpreter fallback
+before effects on admission miss. Existing scheduler/default unchanged;
+new adapter timing and fallback differential cases await CI.

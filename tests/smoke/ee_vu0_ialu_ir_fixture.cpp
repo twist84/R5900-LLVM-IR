@@ -247,7 +247,7 @@ bool benchmark(const s_ee_vu0_state& initial, uint32_t count, const char* librar
 {
     constexpr uint32_t k_batch = 128u;
     constexpr uint32_t k_repeats = 9u;
-    constexpr uint32_t k_modes = 5u;
+    constexpr uint32_t k_modes = 6u;
     constexpr uint32_t k_flags =
         ee::EE_VU0_EXECUTE_STOP_AT_E | ee::EE_VU0_EXECUTE_EXACT_CYCLES;
     ee::s_ee_vu0_ialu_identity identity{};
@@ -277,6 +277,50 @@ bool benchmark(const s_ee_vu0_state& initial, uint32_t count, const char* librar
     {
         dlclose(handle);
         return false;
+    }
+
+    // Exercise adapter rejection with a real compiled entry. The fallback
+    // must match a separately executed interpreter slice for changed code,
+    // shorter budget, missing entry, M marker and exhausted instruction cap.
+    for (uint32_t test = 0u; test < 7u; ++test)
+    {
+        s_ee_vu0_state actual;
+        s_ee_vu0_state reference;
+        std::memcpy(&actual, &initial, sizeof(actual));
+        uint32_t budget = count;
+        ee::s_ee_vu0_ialu_engine test_engine{};
+        auto candidate = probe;
+        const ee::s_ee_vu0_ialu_identity* descriptor = &identity;
+        uint32_t flags = k_flags;
+        switch (test)
+        {
+        case 0u: candidate = nullptr; break;
+        case 1u: descriptor = nullptr; break;
+        case 2u: budget = count - 1u; break;
+        case 3u:
+            // Change a legal lower word at the first pair (IADDI VI1,VI1,1).
+            install(actual, initial.m_micro_pc & ee::EE_VU0_MICRO_MEMORY_MASK,
+                small_imm(1u, 1u, 1u));
+            break;
+        case 4u: actual.m_m_bit = 1u; break;
+        case 5u:
+            test_engine.m_max_instructions_per_call = count > 1u ? count - 1u : 1u;
+            break;
+        default: flags |= 0x80000000u; break;
+        }
+        std::memcpy(&reference, &actual, sizeof(reference));
+        ee::s_ee_cpu_state actual_cpu{}, reference_cpu{};
+        auto reference_engine = test_engine;
+        const auto expected_result = ee::ee_vu0_execute_ialu_callback(
+            &reference_engine, &reference_cpu, &reference, budget, flags, 0u);
+        const auto actual_result = ee::ee_vu0_execute_ialu_native_slice(
+            &test_engine, &actual_cpu, &actual, budget, flags, 0u, descriptor, candidate);
+        if (expected_result != actual_result ||
+            std::memcmp(&actual, &reference, sizeof(actual)) != 0)
+        {
+            dlclose(handle);
+            return false;
+        }
     }
 
     std::vector<s_ee_vu0_state> states(k_batch);
@@ -326,11 +370,18 @@ bool benchmark(const s_ee_vu0_state& initial, uint32_t count, const char* librar
                     }
                 }
                 break;
-            default:
+            case 4u:
                 for (auto& state : states)
                 {
                     checksum += ee::ee_vu0_execute_ialu_callback(&engine, &cpu,
                         &state, count, k_flags, 0u);
+                }
+                break;
+            default:
+                for (auto& state : states)
+                {
+                    checksum += ee::ee_vu0_execute_ialu_native_slice(&engine, &cpu,
+                        &state, count, k_flags, 0u, &identity, probe);
                 }
                 break;
             }
