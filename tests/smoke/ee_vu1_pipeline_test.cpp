@@ -3,6 +3,7 @@
 #include "ee_vu1_fp.h"
 #include "ee_vu1_dependency.h"
 #include "vu1_flag_liveness_fixture.h"
+#include "vu1_region_fixture.h"
 
 #include <array>
 #include <bit>
@@ -152,7 +153,8 @@ int main()
 {
     if (!vu1_flag_liveness_fixture::qualify() || !vu1_flag_liveness_fixture::qualify_decoded() ||
         !vu1_flag_liveness_fixture::qualify_straight() ||
-        !vu1_flag_liveness_fixture::qualify_lane_window())
+        !vu1_flag_liveness_fixture::qualify_lane_window() ||
+        !vu1_region_fixture::qualify())
     {
         return 1;
     }

@@ -43,3 +43,11 @@ If a measured bottleneck justifies lookup acceleration, preserve first-match pre
 ## Disposition
 
 A6.19.1 complete as source inventory only. A6.19.2 will qualify the region proof and assess actual codegen before production selection. No compilation, runtime tests, new native execution mode, default change, ABI change, or parent change in this batch.
+
+## A6.19.2a — Bounded region planning proof
+
+Add a standalone region planner taking complete direct-flow graph facts: reached byte-PC nodes, terminal-only nodes, caller-classified barriers, direct/alternate successors and invocation entry. Validate all targets and single-entry reachability, including disconnected cycles; count distinct incoming arcs even from barriers and add the synthetic invocation edge. Only unconditional single-successor edges into nonbarrier, nonterminal, nonentry nodes with exactly one predecessor may forward. Traverse execution-order chains, split at eight pairs, refuse residual cycles and return empty invalid plan on malformed/incomplete graph. A join can head a new region but cannot consume an incoming SSA value. No numeric-PC ordering assumption.
+
+Existing pipeline smoke invokes a separate backward predecessor-scan oracle: 293 planned graph comparisons including 24 chain lengths, wrap, diamond, join, backedge, barrier, incomplete graph, malformed and absent targets, disconnected cycle, self-loop, repeated identical arc, malformed terminal and invalid entry, plus 256 deterministic reachable graphs. Oracle walks backward to a boundary and derives depth modulo eight, independently of the candidate's forward chain construction. Verify all predecessor/depth entries and invalid plans, with explicit split/wrap/join controls. No new CI job.
+
+This is graph-level qualification only. No decoder classification, production lifter integration, emitted SSA forwarding, native codegen, performance claim or new ABI. Next A6.19.2b consumes actual decoded discovery facts and verifies graph/observation barriers before emitter use. Hosted build/run pending.
