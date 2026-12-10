@@ -74,13 +74,15 @@ int main(int argc, char** argv)
     const bool sticky_status = argc == 4 && std::strcmp(argv[3], "--sticky-status") == 0;
     const bool lane_dead = argc == 4 && std::strcmp(argv[3], "--dead-lanes") == 0;
     const bool lane_window = argc == 4 && std::strcmp(argv[3], "--lane-window") == 0;
+    const bool region_ssa = argc == 4 && std::strcmp(argv[3], "--region-ssa") == 0;
     if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac &&
-        !status_chain && !sticky_status && !lane_dead && !lane_window)
+        !status_chain && !sticky_status && !lane_dead && !lane_window && !region_ssa)
     {
         return 2;
     }
+    const bool region_wrap = std::strcmp(argv[2], "region-wrap") == 0;
     const uint32_t start = std::strcmp(argv[2], "wrap") == 0 ||
-        std::strcmp(argv[2], "branch-wrap") == 0 ? 0x3ff0u : 0x80u;
+        std::strcmp(argv[2], "branch-wrap") == 0 || region_wrap ? 0x3ff0u : 0x80u;
     t_code code{}, data{};
     for (size_t i = 0u; i < data.size(); ++i)
     {
@@ -118,6 +120,15 @@ int main(int argc, char** argv)
         pair(code, pc, lo, hi);
         pc = (pc + 8u) & 0x3fffu;
     };
+    if (region_wrap)
+    {
+        // Real wrapped RAW and partial writes with a later flag history
+        // reader forcing the dynamic lifter.
+        append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
+        append(k_nop, upper(0x2au, 5u, 4u, 3u, 15u));
+        append(k_nop, upper(0x2cu, 5u, 5u, 4u, 10u));
+        append(k_nop, upper(0x29u, 6u, 5u, 4u, 15u));
+    }
     append(integer(0x30u, 3u, 1u, 2u));
     append(integer(0x31u, 4u, 3u, 2u));
     append(integer(0x32u, 16u, 4u, 5u)); // IADDI -16
@@ -313,7 +324,7 @@ int main(int argc, char** argv)
         append(k_nop, accumulator(0x2eu, 21u, 22u, 1u));
         append(k_nop, upper(0x2eu, 25u, 21u, 22u, 1u));
     }
-    const bool history_case = std::strcmp(argv[2], "mac-history") == 0;
+    const bool history_case = region_wrap || std::strcmp(argv[2], "mac-history") == 0;
     const bool flag_case = history_case || std::strcmp(argv[2], "flags") == 0;
     if (flag_case)
     {
@@ -596,6 +607,7 @@ int main(int argc, char** argv)
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
     const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
+        region_ssa ? ee::k_vu1_region_ssa_pilot :
         register_cache ? 1u : lane_window ? (2048u | 4096u) : lane_dead ? 2048u :
         sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
         dead_mac ? 256u : defer_mac ? 16u : 0u);

@@ -254,7 +254,7 @@ public:
     // branches in delay slots and E termination obey interpreter order.
     void begin_dynamic(uint32_t start, const std::bitset<2048>& reached,
         bool flags, bool q, bool p, uint32_t branch_vi_mask, uint32_t flag_history_mask,
-        bool scalar_readiness)
+        bool scalar_readiness, const t_vu1_region_bits& region_interiors)
     {
         m_dynamic = true;
         m_dynamic_local_offset = m_ir.size();
@@ -324,7 +324,7 @@ public:
         line("switch i32 %current_pc, label %fail [");
         for (uint32_t index = 0u; index < reached.size(); ++index)
         {
-            if (reached.test(index))
+            if (reached.test(index) && !region_interiors.test(index))
             {
                 line("  i32 " + std::to_string(index * 8u) +
                     ", label %pair_" + std::to_string(index * 8u));
@@ -337,7 +337,7 @@ public:
         uint32_t direct_pc, uint32_t alternate_pc, bool direct_proven,
         uint32_t incoming_npc, bool ending_known, bool incoming_ending,
         bool q_may_be_pending, bool p_may_be_pending,
-        const s_vu1_ready_plan& ready_plan, bool dead_mac)
+        const s_vu1_ready_plan& ready_plan, bool dead_mac, bool region_forward)
     {
         m_dead_mac = dead_mac;
         const auto suffix = std::to_string(pc);
@@ -369,12 +369,20 @@ public:
             m_pair_sequential = std::to_string((incoming_npc + 8u) & 0x3fffu);
         }
         m_current_pc = pc;
-        // Every pair remains a possible dispatcher target. SSA values
-        // from a different pair do not necessarily dominate this entry.
-        m_vf_lanes = {};
-        m_vf_vectors = {};
-        m_acc_lanes = {};
-        m_acc_vector.clear();
+        // Only a proved region interior has a single emitted incoming
+        // edge and no switch entry. Its predecessor was emitted directly
+        // before it; all other pairs start with an empty SSA cache.
+        if (region_forward)
+        {
+            line("; region SSA predecessor");
+        }
+        else
+        {
+            m_vf_lanes = {};
+            m_vf_vectors = {};
+            m_acc_lanes = {};
+            m_acc_vector.clear();
+        }
         m_next_target = m_pair_sequential;
         m_delay_vi_writes = (hi & 0x80000000u) == 0u && !branch_delay_exempt(lo);
         m_delay_vi_mask = 0u;
@@ -2895,54 +2903,13 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
                 [](const s_vu1_ready_plan& plan) { return plan.m_fixed_issue != 0u; }));
         }
     }
-    c_straight_line_emitter emitter(register_pilots);
-    if (ready_complete)
-    {
-        emitter.set_ready_plan(runtime_ready);
-    }
-    else
-    {
-        // Do not consume partially computed fixed stalls on fallback.
-        ready_plans.assign(reached.size(), {});
-    }
-    // VI0 is constant, and JR/JALR consume live VI values.
-    emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
-        branch_vi_mask & ~1u, flag_history_mask, analyze_scalar);
-    for (uint32_t index = 0u; index < reached.size(); ++index)
-    {
-        if (!reached.test(index))
-        {
-            continue;
-        }
-        const uint32_t pc = index * 8u;
-        const auto direct = direct_successors[index];
-        const auto alternate = alternate_successors[index];
-        const bool emitted = direct != k_unknown_pc && reached.test(direct >> 3u);
-        const bool alternate_emitted = alternate != k_unknown_pc &&
-            reached.test(alternate >> 3u);
-        // With no indirect branch the discovery graph conservatively
-        // enumerates every incoming PC/NPC/E state from the entry.
-        const bool proven = emitted && !has_indirect && !incomplete_successors.test(index) &&
-            (alternate == k_unknown_pc || alternate_emitted);
-        // Indirect transfers may enter any emitted pair with a different
-        // delayed state. Do not infer constants for such programs.
-        const auto incoming_npc = !has_indirect && !incoming_npc_ambiguous.test(index) ?
-            incoming_npcs[index] : k_unknown_pc;
-        const bool ending_known = !has_indirect &&
-            ending_seen.test(index) != nonending_seen.test(index);
-        if (!emitter.emit_dynamic_pair(pc, read_word(code.data() + pc),
-                read_word(code.data() + pc + 4u), emitted ? direct : k_unknown_pc,
-                alternate_emitted ? alternate : k_unknown_pc, proven,
-                incoming_npc, ending_known, ending_seen.test(index),
-                !analyze_scalar || pending[index].m_q != 0u,
-                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index], dead_mac.test(index)))
-        {
-            return {};
-        }
-    }
-    // Diagnostic only: reuse the successful production discovery and
-    // emission. No change to normal admission, pair order or generated IR.
-    if (admission != nullptr)
+    // The first pilot is isolated from all other register pilots and
+    // scalar pipelines. A failed graph proof leaves ordinary IR intact.
+    const bool want_region = register_pilots == k_vu1_region_ssa_pilot &&
+        !scalar_readiness && !has_q && !has_p;
+    s_vu1_region_plan region_plan;
+    t_vu1_region_bits region_barriers, region_interiors;
+    if (admission != nullptr || want_region)
     {
         auto barriers = incoming_npc_ambiguous |
             (ending_seen & nonending_seen) | link_continuations;
@@ -2973,12 +2940,109 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
             }
         }
         const auto terminal = ending_seen & ~nonending_seen;
-        admission->m_region_barriers = barriers | terminal;
+        region_barriers = barriers | terminal;
         // Link continuations can introduce conservative extra roots;
         // refuse all link-bearing graphs in the initial experiment.
-        admission->m_region_plan = vu1_make_region_plan(start, reached,
+        region_plan = vu1_make_region_plan(start, reached,
             terminal, barriers, direct_successors, alternate_successors,
             complete_graph && link_continuations.none());
+    }
+    std::vector<uint32_t> region_order;
+    if (want_region && region_plan.m_valid)
+    {
+        for (uint32_t i = 0u; i < reached.size(); ++i)
+        {
+            region_interiors.set(i,
+                region_plan.m_previous[i] != k_vu1_region_unknown);
+        }
+        if (region_interiors.any())
+        {
+            t_vu1_region_bits emitted;
+            for (uint32_t head = 0u; head < reached.size(); ++head)
+            {
+                if (!reached.test(head) || region_interiors.test(head))
+                {
+                    continue;
+                }
+                uint32_t i = head;
+                for (;;)
+                {
+                    if (emitted.test(i))
+                    {
+                        break;
+                    }
+                    emitted.set(i);
+                    region_order.push_back(i);
+                    const auto target = direct_successors[i];
+                    if (target >= c_ee_vu1::k_memory_size ||
+                        region_plan.m_previous[target >> 3u] != i * 8u)
+                    {
+                        break;
+                    }
+                    i = target >> 3u;
+                }
+            }
+            // A defensive consistency check before changing any IR.
+            if (emitted != reached || region_order.size() != reached.count())
+            {
+                region_interiors.reset();
+                region_order.clear();
+            }
+        }
+    }
+    c_straight_line_emitter emitter(register_pilots);
+    if (ready_complete)
+    {
+        emitter.set_ready_plan(runtime_ready);
+    }
+    else
+    {
+        // Do not consume partially computed fixed stalls on fallback.
+        ready_plans.assign(reached.size(), {});
+    }
+    // VI0 is constant, and JR/JALR consume live VI values.
+    emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
+        branch_vi_mask & ~1u, flag_history_mask, analyze_scalar, region_interiors);
+    const auto emission_count = region_order.empty() ? reached.size() : region_order.size();
+    for (size_t ordinal = 0u; ordinal < emission_count; ++ordinal)
+    {
+        const auto index = region_order.empty() ? static_cast<uint32_t>(ordinal) : region_order[ordinal];
+        if (!reached.test(index))
+        {
+            continue;
+        }
+        const uint32_t pc = index * 8u;
+        const auto direct = direct_successors[index];
+        const auto alternate = alternate_successors[index];
+        const bool emitted = direct != k_unknown_pc && reached.test(direct >> 3u);
+        const bool alternate_emitted = alternate != k_unknown_pc &&
+            reached.test(alternate >> 3u);
+        // With no indirect branch the discovery graph conservatively
+        // enumerates every incoming PC/NPC/E state from the entry.
+        const bool proven = emitted && !has_indirect && !incomplete_successors.test(index) &&
+            (alternate == k_unknown_pc || alternate_emitted);
+        // Indirect transfers may enter any emitted pair with a different
+        // delayed state. Do not infer constants for such programs.
+        const auto incoming_npc = !has_indirect && !incoming_npc_ambiguous.test(index) ?
+            incoming_npcs[index] : k_unknown_pc;
+        const bool ending_known = !has_indirect &&
+            ending_seen.test(index) != nonending_seen.test(index);
+        if (!emitter.emit_dynamic_pair(pc, read_word(code.data() + pc),
+                read_word(code.data() + pc + 4u), emitted ? direct : k_unknown_pc,
+                alternate_emitted ? alternate : k_unknown_pc, proven,
+                incoming_npc, ending_known, ending_seen.test(index),
+                !analyze_scalar || pending[index].m_q != 0u,
+                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index],
+                dead_mac.test(index), region_interiors.test(index)))
+        {
+            return {};
+        }
+    }
+    if (admission != nullptr)
+    {
+        admission->m_region_barriers = region_barriers;
+        admission->m_region_plan = region_plan;
+        admission->m_region_forwarded = region_interiors;
     }
     // The full image remains in library metadata, but the loader only
     // needs to compare instruction bytes for emitted switch cases.

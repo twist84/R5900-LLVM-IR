@@ -247,7 +247,9 @@ def main():
         mac_cases = ("normal", "wrap", "direct-branches", "acc-branches", "flags",
                      "mac-history", "q", "p")
         status_cases = ("integer", "normal", "wrap", "stores", "acc", "conversions", "flags", "q")
-        extra_cases = (("mac-history",) +
+        region_cases = ("mac-history", "region-wrap", "flags", "normal", "branches", "direct-branches")
+        extra_cases = (("mac-history", "region-wrap") +
+                       tuple(case + "-region-ssa" for case in region_cases) +
                        tuple(case + "-dead-mac" for case in set(mac_cases + status_cases)) +
                        tuple(case + "-status-chain" for case in status_cases) +
                        tuple(case + "-sticky-status" for case in status_cases) +
@@ -260,6 +262,9 @@ def main():
         assert all(case in cases + extra_cases for case in selected)
         for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
+            region_ssa = case.endswith("-region-ssa")
+            if region_ssa:
+                case = case.removesuffix("-region-ssa")
             lane_window = case.endswith("-lane-window")
             if lane_window:
                 case = case.removesuffix("-lane-window")
@@ -284,7 +289,8 @@ def main():
                 case = case.removesuffix("-readiness")
             if register_cache:
                 case = case.removesuffix("-cache")
-            options = (["--scalar-readiness"] if readiness else
+            options = (["--region-ssa"] if region_ssa else
+                       ["--scalar-readiness"] if readiness else
                        ["--register-cache"] if register_cache else
                        ["--lane-window"] if lane_window else
                        ["--dead-lanes"] if dead_lanes else
