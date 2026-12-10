@@ -57,22 +57,13 @@ std::pair<std::string, std::string> module_builder::emit_divrem32(
     return {quotient, remainder};
 }
 
-void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
-    uint32_t sync_mode)
+std::string module_builder::emit_vu0_transfer_sync(const ee::s_ee_instruction& ins,
+    uint32_t sync_mode, const std::string& prefix, const std::string& suffix)
 {
-    // Decoded register indices and mode are constants. Retain the original
-    // synchronization boundary, but eliminate the generic transfer dispatch.
-    const uint32_t gpr = ins.rt;
-    const uint32_t index = ins.rd;
-    const bool quad = ins.rs == 1u || ins.rs == 5u;
-    const bool read = ins.rs == 1u || ins.rs == 2u;
-    const std::string suffix = std::to_string(m_temp_counter++);
-    const std::string fields = "vu0_transfer_fields_" + suffix;
-    const std::string sync = "vu0_transfer_sync_" + suffix;
-    const std::string fail = "vu0_transfer_fail_" + suffix;
-    const std::string commit = "vu0_transfer_commit_" + suffix;
-    const std::string done = "vu0_transfer_done_" + suffix;
-
+    const std::string fields = prefix + "fields_" + suffix;
+    const std::string sync = prefix + "sync_" + suffix;
+    const std::string fail = prefix + "fail_" + suffix;
+    const std::string commit = prefix + "commit_" + suffix;
     const auto gep = [&](const std::string& base, size_t offset)
     {
         const std::string ptr = newtemp();
@@ -85,16 +76,6 @@ void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
         const std::string value = newtemp();
         m_out += "  " + value + " = load " + type + ", ptr " + ptr + "\n";
         return value;
-    };
-    const auto mask = [&](const std::string& value, uint32_t bits)
-    {
-        if (bits == 0xffffffffu)
-        {
-            return value;
-        }
-        const std::string masked = newtemp();
-        m_out += "  " + masked + " = and i32 " + value + ", " + std::to_string(bits) + "\n";
-        return masked;
     };
     const std::string missing_rt = newtemp();
     m_out += "  " + missing_rt + " = icmp eq ptr %rt, null\n";
@@ -128,6 +109,191 @@ void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
     m_out += "  store i32 4, ptr " + exit_ptr + "\n";
     m_out += "  ret i32 4\n";
     m_out += commit + ":\n";
+    return state_ptr;
+}
+
+void module_builder::emit_vu0_indexed_memory(const ee::s_ee_instruction& ins,
+    uint32_t secondary)
+{
+    const uint32_t word = ins.opcode_word;
+    const bool read = (secondary & 1u) == 0u;
+    const bool predecrement = (secondary & 2u) != 0u;
+    const uint32_t fs = (word >> 11u) & 31u;
+    const uint32_t ft = (word >> 16u) & 31u;
+    const uint32_t base = read ? fs : ft;
+    const uint32_t vector = read ? ft : fs;
+    const uint32_t mask = (word >> 21u) & 15u;
+
+    // Invalid control-register bases are left to the original helper,
+    // which rejects them before invoking synchronization.
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string state_ptr = emit_vu0_transfer_sync(ins, 1u,
+        "vu0_indexed_", suffix);
+    const bool access_memory = mask != 0u && (!read || vector != 0u);
+    // Empty masks and writes to VF0 still synchronize and update VI.
+    if (!access_memory && base == 0u)
+    {
+        return;
+    }
+
+    const auto gep = [&](const std::string& pointer, size_t offset)
+    {
+        const std::string result = newtemp();
+        m_out += "  " + result + " = getelementptr i8, ptr " + pointer +
+                 ", i64 " + std::to_string(offset) + "\n";
+        return result;
+    };
+    const auto unary = [&](const std::string& operation, const std::string& operand)
+    {
+        const std::string result = newtemp();
+        m_out += "  " + result + " = " + operation + operand + "\n";
+        return result;
+    };
+    // The runtime helper reads the descriptor after the callback. Do not
+    // use the pre-sync state or pre-sync VI/VF data.
+    const std::string active = unary("load ptr, ptr ", state_ptr);
+    const std::string absent = unary("icmp eq ptr ", active + ", null");
+    const std::string fail = "vu0_indexed_post_fail_" + suffix;
+    const std::string commit = "vu0_indexed_memory_" + suffix;
+    const std::string done = "vu0_indexed_done_" + suffix;
+    // The original empty-mask helper also tolerates a removed state:
+    // read_vi(null) returns zero and write_vi(null) discards the update.
+    // A nonempty memory operation instead fails closed if the callback
+    // removes the backing state.
+    m_out += "  br i1 " + absent + ", label %" + (mask == 0u ? done : fail) +
+             ", label %" + commit + "\n";
+    if (mask != 0u)
+    {
+        m_out += fail + ":\n";
+        const std::string pc_ptr = state_field(6);
+        const std::string exit_ptr = state_field(7);
+        m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
+        m_out += "  store i32 4, ptr " + exit_ptr + "\n";
+        m_out += "  ret i32 4\n";
+    }
+    m_out += commit + ":\n";
+
+    std::string vi = "0";
+    std::string vi_ptr;
+    if (base != 0u)
+    {
+        vi_ptr = gep(active, offsetof(ee::s_ee_vu0_state, m_vi) +
+                             base * sizeof(uint32_t));
+        const std::string raw = unary("load i32, ptr ", vi_ptr);
+        vi = unary("trunc i32 ", raw + " to i16");
+        if (predecrement)
+        {
+            vi = unary("sub i16 ", vi + ", 1");
+        }
+    }
+    if (access_memory)
+    {
+        std::string memory = gep(active, offsetof(ee::s_ee_vu0_state, m_data_memory));
+        if (base != 0u)
+        {
+            // 256 quadwords in 4 KiB, regardless of the full 16-bit VI.
+            const std::string index = unary("trunc i16 ", vi + " to i8");
+            const std::string widened = unary("zext i8 ", index + " to i64");
+            const std::string offset = unary("shl i64 ", widened + ", 4");
+            memory = unary("getelementptr i8, ptr ", memory + ", i64 " + offset);
+        }
+        const size_t vf_offset = offsetof(ee::s_ee_cpu_state, m_vu0) +
+                                 vector * sizeof(ee::s_ee_u128);
+        // No access to disabled lanes. Use a single packed move for the
+        // full mask and pair adjacent selected lanes in partial masks.
+        for (uint32_t lane = 0u; lane < 4u;)
+        {
+            if ((mask & (8u >> lane)) == 0u)
+            {
+                ++lane;
+                continue;
+            }
+            const uint32_t lanes = mask == 15u ? 4u :
+                (lane < 3u && (mask & (8u >> (lane + 1u))) != 0u ? 2u : 1u);
+            const std::string type = lanes == 4u ? "<2 x i64>" :
+                (lanes == 2u ? "i64" : "i32");
+            const std::string mem_ptr = lane == 0u ? memory : gep(memory, lane * 4u);
+            std::string vf_ptr;
+            if (vector != 0u)
+            {
+                vf_ptr = gep("%cpu", vf_offset + lane * 4u);
+            }
+            std::string value;
+            if (read)
+            {
+                value = newtemp();
+                m_out += "  " + value + " = load " + type + ", ptr " + mem_ptr + ", align 1\n";
+                m_out += "  store " + type + " " + value + ", ptr " + vf_ptr + ", align 4\n";
+            }
+            else
+            {
+                if (vector == 0u)
+                {
+                    value = lanes == 4u ? "<i64 0, i64 4575657221408423936>" :
+                        (lanes == 2u ? (lane == 2u ? "4575657221408423936" : "0") :
+                         (lane == 3u ? "1065353216" : "0"));
+                }
+                else
+                {
+                    value = newtemp();
+                    m_out += "  " + value + " = load " + type + ", ptr " + vf_ptr + ", align 4\n";
+                }
+                m_out += "  store " + type + " " + value + ", ptr " + mem_ptr + ", align 1\n";
+            }
+            lane += lanes;
+        }
+    }
+    if (base != 0u)
+    {
+        const std::string next = predecrement ? vi : unary("add i16 ", vi + ", 1");
+        const std::string extended = unary("zext i16 ", next + " to i32");
+        m_out += "  store i32 " + extended + ", ptr " + vi_ptr + "\n";
+    }
+    if (mask == 0u)
+    {
+        m_out += "  br label %" + done + "\n";
+        m_out += done + ":\n";
+    }
+}
+
+void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
+    uint32_t sync_mode)
+{
+    // Decoded register indices and mode are constants. Retain the original
+    // synchronization boundary, but eliminate the generic transfer dispatch.
+    const uint32_t gpr = ins.rt;
+    const uint32_t index = ins.rd;
+    const bool quad = ins.rs == 1u || ins.rs == 5u;
+    const bool read = ins.rs == 1u || ins.rs == 2u;
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string commit = "vu0_transfer_commit_" + suffix;
+    const std::string done = "vu0_transfer_done_" + suffix;
+
+    const auto gep = [&](const std::string& base, size_t offset)
+    {
+        const std::string ptr = newtemp();
+        m_out += "  " + ptr + " = getelementptr i8, ptr " + base + ", i64 " +
+                 std::to_string(offset) + "\n";
+        return ptr;
+    };
+    const auto load = [&](const char* type, const std::string& ptr)
+    {
+        const std::string value = newtemp();
+        m_out += "  " + value + " = load " + type + ", ptr " + ptr + "\n";
+        return value;
+    };
+    const auto mask = [&](const std::string& value, uint32_t bits)
+    {
+        if (bits == 0xffffffffu)
+        {
+            return value;
+        }
+        const std::string masked = newtemp();
+        m_out += "  " + masked + " = and i32 " + value + ", " + std::to_string(bits) + "\n";
+        return masked;
+    };
+    const std::string state_ptr = emit_vu0_transfer_sync(ins, sync_mode,
+                                                         "vu0_transfer_", suffix);
 
     // The callback may modify either register bank or replace the VU
     // state pointer. All transfer loads occur after successful sync.
@@ -2126,6 +2292,17 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             const bool scalar_q =
                 (ins.opcode_word & 0x3cu) == 0x3cu &&
                 (special2 >= 0x38u && special2 <= 0x3bu);
+            if (indexed_memory)
+            {
+                const uint32_t base = (special2 & 1u) == 0u
+                    ? (ins.opcode_word >> 11u) & 31u
+                    : (ins.opcode_word >> 16u) & 31u;
+                if (base < 16u)
+                {
+                    emit_vu0_indexed_memory(ins, special2);
+                    break;
+                }
+            }
             s_vu0_ir_op fmac{};
             if (decode_vu0_ir_fmac(ins.opcode_word, fmac))
             {

@@ -1265,3 +1265,43 @@ C++ helpers, and retains representative x86 object metrics. The
 existing transfer regression additionally covers branch delay slots
 and GPR-cache producer/consumer chains. Full emitter build,
 integration qualification and retail measurements remain pending.
+
+### A6.13g — Native VU0 indexed memory
+
+VLQI/VSQI/VLQD/VSQD specialize the decoded VI/VF indices and
+destination mask. Reuse the synchronized COP2 transfer gate;
+its emitted register-transfer sequence is unchanged. Valid bases
+0..15 synchronize once (FINISH_TO_E), then use the post-callback
+VU0 state. Invalid control-register bases retain the original
+runtime rejection path. Predecrement/postincrement uses wrapping
+i16 arithmetic; data addresses use the low eight VI bits, scaled
+by 16 for the 4 KiB data memory. VI0 never changes.
+
+Full masks use a packed 128-bit transfer; adjacent selected lanes
+use a 64-bit move and isolated lanes use 32-bit moves. Disabled
+lanes are never accessed, VF0 stores use architectural constants,
+and discarded VF0 loads omit unobservable ordinary-memory reads.
+Empty masks still perform the specified index update. Preserve
+the original empty-mask behavior if synchronization removes VU0
+state; a nonempty operation needing a backing state fails closed
+rather than dereferencing a missing pointer. No ABI or policy change.
+
+Local Clang 17 miniature-ABI LLVM IR reproduction of the final
+sequence passed 20,480 independent lane-oracle comparisons:
+320 opcode/mask/register configurations, two boundary seeds,
+eight callback/state scenarios, both x86 targets at O0/O3.
+An earlier broader seed pass completed 61,440 checks across three
+target/optimization combinations and a fourth 5,120-case subset,
+before the empty-mask post-sync-null behavior was refined.
+Do not conflate these with the final candidate's qualification.
+
+Hosted CI plans 640 actual emitted guest modules and 46,400
+differential executions against the unchanged C++ runtime helper,
+covering all masks, VI/VF zero, 16-bit boundary values, 4 KiB
+wrapping, callback mutation/replacement/failure, missing state,
+and complete CPU/VU memory preservation. Retain representative
+compiled object metrics. The existing C++ indexed-macro regression
+remains active. Full production emitter validation and retail
+performance measurements remain outstanding. The direct path
+removes the generic opcode helper and lane loop; no overall
+host code-size or throughput reduction is claimed.
