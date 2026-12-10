@@ -4,6 +4,7 @@
 #include "llvm_context.h"
 #include "module_builder.h"
 #include "ee_vu0_sync_region.h"
+#include "vu0_sync_admission_fixture.h"
 
 #include <initializer_list>
 
@@ -700,7 +701,10 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--qualify-sync-regions") == 0)
     {
-        return qualify_sync_region_candidates() && qualify_sync_region_cfg() ? 0 : 1;
+        const bool regions = qualify_sync_region_candidates();
+        const bool cfg = qualify_sync_region_cfg();
+        const bool admission = qualify_vu0_sync_admission();
+        return regions && cfg && admission ? 0 : 1;
     }
     if (argc != 3)
     {
