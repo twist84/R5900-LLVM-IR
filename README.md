@@ -745,3 +745,20 @@ admission against V5, tests exact refusal/latch behaviour, and bounds
 admitted numerical changes. Hardware FMA evidence uses x86-64-v3;
 production policy selection and host feature/fallback design are
 deferred pending measurements. No existing policy identity changes.
+
+### A6.4a — Mixed-lane ADD/SUB and zero identity
+
+This scalar/packed candidate admits ordinary exponent 25..253 pairs,
+as in V5, and handles exponent-zero operands as exact guest integer
+identities even if the other operand is not IEEE finite. Both-zero
+results preserve the guest signed-zero rule. Exceptional nonzero lanes
+are sanitized before host arithmetic and use strict integer fallback;
+handled lanes retain their own results in a mixed vector. Subtraction
+flips the second sign and uses one native ADD.
+
+The comparison checks the original strict range flags, exact identity
+and fallback values, the existing one-step bound for normal operands,
+mixed lane coverage, all-normal V5 equivalence and disassembly. The
+candidate is not selected by any production policy. Static complete
+object metrics do not demonstrate a speedup; selection requires
+measured evidence and policy compatibility review.

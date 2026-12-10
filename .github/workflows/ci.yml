@@ -125,6 +125,9 @@ jobs:
       - name: Compare guarded native ADD/SUB pilot
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
+      - name: Compare mixed-lane native ADD/SUB
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_mixed_add.py --codegen fmac-codegen --output mixed-add
       - name: Compare native SQRT, RSQRT and DIV pilot
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
@@ -150,6 +153,7 @@ jobs:
             fmac-codegen/
             fmac-native/
             native-add/
+            mixed-add/
             native-mul/
             native-root/
             native-fma/
