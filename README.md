@@ -682,3 +682,27 @@ available. Train and consume profiles only for a matching authenticated
 policy/build. Standalone CI runs the mock export regression in strict and
 approximate builds. Parent supervisor binding and real replay qualification
 remain outstanding.
+
+### A6.1–A6.2 — Native multiplication candidates
+
+The existing scalar V5 helper is shared by COP1 and scalar VU; packed
+VU uses a separate widened four-lane product. Compare two replacement
+candidates without selecting either in production:
+
+- Bounded normalized binary32 multiplication, scalar and packed, with
+  integer exponent restoration and guest signed-zero/range handling.
+- Direct native multiplication for ordinary finite operands whose
+  products stay in the host normal range; use the normalized candidate
+  otherwise. A mixed packed vector does not require integer products
+  except for an ambiguous rounded boundary lane.
+
+Both candidates use the existing V5 result for a potentially ambiguous
+rounding transition at a guest underflow/overflow boundary. No global
+fast-math, new CPU features, runtime scheduling changes or policy/ABI
+changes are introduced. The native rounding contract is experimental.
+
+The existing FMAC codegen driver supplies the matched V5 IR and tools.
+Run `python tests/tools/compare_native_mul.py --codegen fmac-codegen
+--output native-mul` on Linux for compiled differential and assembly
+evidence. This is not retail qualification. Select a production policy
+only after the candidate evidence and compatibility review.

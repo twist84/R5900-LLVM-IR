@@ -113,6 +113,9 @@ jobs:
       - name: Compare native FMAC helper code generation
         id: fmac-codegen
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
+      - name: Compare aggressive native multiplication candidates
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_mul.py --codegen fmac-codegen --output native-mul
       - name: Compile combined production EE/VU0 and VU1 arithmetic modules
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/test_combined_arithmetic.py --ee build-approx/ee_vu0_transfer_ir_fixture --vu build-approx/ee_vu1_ir_fixture --codegen fmac-codegen --output combined-arithmetic
@@ -144,6 +147,7 @@ jobs:
             fmac-codegen/
             fmac-native/
             native-add/
+            native-mul/
             native-root/
             native-fma/
             native-timing/
