@@ -92,3 +92,39 @@ The existing Linux fixture adds adapter timing as a sixth mode plus seven matche
 ## A6.13j.8a — Opt-in workload coverage instrumentation
 
 Add a separate caller-owned profile and profiled interpreter slice entry, not a native cache or a change to the default callback. The profiler examines entry state before the existing interpreter clears M or advances any architectural state, uses the current decoded preflight and the same effective instruction cap, and then delegates exactly once to the original interpreter. Null profile delegates directly. Record saturating counts for valid/invalid, exact/nonexact, inactive/zero-budget, budget beyond revolution or instruction cap, state rejection, zero/partial/full prefix, eligible prefix pairs, full-slice pairs, interpreter return status and actual consumed cycles. Store prefix-length and full-slice-length histograms (0–512) and full-slice wrapped entry-slot counts. Entry slots are not unique code identities; no compilation, cache hits or native coverage are inferred. A state rejection is a subset of zero-prefix calls; budget counters can overlap. Invalid/inactive/zero-budget calls are not included in prefix histograms; valid exact/nonexact totals include inactive and zero-budget calls. Failed slices may consume cycles, which are tracked separately. Full-slice candidate pairs are prospective opportunities, not actual native runs. The profile does not instrument the first launch pair or calls that bypass this wrapper. The parent host must explicitly route its execution callback through this wrapper and retain/report the profile; parent integration is not part of this commit. Large finish-to-E requests (0x7fffffff cycles) cannot be full-slice candidates even if their first pairs qualify. Compare both CPU and VU0 state and result against original interpreter for bounded exact, long wait, zero, invalid, M state, inactive, instruction cap and null profile cases; validate counts, histograms, actual cycle consumption and saturation. No timed performance assertion, production cache, automatic native dispatch, default scheduler or state layout change. Source/ancestry reviewed; runtime test execution pending CI. Next retrieve j.6b/j.7 results, then measure actual retail coverage before choosing a cache strategy or broaden admission only when supported.
+
+## A6.13j.8b — Extended qualification and workload boundary
+
+Retrieved strict-combined-arithmetic artifact 16438030248, run 48612651869 at bdc612ff0ba0e43c7f1e7e4a82936db51d8b43af. SHA-256 3aa0047bedbaba845f40cb00ad5b0510de8dbbae6a35ced3eed4df96a72ccda9 matches GitHub; archive CRC and all 56 recorded IR hashes verified. Published PR #22 head 1700f4fa42c7bbf310b1ff210ca495a66daf0e62, run 48614628366: nine of nine jobs successful, including vu0_runtime; producing run also nine of nine. Ubuntu Clang 21.1.8, 14 modules, 56 actual native objects, 1,232/1,232 full-state comparisons, 28 O3 timing configurations, status passed. The qualification driver requires successful fixture exit and valid timing output; fixture executes seven adapter/reference cases per configuration (196 total), comparing return and VU0 bytes. One-pair instruction cap case is not a forced rejection; do not equate every comparison with an independently proven fallback. Timed successful adapter executions compare full VU0 bytes against the interpreter. Profile runtime regression passed, not retail profiling.
+
+| Pairs | Arithmetic O0 insns/bytes | Arithmetic O3 insns/bytes | VI backup O0 insns/bytes | VI backup O3 insns/bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 21/106 | 12/67 | 20/104 | 11/59 |
+| 2 | 37/192 | 11/66 | 35/188 | 9/58 |
+| 4 | 73/388 | 16/79 | 60/343 | 12/68 |
+| 8 | 128/714 | 20/93 | 109/645 | 14/80 |
+| 16 | 255/1432 | 20/95 | 217/1294 | 13/80 |
+| 32 | 509/2868 | 23/102 | 433/2592 | 13/80 |
+| 64 | 1017/5740 | 23/102 | 865/5188 | 13/80 |
+
+Both target metrics identical; all 56 rows have zero calls, branches, jumps and stack references. O0 scales roughly linearly, O3 bodies plateau by 32 arithmetic / 8 backup pairs (102/80 bytes). This is repeated synthetic code, not a general upper bound on native code growth. Guard and adapter code are not included in these body metrics.
+
+O3 x86-64-v3 arithmetic medians (ns per prefix, warm matched fixtures, 128 states per batch and nine measured rounds, reset/comparison excluded):
+
+| Pairs | Two-pass guard | One-pass guard | Native body | Guarded native | Interpreter | Full adapter |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.188 | 6.578 | 2.344 | 8.062 | 25.117 | 9.156 |
+| 2 | 17.602 | 7.828 | 2.266 | 8.758 | 44.984 | 10.484 |
+| 4 | 30.906 | 11.508 | 2.422 | 12.438 | 86.141 | 14.320 |
+| 8 | 54.531 | 15.180 | 2.508 | 16.273 | 164.312 | 18.148 |
+| 16 | 106.570 | 28.406 | 2.578 | 29.891 | 340.828 | 31.297 |
+| 32 | 216.891 | 48.742 | 2.742 | 50.070 | 680.320 | 52.266 |
+| 64 | 424.633 | 97.641 | 2.734 | 99.992 | 1308.305 | 108.992 |
+
+Full adapter interpreter/adapter median ratio ranges by prefix across both workloads and targets: 1=2.743–2.999x, 2=4.291–4.669x, 4=6.015–6.598x, 8=8.509–9.054x, 16=10.753–11.267x, 32=13.016–13.473x, 64=12.004–13.742x. Guarded native range 3.115–14.020x. Minimum measured profitable length is one pair, even including adapter; all one-pair min interpreter samples exceed max adapter samples. One two-pair configuration or more has overlapping observed ranges, so medians are not universal latency guarantees. No excessive O3 body growth in these workloads; 64 pairs not uniformly better than 32. Guard cost dominates longer synthetic prefixes. No cache lookup, generation, loader, missed-admission dispatch or retail distribution included; no production minimum or maximum selected.
+
+### Decision and next evidence
+
+Suspend standalone A6.13j development here, not the broader native lowering roadmap. Current adapter is full-slice-only with caller-owned trusted entry, and large finish-to-E requests cannot qualify. Explicit parent authorization is required to route a matched retail replay through the existing interpreter-only profiling wrapper; collect exact/nonexact budgets, actual consumed cycles, prefix/full-slice length and slot histograms, rejection reasons, and profiled versus unprofiled matched execution. Entry-slot counts alone do not establish unique code or reuse; if full-slice coverage warrants it, capture ordered code identities, counts/reuse and code mutation, including launch/bypass blind spots, before cache design. Estimate saved host time weighted by observed full-slice counts and measured guarded cost; subtract lookup, misses, compilation, loader and invalidation overhead, qualify actual target and workload before selecting bounds.
+
+Any future compiled-entry cache must bind exact ordered code words, wrapped entry PC, length, admitted semantics, emitter/generation and ABI version, target triple/features and policy identity; own executable allocation and descriptor lifetime, ensure exclusive ownership across validation and execution, invalidate on code mutation or revalidate exact bytes on every hit, bound capacity and account for hits, misses, refusal, compile cost and evictions. Preserve caller state, cycle/instruction budgets and fallback-before-effects; never replay after an unexpected committed native return. No cache or scheduler registration is justified by synthetic timing alone. No parent changes, automatic native dispatch, new synthetic tests or reopening rejected residency/qualified arithmetic. This documentation-only batch performs artifact and source verification, no fresh compilation or test run. Next batch **A6.14.1 — Systematic production SIMD lowering inventory and selection of the first instruction-family optimisation.**
