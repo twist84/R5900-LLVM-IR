@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +16,70 @@ permissions:
   contents: read
 
 jobs:
+  select:
+    name: Select qualification tier
+    if: ${{ !startsWith(github.event.pull_request.title || '', 'DOCS:') && !startsWith(github.event.pull_request.title || '', '[DOCS]') && !startsWith(github.event.head_commit.message || '', 'DOCS:') && !startsWith(github.event.head_commit.message || '', '[DOCS]') }}
+    runs-on: ubuntu-latest
+    outputs:
+      baseline: ${{ steps.tier.outputs.baseline }}
+      arithmetic: ${{ steps.tier.outputs.arithmetic }}
+      experiments: ${{ steps.tier.outputs.experiments }}
+      elf_os: ${{ steps.tier.outputs.elf_os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select exact-head qualification
+        id: tier
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def tags(subject):
+              result = set()
+              while match := re.match(r"^(?:\[([A-Z0-9]+)\]|([A-Z0-9]+):)\s*", subject):
+                  result.add(match.group(1) or match.group(2))
+                  subject = subject[match.end():]
+              return result
+
+          def selection(title, subject, manual):
+              selected = tags(title) | tags(subject)
+              baseline = "DOCS" not in selected and not any(
+                  s.upper().startswith(("DOCS:", "[DOCS]")) for s in (title, subject))
+              full = baseline and (manual or "ALL" in selected)
+              experiments = baseline and (full or "EXPERIMENTS" in selected)
+              arithmetic = baseline and (full or experiments or "ARITHMETIC" in selected)
+              windows = baseline and (full or "WINDOWS" in selected)
+              return baseline, arithmetic, experiments, windows
+
+          assert selection("", "RUNTIME: Fix", False) == (True, False, False, False)
+          assert selection("", "ARITHMETIC: Qualify", False) == (True, True, False, False)
+          assert selection("", "[EXPERIMENTS] Qualify", False) == (True, True, True, False)
+          assert selection("[WINDOWS] Build", "", False) == (True, False, False, True)
+          assert selection("", "[ALL] Accept", False) == (True, True, True, True)
+          assert selection("", "Fix", True) == (True, True, True, True)
+          assert selection("[ALL] Accept", "DOCS: Notes", True) == (False, False, False, False)
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          subject = subprocess.check_output(["git", "log", "-1", "--format=%s"], text=True).strip()
+          baseline, arithmetic, experiments, windows = selection(
+              event.get("pull_request", {}).get("title", ""), subject,
+              os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+          elf_os = ["ubuntu-latest"] + (["windows-latest"] if windows else [])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for name, value in (("baseline", baseline), ("arithmetic", arithmetic), ("experiments", experiments)):
+                  print(f"{name}={str(value).lower()}", file=output)
+              print(f"elf_os={json.dumps(elf_os)}", file=output)
+          PY
+
   build:
+    needs: select
+    if: needs.select.outputs.baseline == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -195,23 +259,34 @@ jobs:
           python3 -m venv .pipeline-test-venv
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
+      - name: Regress accepted and retained VU1 pilots without timing matrices
+        run: .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal-sticky-status lane-liveness-dead-lanes lane-window-lane-window region-wrap-region-ssa region-loop-region-ssa normal-status-chain
       - name: Qualify existing VU1 register residency pilot
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_residency.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/residency
       - name: Qualify emitted VU1 MAC liveness
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_mac_liveness.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/mac-liveness
       - name: Qualify VU1 MAC liveness AOT timing and kick rollback
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/qualify_vu1_mac_kick.py --fixture build/ee_vu1_aot_fixture --output strict-combined-arithmetic/mac-kick
       - name: Qualify projected VU1 STATUS sticky reduction
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/qualify_vu1_status_projection.py --output strict-combined-arithmetic/status-projection
       - name: Qualify straight-line VU1 sticky STATUS lowering
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_sticky_status.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/sticky-status
       - name: Qualify adjacent VU1 upper lane liveness
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_dead_lanes.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/dead-lanes
       - name: Qualify bounded VU1 lane liveness lookahead
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_lane_window.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/lane-window
       - name: Qualify bounded VU1 region SSA
+        if: needs.select.outputs.experiments == 'true'
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_regions.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/region-ssa
       - name: Qualify restricted native VU0 IALU lowering prototype
+        if: needs.select.outputs.experiments == 'true'
         run: |
           cmake --build build --target ee_vu0_ialu_ir_fixture --parallel 2 -- -k 0
           python3 tests/tools/qualify_vu0_ialu_ir.py --fixture build/ee_vu0_ialu_ir_fixture --output strict-combined-arithmetic/vu0-ialu
@@ -233,6 +308,8 @@ jobs:
           if-no-files-found: error
 
   fmac-approximate:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -270,65 +347,67 @@ jobs:
         id: fmac-codegen
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
       - name: Compare aggressive native multiplication candidates
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_mul.py --codegen fmac-codegen --output native-mul
       - name: Compile combined production EE/VU0 and VU1 arithmetic modules
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/test_combined_arithmetic.py --ee build-approx/ee_vu0_transfer_ir_fixture --vu build-approx/ee_vu1_ir_fixture --codegen fmac-codegen --output combined-arithmetic
       - name: Qualify compiled FMAC and measure matched throughput
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
       - name: Compare guarded native ADD/SUB pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
       - name: Compare mixed-lane native ADD/SUB
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_mixed_add.py --codegen fmac-codegen --output mixed-add
       - name: Compare native SQRT, RSQRT and DIV pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
       - name: Compare guarded reciprocal and reciprocal-root estimates
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_estimate_div.py --codegen fmac-codegen --output estimate-div
       - name: Compare guarded native FMA pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
       - name: Compare fused MAC with pre-product cancellation guard
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_fused_mac_guard.py --codegen fmac-codegen --output fused-mac-guard
       - name: Build strict EFU reference probe
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: cmake --build build-approx --target ee_vu1_efu_probe --parallel 2 -- -k 0
       - name: Compare native simple EFU arithmetic
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_efu.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu
       - name: Compare native EFU polynomial arithmetic
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_efu_poly.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu-poly
       - name: Compare exact SIMD MAX MINI and CLIP
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_vu_simd.py --codegen fmac-codegen --output vu-simd --fixture build-approx/ee_vu1_ir_fixture
       - name: Build production MMI codegen fixtures
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: cmake --build build-approx --target ee_mmi1_ir_fixture ee_mmi_word_ir_fixture --parallel 2 -- -k 0
       - name: Compare exact narrow MMI ABS and MIN
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_mmi.py --codegen fmac-codegen --output native-mmi --fixture build-approx/ee_mmi1_ir_fixture
       - name: Compare exact packed MMI halfword MAC
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_mmi_half_mac.py --codegen fmac-codegen --output native-mmi-half-mac --fixture build-approx/ee_mmi_word_ir_fixture
       - name: Compare exact packed MMI word MAC
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_mmi_word_mac.py --codegen fmac-codegen --output native-mmi-word-mac --fixture build-approx/ee_mmi_word_ir_fixture
       - name: Compare exact live and dead MAC flag reduction
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_vu_flag_reduce.py --codegen fmac-codegen --output vu-flag-reduce --fixture build-approx/ee_vu1_ir_fixture
       - name: Compare native VU fixed-point conversions
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
       - name: Measure native arithmetic candidates
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --conversion native-conversion --output native-timing
       - name: Audit guarded MAC entry and fallback assembly
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/audit_native_mac.py --fma native-fma --timing native-timing --output native-mac-audit
       - name: Verify v5 P/Q scheduling and same-policy execution
         run: |
@@ -336,7 +415,7 @@ jobs:
           .pipeline-test-venv/bin/python -m pip install llvmlite
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-approx/ee_vu1_ir_fixture --pipeline-policy v5 --output combined-arithmetic/pipeline-results.json
       - name: Retain native FMAC comparison
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: fmac-codegen
@@ -373,6 +452,8 @@ jobs:
           if-no-files-found: error
 
   fmac-aggressive:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -413,6 +494,8 @@ jobs:
           if-no-files-found: error
 
   fmac-mixed-add:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -457,6 +540,8 @@ jobs:
           if-no-files-found: error
 
   fmac-estimate:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -501,6 +586,8 @@ jobs:
           if-no-files-found: error
 
   fmac-native-efu:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -547,7 +634,8 @@ jobs:
           if-no-files-found: error
 
   vu1-cross-policy:
-    needs: [build, fmac-approximate, fmac-aggressive, fmac-mixed-add, fmac-estimate, fmac-native-efu]
+    needs: [select, build, fmac-approximate, fmac-aggressive, fmac-mixed-add, fmac-estimate, fmac-native-efu]
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -568,10 +656,12 @@ jobs:
           if-no-files-found: error
 
   elf-symbol-strides:
+    needs: select
+    if: needs.select.outputs.baseline == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.select.outputs.elf_os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
