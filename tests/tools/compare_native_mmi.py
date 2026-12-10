@@ -125,11 +125,37 @@ def qualify(width, operation, reference_fn, candidate_fn, count):
     return tested
 
 
+def production_metrics(fixture, directory, clang, objdump, flags, opt):
+    rows = []
+    for mode in ("abs-word", "abs-half"):
+        for level in (0, 3):
+            out = directory / f"{mode}-o{level}"
+            out.mkdir()
+            ir = out / "guest.ll"
+            run([fixture, ir, str(level), mode])
+            source = ir.read_text(encoding="utf-8")
+            suffix = "v4i32" if mode == "abs-word" else "v8i16"
+            for intrinsic in ("abs", "umin"):
+                if f"@llvm.{intrinsic}.{suffix}(" not in source:
+                    raise RuntimeError(f"missing production {intrinsic}: {mode}")
+            obj = out / "guest.o"
+            run([clang, *flags, "-fPIC", "-x", "ir", "-c", ir, "-o", obj])
+            asm = run([objdump, "-d", "--no-show-raw-insn", obj])
+            sections = run([objdump, "--section-headers", obj])
+            (out / "guest.asm").write_text(asm)
+            (out / "guest.sections.txt").write_text(sections)
+            rows.append(dict(mode=mode, emitter_opt=level, host_opt=opt,
+                             metrics=object_metrics(asm, sections)))
+    (directory / "production.json").write_text(json.dumps(rows, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codegen", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--samples", type=int, default=4096)
+    parser.add_argument("--fixture", type=pathlib.Path,
+                        help="actual production MMI1 IR fixture")
     args = parser.parse_args()
     info = json.loads((args.codegen / "toolchain.json").read_text())
     if info["target"] != "x86_64-unknown-linux-gnu":
@@ -152,6 +178,9 @@ def main():
             rows.append(row)
             print(json.dumps(row, sort_keys=True))
     (out / "results.json").write_text(json.dumps(rows, indent=2))
+    if args.fixture is not None:
+        production_metrics(args.fixture.resolve(), out, clang, objdump,
+                           flags, info["opt"])
     (out / "toolchain.json").write_text(json.dumps(info, indent=2))
 
 

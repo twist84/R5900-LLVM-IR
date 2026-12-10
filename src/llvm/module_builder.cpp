@@ -444,6 +444,26 @@ void module_builder::end_function()
         }
     }
 
+    // Packed MMI absolute value uses a defined wrapped magnitude followed
+    // by unsigned saturation. Emit each used overload once.
+    for (const auto& shape : {std::make_pair("v4i32", "<4 x i32>"),
+                             std::make_pair("v8i16", "<8 x i16>")})
+    {
+        const std::string type = shape.second;
+        const std::string abs_name = std::string("@llvm.abs.") + shape.first;
+        const std::string min_name = std::string("@llvm.umin.") + shape.first;
+        if (m_out.find("call " + type + " " + abs_name + "(") != std::string::npos &&
+            m_out.find("declare " + type + " " + abs_name + "(") == std::string::npos)
+        {
+            m_out += "declare " + type + " " + abs_name + "(" + type + ", i1 immarg)\n";
+        }
+        if (m_out.find("call " + type + " " + min_name + "(") != std::string::npos &&
+            m_out.find("declare " + type + " " + min_name + "(") == std::string::npos)
+        {
+            m_out += "declare " + type + " " + min_name + "(" + type + ", " + type + ")\n";
+        }
+    }
+
     // Emit these only in modules that actually use them. Unrelated IR
     // retains its existing text/hash and native cache identity.
     if (m_out.find("call void @ee_mem_read128_guest(", m_quadword_entry_offset) != std::string::npos)

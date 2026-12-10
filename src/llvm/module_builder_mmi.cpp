@@ -1260,48 +1260,24 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
             {
             case 0x01: // PABSW: unary rt -> rd; clamp INT_MIN to INT_MAX
             {
-                const std::string negative = newtemp();
-                const std::string negated = newtemp();
                 const std::string absolute = newtemp();
-                const std::string is_min = newtemp();
                 const std::string result = newtemp();
-                m_out += "  " + negative + " = icmp slt <4 x i32> " + vb4 +
-                         ", zeroinitializer\n";
-                m_out += "  " + negated + " = sub <4 x i32> zeroinitializer, " +
-                         vb4 + "\n";
-                m_out += "  " + absolute + " = select <4 x i1> " + negative +
-                         ", <4 x i32> " + negated + ", <4 x i32> " + vb4 + "\n";
-                m_out += "  " + is_min + " = icmp eq <4 x i32> " + vb4 +
-                         ", <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>\n";
-                m_out += "  " + result + " = select <4 x i1> " + is_min +
-                         ", <4 x i32> <i32 2147483647, i32 2147483647, i32 2147483647, i32 2147483647>, <4 x i32> " +
-                         absolute + "\n";
+                // INT_MIN is a defined unsigned magnitude, not poison.
+                m_out += "  " + absolute + " = call <4 x i32> @llvm.abs.v4i32(<4 x i32> " +
+                         vb4 + ", i1 false)\n";
+                m_out += "  " + result + " = call <4 x i32> @llvm.umin.v4i32(<4 x i32> " +
+                         absolute + ", <4 x i32> <i32 2147483647, i32 2147483647, i32 2147483647, i32 2147483647>)\n";
                 store_vec4i32(result);
                 return;
             }
             case 0x05: // PABSH: unary rt -> rd; clamp INT_MIN to INT_MAX
             {
-                const std::string wide = newtemp();
-                const std::string negative = newtemp();
-                const std::string negated = newtemp();
                 const std::string absolute = newtemp();
-                const std::string is_min = newtemp();
-                const std::string saturated = newtemp();
                 const std::string result = newtemp();
-                m_out += "  " + wide + " = sext <8 x i16> " + vb8 + " to <8 x i32>\n";
-                m_out += "  " + negative + " = icmp slt <8 x i32> " + wide +
-                         ", zeroinitializer\n";
-                m_out += "  " + negated + " = sub <8 x i32> zeroinitializer, " +
-                         wide + "\n";
-                m_out += "  " + absolute + " = select <8 x i1> " + negative +
-                         ", <8 x i32> " + negated + ", <8 x i32> " + wide + "\n";
-                m_out += "  " + is_min + " = icmp eq <8 x i32> " + wide +
-                         ", <i32 -32768, i32 -32768, i32 -32768, i32 -32768, i32 -32768, i32 -32768, i32 -32768, i32 -32768>\n";
-                m_out += "  " + saturated + " = select <8 x i1> " + is_min +
-                         ", <8 x i32> <i32 32767, i32 32767, i32 32767, i32 32767, i32 32767, i32 32767, i32 32767, i32 32767>, <8 x i32> " +
-                         absolute + "\n";
-                m_out += "  " + result + " = trunc <8 x i32> " + saturated +
-                         " to <8 x i16>\n";
+                m_out += "  " + absolute + " = call <8 x i16> @llvm.abs.v8i16(<8 x i16> " +
+                         vb8 + ", i1 false)\n";
+                m_out += "  " + result + " = call <8 x i16> @llvm.umin.v8i16(<8 x i16> " +
+                         absolute + ", <8 x i16> <i16 32767, i16 32767, i16 32767, i16 32767, i16 32767, i16 32767, i16 32767, i16 32767>)\n";
                 store_vec8i16(result);
                 return;
             }

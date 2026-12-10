@@ -62,6 +62,12 @@ jobs:
           cmake -S . -B build -DBUILD_TESTING=ON
           cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_orc_training_export_test ee_fmac_approximation_test ee_vu1_aot_fixture ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
           ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation|ee_orc_training_export)$'
+      - name: Verify exact production MMI1 absolute values
+        run: |
+          cmake --build build --target ee_mmi1_ir_fixture --parallel 2 -- -k 0
+          python3 -m venv .mmi-test-venv
+          .mmi-test-venv/bin/python -m pip install llvmlite
+          .mmi-test-venv/bin/python tests/smoke/test_mmi1_ir_runtime.py build/ee_mmi1_ir_fixture
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
       - name: Verify strict VU runtime and pipeline regression
@@ -152,9 +158,12 @@ jobs:
       - name: Compare exact SIMD MAX MINI and CLIP
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_vu_simd.py --codegen fmac-codegen --output vu-simd
+      - name: Build production MMI1 codegen fixture
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: cmake --build build-approx --target ee_mmi1_ir_fixture --parallel 2 -- -k 0
       - name: Compare exact narrow MMI ABS and MIN
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
-        run: python3 tests/tools/compare_native_mmi.py --codegen fmac-codegen --output native-mmi
+        run: python3 tests/tools/compare_native_mmi.py --codegen fmac-codegen --output native-mmi --fixture build-approx/ee_mmi1_ir_fixture
       - name: Compare exact packed MMI halfword MAC
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_mmi_half_mac.py --codegen fmac-codegen --output native-mmi-half-mac
