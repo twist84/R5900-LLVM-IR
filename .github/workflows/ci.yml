@@ -131,6 +131,9 @@ jobs:
       - name: Compare native SQRT, RSQRT and DIV pilot
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
+      - name: Compare guarded reciprocal and reciprocal-root estimates
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_estimate_div.py --codegen fmac-codegen --output estimate-div
       - name: Compare guarded native FMA pilot
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
@@ -156,6 +159,7 @@ jobs:
             mixed-add/
             native-mul/
             native-root/
+            estimate-div/
             native-fma/
             fused-mac-guard/
             native-timing/

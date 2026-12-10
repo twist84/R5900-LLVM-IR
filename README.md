@@ -762,3 +762,14 @@ mixed lane coverage, all-normal V5 equivalence and disassembly. The
 candidate is not selected by any production policy. Static complete
 object metrics do not demonstrate a speedup; selection requires
 measured evidence and policy compatibility review.
+
+### A6.5a — Guarded reciprocal estimates
+
+Compare SSE reciprocal and reciprocal-root estimates, with optional
+single Newton refinement, against V5 normalized division and RSQRT.
+Only positive bounded significands reach host estimate instructions;
+V5 packing handles guest signs, zero and saturation. Exponent
+adjustments outside -124..125 use V5. No contraction is enabled.
+Qualification checks relative error (0.05% raw, 0.0001% refined),
+exact fallback, directed range transitions and instruction emission.
+No production selection, scheduling, ABI or Q/P readiness changes.
