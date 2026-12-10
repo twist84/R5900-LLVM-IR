@@ -2,12 +2,11 @@
 
 namespace llvm
 {
-    // A6.9a development-only flag reduction. The caller must establish
+    // Shared flag reduction. The caller must establish
     // MAC liveness independently; this helper cannot authorize dropping
     // an architectural write, history entry or callback observation.
     // Sticky product events and STATUS remain live in both variants.
     inline constexpr char k_vu_flag_reduce_ir[] = R"IR(
-declare i32 @llvm.vector.reduce.or.v4i32(<4 x i32>)
 
 define internal { i32, i32 } @vu_flags_reduce(<4 x i32> %bits,
     <4 x i1> %under, <4 x i1> %over, <4 x i32> %events,

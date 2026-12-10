@@ -228,11 +228,18 @@ def main():
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
         cases = ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
-                 "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache")
+                 "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache",
+                 "branches-dead-mac", "branches-defer-mac")
         selected = sys.argv[2:] or cases
         assert all(case in cases for case in selected)
         for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
+            dead_mac = case.endswith("-dead-mac")
+            defer_mac = case.endswith("-defer-mac")
+            if dead_mac:
+                case = case.removesuffix("-dead-mac")
+            if defer_mac:
+                case = case.removesuffix("-defer-mac")
             readiness = case.endswith("-readiness")
             register_cache = case.endswith("-cache")
             if readiness:
@@ -240,7 +247,8 @@ def main():
             if register_cache:
                 case = case.removesuffix("-cache")
             options = (["--scalar-readiness"] if readiness else
-                       ["--register-cache"] if register_cache else [])
+                       ["--register-cache"] if register_cache else
+                       ["--dead-mac"] if dead_mac else ["--defer-mac"] if defer_mac else [])
             expected = list(map(int, subprocess.check_output(
                 [sys.argv[1], str(path), case] + options,
                 text=True).split()))
@@ -274,6 +282,9 @@ def main():
                                      r"  br i1 .*?, label %pair_\d+, label %alternate_\d+", guest)
                     assert re.search(r"alternate_\d+:\n  %\w+ = icmp eq i32 .*?\n"
                                      r"  br i1 .*?, label %pair_\d+, label %dispatch", guest)
+            if case in ("normal", "flags", "branches"):
+                guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
+                assert ("call { i32, i32 } @vu_flags_reduce(" in guest) != defer_mac
             if case in ("normal", "flags"):
                 guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
                 assert "call <4 x i32> @vu_extreme4(" in guest

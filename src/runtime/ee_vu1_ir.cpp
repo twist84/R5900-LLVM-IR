@@ -10,6 +10,7 @@
 #include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
 #include "../llvm/ee_vu_simd_compare_ir.h"
+#include "../llvm/ee_vu_flag_reduce_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
 #include <algorithm>
@@ -502,7 +503,7 @@ public:
         line("ret i32 0");
         m_ir += "}\n";
         initialize_dynamic_vectors();
-        append_simd_compare_helpers();
+        append_selected_vector_helpers();
         return m_ir;
     }
 
@@ -746,17 +747,21 @@ public:
         {
             initialize_dynamic_vectors();
         }
-        append_simd_compare_helpers();
+        append_selected_vector_helpers();
         return m_ir;
     }
 
 private:
-    void append_simd_compare_helpers()
+    void append_selected_vector_helpers()
     {
         if (m_ir.find("call <4 x i32> @vu_extreme4(") != std::string::npos ||
             m_ir.find("call i32 @vu_clip6_simd(") != std::string::npos)
         {
             m_ir += llvm::k_vu_simd_compare_ir;
+        }
+        if (m_ir.find("call { i32, i32 } @vu_flags_reduce(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_flag_reduce_ir;
         }
     }
 
@@ -1616,62 +1621,71 @@ private:
         std::string mac = "0";
         std::string deferred_current;
         const bool dead_mac = m_dead_mac && !m_upper_vector.empty() && !m_defer_mac;
+        // Keep the deferred publication pilot and scalar path unchanged.
+        if (!m_upper_vector.empty() && !m_defer_mac)
+        {
+            const auto old = operation("load i32, ptr %status, align 4");
+            const auto result = operation("call { i32, i32 } @vu_flags_reduce(<4 x i32> " +
+                m_upper_vector + ", <4 x i1> " + m_upper_under_vector +
+                ", <4 x i1> " + m_upper_over_vector +
+                ", <4 x i32> " + m_upper_sticky_vector +
+                ", i32 " + std::to_string(mask) + ", i32 " + old +
+                ", i1 " + (dead_mac ? "false" : "true") + ")");
+            if (!dead_mac)
+            {
+                mac = operation("extractvalue { i32, i32 } " + result + ", 0");
+                line("store i32 " + mac + ", ptr %mac, align 4");
+            }
+            else
+            {
+                // The existing liveness proof permits an unobservable
+                // history placeholder, never an architectural MAC write.
+                line("; p5q dead MAC packing");
+            }
+            const auto status = operation("extractvalue { i32, i32 } " + result + ", 1");
+            line("store i32 " + status + ", ptr %status, align 4");
+            if ((m_flag_history_mask & k_mac_history) != 0u)
+            {
+                push_ring("mac", m_flag_time, mac);
+            }
+            if ((m_flag_history_mask & k_status_history) != 0u)
+            {
+                push_ring("status", m_flag_time, status);
+            }
+            return;
+        }
         if (!m_upper_vector.empty())
         {
             const auto exp = operation("and <4 x i32> " + m_upper_vector +
                 ", <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>");
             const auto zero = operation("icmp eq <4 x i32> " + exp + ", zeroinitializer");
             const auto sign = operation("icmp slt <4 x i32> " + m_upper_vector + ", zeroinitializer");
-            if (m_defer_mac || dead_mac)
+            std::string lanes = "zeroinitializer";
+            for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
+                std::make_pair(m_upper_under_vector, 4u), std::make_pair(m_upper_over_vector, 8u)})
             {
-                std::string lanes = "zeroinitializer";
-                for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
-                    std::make_pair(m_upper_under_vector, 4u), std::make_pair(m_upper_over_vector, 8u)})
+                const auto bit = std::to_string(group.second);
+                const auto value = operation("select <4 x i1> " + group.first +
+                    ", <4 x i32> <i32 " + bit + ", i32 " + bit + ", i32 " + bit +
+                    ", i32 " + bit + ">, <4 x i32> zeroinitializer");
+                lanes = operation("or <4 x i32> " + lanes + ", " + value);
+            }
+            if (mask != 15u)
+            {
+                std::string active = "<";
+                for (uint32_t lane = 0u; lane < 4u; ++lane)
                 {
-                    const auto bit = std::to_string(group.second);
-                    const auto value = operation("select <4 x i1> " + group.first +
-                        ", <4 x i32> <i32 " + bit + ", i32 " + bit + ", i32 " + bit +
-                        ", i32 " + bit + ">, <4 x i32> zeroinitializer");
-                    lanes = operation("or <4 x i32> " + lanes + ", " + value);
-                }
-                if (mask != 15u)
-                {
-                    std::string active = "<";
-                    for (uint32_t lane = 0u; lane < 4u; ++lane)
+                    if (lane != 0u)
                     {
-                        if (lane != 0u)
-                        {
-                            active += ", ";
-                        }
-                        active += (mask & (8u >> lane)) != 0u ? "i32 -1" : "i32 0";
+                        active += ", ";
                     }
-                    lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
+                    active += (mask & (8u >> lane)) != 0u ? "i32 -1" : "i32 0";
                 }
-                if (m_defer_mac)
-                {
-                    line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
-                    line("store i1 true, ptr %mac_pending, align 1");
-                }
-                else
-                {
-                    // The live MAC is overwritten before any observation;
-                    // retain ring head/time with an unobservable placeholder.
-                    line("; p5q dead MAC packing");
-                }
-                deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
+                lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
             }
-            else
-            {
-                mac = pack_flags(zero, mask);
-                for (const auto& group : {std::make_pair(sign, 4u),
-                                          std::make_pair(m_upper_under_vector, 8u),
-                                          std::make_pair(m_upper_over_vector, 12u)})
-                {
-                    const auto bits = pack_flags(group.first, mask);
-                    const auto shifted = operation("shl i32 " + bits + ", " + std::to_string(group.second));
-                    mac = operation("or i32 " + mac + ", " + shifted);
-                }
-            }
+            line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
+            line("store i1 true, ptr %mac_pending, align 1");
+            deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
         }
         else for (uint32_t lane = 0u; lane < 4u; ++lane)
         {

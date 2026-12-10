@@ -71,7 +71,7 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_mmi_halfword_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_word_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_mac_ir_runtime.py build/ee_mmi_word_ir_fixture
-          .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags
+          .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
       - name: Verify strict VU runtime and pipeline regression
@@ -176,7 +176,7 @@ jobs:
         run: python3 tests/tools/compare_mmi_word_mac.py --codegen fmac-codegen --output native-mmi-word-mac --fixture build-approx/ee_mmi_word_ir_fixture
       - name: Compare exact live and dead MAC flag reduction
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
-        run: python3 tests/tools/compare_vu_flag_reduce.py --codegen fmac-codegen --output vu-flag-reduce
+        run: python3 tests/tools/compare_vu_flag_reduce.py --codegen fmac-codegen --output vu-flag-reduce --fixture build-approx/ee_vu1_ir_fixture
       - name: Compare native VU fixed-point conversions
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion

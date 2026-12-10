@@ -54,7 +54,8 @@ def compile_case(candidate, live, directory, clang, objdump, flags):
         marker = 'k_vu_flag_reduce_ir[] = R"IR('
         if source.count(marker) != 1:
             raise RuntimeError("flag helper differs")
-        body = source.split(marker, 1)[1].split(')IR"', 1)[0]
+        body = "declare i32 @llvm.vector.reduce.or.v4i32(<4 x i32>)\n"
+        body += source.split(marker, 1)[1].split(')IR"', 1)[0]
     else:
         body = reference()
     ir = directory / (name + ".ll")
@@ -140,11 +141,36 @@ def qualify(live, old_fn, new_fn, count):
     return tested
 
 
+def production_metrics(fixture, directory, clang, objdump, flags, opt):
+    rows = []
+    for case, option in (("normal", ""), ("flags", ""),
+                         ("branches", "--dead-mac"), ("branches", "--defer-mac")):
+        label = case + option
+        out = directory / ("production-" + label)
+        out.mkdir()
+        ir = out / "guest.ll"
+        run([fixture, ir, case] + ([option] if option else []))
+        source = ir.read_text(encoding="utf-8")
+        guest = source.split("define dso_local i32 @ee_vu1_program(", 1)[1].split("\n}", 1)[0]
+        actual = "call { i32, i32 } @vu_flags_reduce(" in guest
+        if actual == (option == "--defer-mac"):
+            raise RuntimeError(f"unexpected flag reduction selection: {label}")
+        obj = out / "guest.o"
+        run([clang, *flags, "-fPIC", "-x", "ir", "-c", ir, "-o", obj])
+        asm = run([objdump, "-d", "--no-show-raw-insn", obj])
+        sections = run([objdump, "--section-headers", obj])
+        (out / "guest.asm").write_text(asm)
+        (out / "guest.sections.txt").write_text(sections)
+        rows.append(dict(case=label, host_opt=opt, metrics=object_metrics(asm, sections)))
+    (directory / "production.json").write_text(json.dumps(rows, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codegen", type=pathlib.Path, required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--samples", type=int, default=1024)
+    parser.add_argument("--fixture", type=pathlib.Path)
     args = parser.parse_args()
     info = json.loads((args.codegen / "toolchain.json").read_text())
     if info["target"] != "x86_64-unknown-linux-gnu":
@@ -164,6 +190,9 @@ def main():
         rows.append(row)
         print(json.dumps(row, sort_keys=True))
     (out / "results.json").write_text(json.dumps(rows, indent=2))
+    if args.fixture is not None:
+        production_metrics(args.fixture.resolve(), out, clang, objdump,
+                           flags, info["opt"])
     (out / "toolchain.json").write_text(json.dumps(info, indent=2))
 
 
