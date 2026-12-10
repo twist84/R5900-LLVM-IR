@@ -37,6 +37,35 @@ def function(text, name):
     return matches[0]
 
 
+def direct_region_body(body, insert, names):
+    # Preserve the single shared failure exit. All duplicated predecessors
+    # must supply the same guest PC to its phi, including late failures.
+    shared_at = body.index('\nvu0_failure_shared:\n', insert) + 1
+    tail = body[insert:shared_at]
+    shared = body[shared_at:]
+    labels = set(re.findall(r'(?m)^([-.\w]+):$', tail))
+    values = set(re.findall(r'(?m)^  %([-.\w]+) = ', tail))
+    assert labels and values and not labels & values
+    rename = {name: 'region_q_' + name for name in labels | values}
+    assert all('%' + name not in body for name in rename.values())
+    clone = re.sub(r'%([-.\w]+)', lambda m: '%' + rename.get(m[1], m[1]), tail)
+    clone = re.sub(r'(?m)^([-.\w]+):$', lambda m: rename[m[1]] + ':', clone)
+    for name in names:
+        clone, count = re.subn(r'call i32 @' + re.escape(name) + r'\(',
+                              'call i32 @' + name + '_qualified(', clone)
+        assert count > 0
+    phi = re.search(r'(?m)^  %[-.\w]+ = phi i32 (.*)$', shared)
+    assert phi
+    edges = re.findall(r'\[ (\d+), %([-.\w]+) \]', phi[1])
+    assert len(edges) == len(set(label for _, label in edges))
+    extra = [(pc, rename[label]) for pc, label in edges if label in labels]
+    assert extra and len(extra) == tail.count('br label %vu0_failure_shared')
+    shared = shared[:phi.end()] + ''.join(f', [ {pc}, %{label} ]' for pc, label in extra) + shared[phi.end():]
+    return (body[:insert] + '  %region_offer = icmp eq i32 %test_offer, 1\n'
+            '  br i1 %region_offer, label %region_qualified, label %region_fallback\n'
+            'region_fallback:\n' + tail + 'region_qualified:\n' + clone + shared)
+
+
 def variants(text, count):
     guest = function(text, GUEST)
     body = guest.group()
@@ -63,7 +92,7 @@ def variants(text, count):
     assert offset and int(offset[1]) == Runtime.vu0_state.offset
     names = list(dict.fromkeys(m[2] for m in calls[1:]))
     clones, choices = [], []
-    choices.append("  %region_offer = icmp ne i32 %test_offer, 0\n")
+    choices.append("  %region_offer = icmp eq i32 %test_offer, 1\n")
     for i, name in enumerate(names):
         original = function(text, name).group()
         assert original.count(SYNC) == 1
@@ -91,7 +120,14 @@ def variants(text, count):
     baseline = text[:guest.start()] + body.replace(sig, signature) + text[guest.end():]
     candidate = (text[:guest.start()] + revised.replace(sig, signature) +
                  text[guest.end():] + "\n".join(clones))
-    return baseline, candidate, len(names)
+    direct = (text[:guest.start()] +
+              direct_region_body(body, insert, names).replace(sig, signature) +
+              text[guest.end():] + "\n".join(clones))
+    direct_body = function(direct, GUEST).group()
+    assert direct_body.count("br i1 %region_offer") == 1
+    assert "call i32 %region_helper_" not in direct_body
+    assert direct_body.count("call i32 @ee_vu0_ir_fmac_s") == count * 2 - 1
+    return baseline, candidate, direct, len(names)
 
 
 def compile_guest(path, target, opt):
@@ -220,6 +256,8 @@ def main():
     library = register_runtime_symbols(args.library.resolve())
     clang, _, objdump = discover_tools()
     rows, counts = [], {"admitted": 0, "refused": 0, "establish_failed": 0}
+    direct_counts = dict(counts)
+    invalid_offer_checks = 0
     for n in (2, 4, 8, 16, 32):
         raw = root / f"chain-{n}-raw.ll"
         subprocess.run([args.fixture.resolve(), raw, f"sync_fmac_chain_{n}"], check=True)
@@ -229,13 +267,17 @@ def main():
         assert match
         observer_offset = int(match[1])
         assert observer_offset + ctypes.sizeof(ctypes.c_void_p) <= RUNTIME_BACKING_BYTES
-        before, after, helpers = variants(original, n)
+        before, after, guarded, helpers = variants(original, n)
         baseline = root / f"chain-{n}-baseline.ll"
         revised = root / f"chain-{n}-candidate.ll"
         baseline.write_text(before)
         revised.write_text(after)
+        direct = root / f"chain-{n}-direct.ll"
+        direct.write_text(guarded)
         for opt in (0, 3):
-            a, b = compile_guest(baseline, target, opt), compile_guest(revised, target, opt)
+            a = compile_guest(baseline, target, opt)
+            b = compile_guest(revised, target, opt)
+            c = compile_guest(direct, target, opt)
             cases = [(scenario, 0, 1, "admitted") for scenario in ("quiet", "first_mutate")]
             cases += [(scenario, 0, 1, "establish_failed")
                       for scenario in ("failed", "bad_result", "no_rt", "no_state", "no_sync")]
@@ -247,6 +289,10 @@ def main():
                 want, old_calls = execute(a[0], observer_offset, scenario, stop, seed, 0)
                 got, new_calls = execute(b[0], observer_offset, scenario, stop, seed, offer)
                 assert got == want, (n, opt, scenario, stop, seed, "state/effect mismatch")
+                direct_result = execute(c[0], observer_offset, scenario, stop, seed, offer)
+                assert direct_result == (got, new_calls), (
+                    n, opt, scenario, stop, seed, "direct/indirect mismatch")
+                direct_counts[category] += 1
                 if category == "admitted":
                     assert len(old_calls) == n and new_calls == old_calls[:1]
                     assert [pc for _, pc, _ in old_calls] == [ENTRY_PC + i * 4 for i in range(n)]
@@ -263,18 +309,31 @@ def main():
                     assert state.pc == ENTRY_PC + stop * 4
                     assert len(old_calls) == stop + 1
                 counts[category] += 1
+            for invalid_offer in (2, 0xffffffff):
+                want = execute(a[0], observer_offset, "mutate", 0, 5900, 0)
+                for candidate in (b, c):
+                    got = execute(candidate[0], observer_offset, "mutate", 0, 5900, invalid_offer)
+                    assert got == want, (n, opt, invalid_offer, "invalid offer")
+                    invalid_offer_checks += 1
             if n in (2, 8, 32):
                 for arch in ("x86-64", "x86-64-v3"):
                     rows.append(dict(length=n, opt=opt, target=arch, selections=helpers,
                                      before=measure(baseline, arch, opt, clang, objdump),
-                                     after=measure(revised, arch, opt, clang, objdump)))
+                                     after=measure(revised, arch, opt, clang, objdump),
+                                     direct=measure(direct, arch, opt, clang, objdump)))
     assert counts == {"admitted": 80, "refused": 2720, "establish_failed": 200}, counts
+    assert direct_counts == counts and invalid_offer_checks == 40
     assert len(rows) == 12
-    result = dict(comparisons=counts, total=sum(counts.values()), metrics=rows,
+    result = dict(comparisons=counts, direct_comparisons=direct_counts,
+                  invalid_offer_checks=invalid_offer_checks,
+                  total=sum(counts.values()) + sum(direct_counts.values()) + invalid_offer_checks,
+                  metrics=rows,
                   clang=run([clang, "--version"]),
-                  scope="test-only explicit offer; indirect dispatch scaffolding; no timing")
+                  scope="test-only explicit offer; indirect versus direct guard; no timing")
     (root / "results.json").write_text(json.dumps(result, indent=2))
-    print(json.dumps(dict(comparisons=counts, total=sum(counts.values()), rows=len(rows))))
+    print(json.dumps(dict(comparisons=counts, direct_comparisons=direct_counts,
+                          invalid_offer_checks=invalid_offer_checks,
+                          total=result["total"], rows=len(rows))))
     _ = library
 
 
