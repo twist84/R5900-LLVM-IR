@@ -113,3 +113,22 @@ Local isolated LLVM kernels compiled using Clang 17.0.0 (Swift LLVM 10999b6d034f
 Promote only PCPYH candidate: target-neutral constant shuffle, existing packed GPR setter, same two independent banks, aliases and zero suppression. Pixel alternatives have equal static counts and sizes, so retain existing production implementations. Results are isolated compiled kernel metrics, not production guest code or retail timing.
 
 Add PCPYH to existing extended MMI fixture and independent reference; the pinned pre-change core builds with the identical candidate fixture driver copied into its detached worktree (only test source overlay, no baseline production source modified). Existing fixture source and test remain compatible with both cores. Matched qualification covers 514 patterns (zero/all ones, all single-bit and single-cleared-bit inputs, 256 random), three instructions, four destination modes, two emitter optimisation levels = 12,336 planned full exposed state comparisons; 24 production objects for ordinary destinations, generic/v3 O0/O3, original and candidate. Reuse existing native-pmfhl artifact and baseline build. Hosted production evidence pending; reject PCPYH if no benefit in production. No ABI/policy/scheduler/parent change. Next A6.14 acceptance review of the actual matched artifacts; avoid further speculative MMI lowering unless measurements justify it.
+
+## A6.14.8 — Interim production acceptance, PCPYH pending
+
+Reviewed actual native-pmfhl artifacts 16440827542 (run 48620306276, published 7bbee3d922adc57861548a6ca5799856e8a65421) and 16444615307 (run 48621953089, published b03d3d98376548dcd1109acbfc23b3ca131461a5). Archive SHA256 matched GitHub metadata (79ea100c5d2113fb412e34bb49f1f7dc04f64877c1bf47eb56bc949bf8d4ae3a and f5aa2069e88203ffba8fd19775b0440ff21da00a0958b473d2391b00efcf9831); both CRC checks passed. All 32 and 48 recorded IR SHA256 values and corresponding ELF object headers verified. First run completed 9/9 jobs; latest build steps 12–14 (MMI tests, matched qualification, artifact upload) completed successfully while the overall workflow remains in progress. Raw latest build log download returned 404 BlobNotFound during the active run; PMFHL 8,512 and variable shift 62,880 counts are derived from the successfully completed test invocations and source loop bounds, not independently read from log text. PLZCW results.json explicitly reports passed, 380 patterns, 3,040 matched comparisons. Compiler Clang 21.1.8, disassembler LLVM 22.1.2 (PMFHL).
+
+Latest production guest-symbol metrics (baseline -> candidate, instructions/bytes):
+
+| Family | Generic O0 | Generic O3 | v3 O0 | v3 O3 |
+| --- | --- | --- | --- | --- |
+| LW | 59/289 -> 60/293 | 106/473 -> 106/473 | 60/294 -> 60/295 | 108/487 -> 105/475 |
+| UW | 59/289 -> 61/299 | 106/473 -> 106/473 | 60/294 -> 60/295 | 108/486 -> 105/475 |
+| LH | 79/365 -> 65/317 | 116/522 -> 112/508 | 73/349 -> 63/311 | 110/501 -> 108/487 |
+| SH | 145/624 -> 61/297 | 166/769 -> 107/483 | 142/614 -> 60/294 | 126/589 -> 106/479 |
+| SLW control | 81/407 -> 81/407 | 124/554 -> 124/554 | 81/407 -> 81/407 | 111/515 -> 111/515 |
+| PLZCW | 70/293 -> 69/279 | 119/499 -> 115/487 | 64/269 -> 65/271 | 116/487 -> 114/485 |
+
+Accept LH/SH and PLZCW on matched static production evidence; retain LW/UW on v3 O3 improvement and generic O3 equality, explicitly accepting minor O0 increases (LW/UW and PLZCW v3). This is a development code-size decision, not a claim of runtime speedup. Calls unchanged (four in each guest symbol); stack-reference instructions unchanged at O3 for all six families, and SH O0 drops from 33 to 21 on both targets. SLW unchanged as expected. Earlier PMFHL artifact agrees with all latest shared measurement counts. No target-specific dispatch, residency, default policy, ABI, scheduler or parent change. No throughput measurement.
+
+PCPYH remains unpublished in parent commit 87e1d9a8513d2f5dc2269c1fa047782ff8641ec0; PEXT5/PPAC5 remain unchanged. Do not claim final A6.14 acceptance or remove the pinned baseline CI until the next published artifact qualifies PCPYH and pixel controls, including 12,336 matched comparisons and 24 native objects. Review the latest workflow conclusion before publication. After that evidence, close A6.14 (revert only an unprofitable candidate if necessary) and remove temporary duplicate-build wiring while retaining independent production regressions. Proceed to A6.15 named opt-in host-native FP policy only after this boundary. No new implementation or test execution in this interim documentation batch.
