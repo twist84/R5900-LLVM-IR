@@ -255,61 +255,43 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
 
         if (sa == 3 || sa == 4) // PMFHL.LH / PMFHL.SH
         {
-            std::string vector = "undef";
-            for (uint32_t lane = 0; lane < 8; ++lane)
+            // Each bank contributes LO word 0/1, then HI word 0/1.
+            // Narrow the eight signed words in two 128-bit groups.
+            std::string narrowed[2];
+            for (uint32_t bank = 0u; bank < 2u; ++bank)
             {
-                const uint32_t bank = lane / 4;
-                const uint32_t word = lane % 4;
-                const std::string& source = halves[bank][word / 2];
-                std::string source_word = source;
-                if ((word & 1u) != 0)
+                std::string words = build4i32(halves[bank][0], halves[bank][1]);
+                if (sa == 4)
                 {
-                    const std::string shifted = newtemp();
-                    m_out += "  " + shifted + " = lshr i64 " + source + ", 32\n";
-                    source_word = shifted;
-                }
-
-                std::string value;
-                if (sa == 3)
-                {
-                    value = newtemp();
-                    m_out += "  " + value + " = trunc i64 " + source_word +
-                             " to i16\n";
-                }
-                else
-                {
-                    // PMFHL.SH saturates each signed 32-bit source word
-                    // independently, without touching any HI/LO field.
-                    const std::string word32 = newtemp();
-                    const std::string word64 = newtemp();
+                    // Signed 32-bit comparisons suffice; the original
+                    // sign-extension to i64 cannot change the clamp.
                     const std::string too_high = newtemp();
+                    const std::string upper = newtemp();
                     const std::string too_low = newtemp();
-                    const std::string high_clamp = newtemp();
-                    const std::string low_clamp = newtemp();
-                    value = newtemp();
-                    m_out += "  " + word32 + " = trunc i64 " +
-                             source_word + " to i32\n";
-                    m_out += "  " + word64 + " = sext i32 " + word32 +
-                             " to i64\n";
-                    m_out += "  " + too_high + " = icmp sgt i64 " +
-                             word64 + ", 32767\n";
-                    m_out += "  " + too_low + " = icmp slt i64 " +
-                             word64 + ", -32768\n";
-                    m_out += "  " + high_clamp + " = select i1 " +
-                             too_high + ", i64 32767, i64 " + word64 + "\n";
-                    m_out += "  " + low_clamp + " = select i1 " +
-                             too_low + ", i64 -32768, i64 " + high_clamp + "\n";
-                    m_out += "  " + value + " = trunc i64 " + low_clamp +
-                             " to i16\n";
+                    const std::string lower = newtemp();
+                    const std::string maximum =
+                        "<i32 32767, i32 32767, i32 32767, i32 32767>";
+                    const std::string minimum =
+                        "<i32 -32768, i32 -32768, i32 -32768, i32 -32768>";
+                    m_out += "  " + too_high + " = icmp sgt <4 x i32> " +
+                             words + ", " + maximum + "\n";
+                    m_out += "  " + upper + " = select <4 x i1> " + too_high +
+                             ", <4 x i32> " + maximum + ", <4 x i32> " + words + "\n";
+                    m_out += "  " + too_low + " = icmp slt <4 x i32> " +
+                             upper + ", " + minimum + "\n";
+                    m_out += "  " + lower + " = select <4 x i1> " + too_low +
+                             ", <4 x i32> " + minimum + ", <4 x i32> " + upper + "\n";
+                    words = lower;
                 }
-
-                const std::string next = newtemp();
-                m_out += "  " + next + " = insertelement <8 x i16> " +
-                         vector + ", i16 " + value + ", i32 " +
-                         std::to_string(lane) + "\n";
-                vector = next;
+                narrowed[bank] = newtemp();
+                m_out += "  " + narrowed[bank] + " = trunc <4 x i32> " +
+                         words + " to <4 x i16>\n";
             }
-            store_vec8i16(vector);
+            const std::string result = newtemp();
+            m_out += "  " + result + " = shufflevector <4 x i16> " + narrowed[0] +
+                     ", <4 x i16> " + narrowed[1] +
+                     ", <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>\n";
+            store_vec8i16(result);
             return;
         }
     }
