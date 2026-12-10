@@ -1045,3 +1045,36 @@ The isolated wrapper explicitly inlines the operation helper for a
 matched comparison; these are not measured retail gains or full
 production-module code-size results. Hosted fixture qualification
 is still required. MAC/STATUS reduction is a separate next batch.
+
+### A6.13b.2 — VU0 packed MAC and STATUS
+
+Pack the four active Z/S/U/O predicate groups into one i16, then
+merge the old MAC high bits and selected outer-product W group.
+Unselected W is cleared; only the newly calculated overflow nibble
+can update the ACC latch. STATUS is reduced from the merged MAC,
+preserving prior I/D and sticky flags, including intermediate product
+events. Synchronization, output writeback order, and VI16/VI17 mirroring
+are unchanged. No dead-flag assumption or arithmetic policy/ABI change.
+
+Local Clang 17 qualification compiled matched standalone wrappers of
+the prior and revised flag reduction sequences. Each implementation
+passed 81,920 independent integer-oracle cases per target and optimization
+level (655,360 comparisons total). The corpus exhausts all 65,536 new
+MAC words and covers every destination mask, outer W selection,
+ACC/non-ACC destination, old MAC/latch/status and product events.
+
+| Target | Optimization | Host instructions | Function symbol bytes |
+| --- | --- | ---: | ---: |
+| x86-64 | O0 | 174 -> 168 | 654 -> 650 |
+| x86-64 | O3 | 164 -> 151 | 613 -> 592 |
+| x86-64-v3 | O0 | 170 -> 153 | 649 -> 592 |
+| x86-64-v3 | O3 | 134 -> 129 | 546 -> 513 |
+
+These are isolated wrapper measurements (GNU objdump instruction counts,
+nm symbol sizes), not retail or complete generated guest module reductions.
+Hosted qualification extracts the actual helper closure from the production
+VMUL module and checks the same oracle at O0/O3 on both x86 targets
+(v3 execution only when supported); retain the emitted object metrics
+for the closure and 12 actual guest modules, including both outer
+product forms, empty/single/full masks and an ACC chain. Fresh full
+production emitter build and integration qualification remain pending.
