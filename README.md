@@ -851,3 +851,21 @@ integer oracle across limits, wraparound and mixed/random operands,
 requires packed multiplication, and retains complete assembly metrics.
 Standalone candidate only; no new hardware accuracy or throughput
 claim, production selection or ABI changes. Word MAC remains separate.
+
+### A6.8c — Exact packed word multiply/accumulate candidates
+
+Compare two-lane signed/unsigned widening products for PMULTW,
+PMULTUW, PMADDW, PMADDUW and PMSUBW. Select even GPR words, combine
+the low words of LO0/HI0 and LO1/HI1 into two wrapping accumulators,
+and sign extend each resulting HI/LO word even for unsigned products.
+The full 128-bit destination contains the two complete 64-bit results.
+The candidate uses little-endian lane packing, as in the x86-64
+comparison; no change to the guest layout or existing division path.
+
+Qualification compares a scalar transcription of the current emitter
+and an independent integer oracle, including arbitrary prior upper
+bank words, ignored odd GPR words, sign boundaries and wraparound.
+Record packed widening multiplication selection and full object metrics
+rather than assume every compiler chooses the same instructions.
+Standalone candidate only; no production selection or claim of improved
+hardware accuracy or runtime throughput.

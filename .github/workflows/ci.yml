@@ -158,6 +158,9 @@ jobs:
       - name: Compare exact packed MMI halfword MAC
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_mmi_half_mac.py --codegen fmac-codegen --output native-mmi-half-mac
+      - name: Compare exact packed MMI word MAC
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_mmi_word_mac.py --codegen fmac-codegen --output native-mmi-word-mac
       - name: Compare native VU fixed-point conversions
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
@@ -183,6 +186,7 @@ jobs:
             vu-simd/
             native-mmi/
             native-mmi-half-mac/
+            native-mmi-word-mac/
             native-fma/
             fused-mac-guard/
             native-timing/
