@@ -729,3 +729,19 @@ The existing non-fused MAC admission remains unchanged.
 This is experimental production selection, not a measured speedup.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
+
+### A6.3a — Fused MAC with pre-product cancellation admission
+
+A standalone scalar/packed candidate uses explicit LLVM FMA intrinsics
+and the V5 exponent/latch admission domain. The product exponent can
+be either the biased sum or that sum plus one. Reject opposite-sign
+cancellation within one exponent step of either possible exponent,
+without executing a separate preliminary floating-point multiply.
+Zero products use exponent zero for this test. Subtraction flips the
+multiplicand sign. Refusals use the existing V5 non-fused guard.
+
+The compiled comparison measures complete-function codegen and
+admission against V5, tests exact refusal/latch behaviour, and bounds
+admitted numerical changes. Hardware FMA evidence uses x86-64-v3;
+production policy selection and host feature/fallback design are
+deferred pending measurements. No existing policy identity changes.
