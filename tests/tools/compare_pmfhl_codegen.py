@@ -33,7 +33,7 @@ def main():
     report = dict(clang=run([clang, "--version"]),
                   objdump=run([objdump, "--version"]), rows=[])
     for label, fixture in (("baseline", args.baseline), ("candidate", args.candidate)):
-        for mode, opt in itertools.product(("pmfhl_lw", "pmfhl_uw", "pmfhl_lh", "pmfhl_sh"), (0, 3)):
+        for mode, opt in itertools.product(("pmfhl_lw", "pmfhl_uw", "pmfhl_slw", "pmfhl_lh", "pmfhl_sh"), (0, 3)):
             stem = out / f"{label}-{mode}-O{opt}"
             ir = stem.with_suffix(".ll")
             run([fixture.resolve(), ir, mode, str(opt)])
@@ -46,7 +46,7 @@ def main():
                     if not any("shufflevector <4 x i32>" in line and line.endswith(mask)
                                for line in guest.splitlines()):
                         raise RuntimeError("candidate packed word selection missing")
-                else:
+                elif mode in ("pmfhl_lh", "pmfhl_sh"):
                     if guest.count("trunc <4 x i32>") != 2 or "to <4 x i16>" not in guest:
                         raise RuntimeError("candidate packed narrowing missing")
                     if mode == "pmfhl_sh" and ("icmp sgt <4 x i32>" not in guest or
@@ -66,7 +66,7 @@ def main():
                     ir_sha256=hashlib.sha256(raw).hexdigest(),
                     whole_object=object_metrics(assembly, sections),
                     guest=guest_metrics(assembly, symbols)))
-    if len(report["rows"]) != 32:
+    if len(report["rows"]) != 40:
         raise RuntimeError("incomplete matched codegen")
     report["status"] = "measured"
     (out / "results.json").write_text(json.dumps(report, indent=2))

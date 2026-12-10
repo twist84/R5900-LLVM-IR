@@ -215,6 +215,20 @@ def main():
         banks = [pack(words[lane:lane + 2], 32) for lane in range(0, 8, 2)]
         source = pack(words[::2], 32)
         patterns.append((*banks, source))
+    # SLW reconstructs signed i64 from the low words of LO and HI.
+    # Exercise both sides of each signed i32 limit and the i64 extremes.
+    # Distinct high halfword sentinels must be ignored by reconstruction.
+    slw_values = (0, 1, -1, -2147483649, -2147483648, -2147483647,
+                  2147483646, 2147483647, 2147483648, 2147483649,
+                  -(1 << 63), (1 << 63) - 1)
+    for left in slw_values:
+        for right in slw_values:
+            lo0 = (left & MASK32) | (0xA5A55A5A << 32)
+            hi0 = ((left >> 32) & MASK32) | (0x13579BDF << 32)
+            lo1 = (right & MASK32) | (0x2468ACE0 << 32)
+            hi1 = ((right >> 32) & MASK32) | (0x5A5AA5A5 << 32)
+            source = pack([left, left >> 32, right, right >> 32], 32)
+            patterns.append((lo0, hi0, lo1, hi1, source))
     patterns.extend(
         (rng.getrandbits(64), rng.getrandbits(64),
          rng.getrandbits(64), rng.getrandbits(64),
