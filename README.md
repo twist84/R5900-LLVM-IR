@@ -1395,3 +1395,11 @@ original helper fingerprint; outlined modules have different direct
 call inventories and must be re-inventoried before that experiment.
 No full emitter or real bus build was run locally, and no hot-path
 latency, stack or retail improvement is yet established.
+
+### A6.13i.1 — Architectural state traffic inventory
+
+[Source inventory and residency qualification plan](docs/A6_13I_REGISTER_RESIDENCY.md).
+Existing COP1 write-through FPR/ACC tracking, VU0 post-sync operand reuse,
+and VU1 partial-vector pilot are retained. First audit observer mutation
+and SSA validity before extending FCSR tracking. No production lowering,
+policy or native admission change is selected by this inventory.
