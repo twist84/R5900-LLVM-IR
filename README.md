@@ -980,3 +980,15 @@ A dependent CI job verifies identical capture identity and file hashes,
 then exercises all 36 loader/library combinations (six positive, thirty
 negative) without rewriting the libraries' metadata. The existing
 synthetic obsolete-ABI checks continue to cover retired values.
+
+### A6.11c.3 — Matched combined acceptance
+
+Retain five actual generated modules per policy, including the previously
+unmatched P fixture. Recompile them on the same CI runner/compiler at
+O0/O3 for baseline x86-64 and x86-64-v3; retain per-module object bytes,
+assembly, instruction counts, compiler versions and source hashes, with
+matched aggregate CSV and JSON. Require all 48 P/Q execution records and
+the 36 actual cross-policy admission checks. Code-size changes are
+reported rather than treated as retail throughput; no automatic policy
+promotion. These measurements do not substitute for ps2autotests,
+parent cache/target admission or matched retail replay acceptance.

@@ -171,7 +171,7 @@ def main():
         # These names are reserved for the opt-in helpers. Strict still
         # contains the original integer operations and public helper names.
         paths = [ee]
-        for mode in ("conversions", "acc", "q"):
+        for mode in ("conversions", "acc", "q", "p"):
             path = out / ("vu1-" + mode + ".ll")
             (out / ("vu1-" + mode + "-state.txt")).write_text(
                 run([args.vu.resolve(), path, mode]))
@@ -210,7 +210,7 @@ def main():
     if any((marker in text) != args.estimate for marker in estimate_markers):
         raise RuntimeError("unexpected estimate policy in EE")
     compile_module(clang, flags, ee)
-    for mode in ("conversions", "acc", "q"):
+    for mode in ("conversions", "acc", "q", "p"):
         path = out / ("vu1-" + mode + ".ll")
         (out / ("vu1-" + mode + "-state.txt")).write_text(
             run([args.vu.resolve(), path, mode]))

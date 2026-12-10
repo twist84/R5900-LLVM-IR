@@ -90,6 +90,10 @@ jobs:
           name: strict-combined-arithmetic
           path: strict-combined-arithmetic/
           if-no-files-found: warn
+      - name: Retain matching strict combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-strict/combined
+          cp strict-combined-arithmetic/combined-ee.ll strict-combined-arithmetic/vu1-{conversions,acc,q,p}.ll strict-combined-arithmetic/pipeline-results.json vu1-policy-strict/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-strict
@@ -226,6 +230,10 @@ jobs:
             native-conversion/
             combined-arithmetic/
           if-no-files-found: error
+      - name: Retain matching v5 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v5/combined
+          cp combined-arithmetic/combined-ee.ll combined-arithmetic/vu1-{conversions,acc,q,p}.ll combined-arithmetic/pipeline-results.json vu1-policy-v5/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-v5
@@ -262,6 +270,10 @@ jobs:
           name: aggressive-combined
           path: aggressive-combined/
           if-no-files-found: error
+      - name: Retain matching v6 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v6/combined
+          cp aggressive-combined/combined-ee.ll aggressive-combined/vu1-{conversions,acc,q,p}.ll aggressive-combined/pipeline-results.json vu1-policy-v6/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-v6
@@ -302,6 +314,10 @@ jobs:
             mixed-add-combined/
             fused-production/
           if-no-files-found: error
+      - name: Retain matching v7 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v7/combined
+          cp mixed-add-combined/combined-ee.ll mixed-add-combined/vu1-{conversions,acc,q,p}.ll mixed-add-combined/pipeline-results.json vu1-policy-v7/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-v7
@@ -342,6 +358,10 @@ jobs:
             estimate-combined/
             estimate-production/
           if-no-files-found: error
+      - name: Retain matching v8 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v8/combined
+          cp estimate-combined/combined-ee.ll estimate-combined/vu1-{conversions,acc,q,p}.ll estimate-combined/pipeline-results.json vu1-policy-v8/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-v8
@@ -382,6 +402,10 @@ jobs:
             efu-combined/
             efu-production/
           if-no-files-found: error
+      - name: Retain matching v9 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v9/combined
+          cp efu-combined/combined-ee.ll efu-combined/vu1-{conversions,acc,q,p}.ll efu-combined/pipeline-results.json vu1-policy-v9/combined/
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-policy-v9
@@ -399,10 +423,14 @@ jobs:
           path: policy-artifacts
       - name: Verify independently compiled cross-policy VU1 admission
         run: python3 tests/tools/test_vu1_cross_policy.py --artifacts policy-artifacts --output cross-policy-results.json
+      - name: Measure matching production modules and consolidate acceptance
+        run: python3 tests/tools/qualify_combined_acceptance.py --artifacts policy-artifacts --admission cross-policy-results.json --output combined-acceptance
       - uses: actions/upload-artifact@v4
         with:
           name: vu1-cross-policy-results
-          path: cross-policy-results.json
+          path: |
+            cross-policy-results.json
+            combined-acceptance/
           if-no-files-found: error
 
   elf-symbol-strides:
