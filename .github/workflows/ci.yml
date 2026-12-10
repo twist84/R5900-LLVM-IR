@@ -197,6 +197,8 @@ jobs:
           .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
       - name: Qualify existing VU1 register residency pilot
         run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_residency.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/residency
+      - name: Qualify emitted VU1 MAC liveness
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_mac_liveness.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/mac-liveness
       - name: Qualify restricted native VU0 IALU lowering prototype
         run: |
           cmake --build build --target ee_vu0_ialu_ir_fixture --parallel 2 -- -k 0

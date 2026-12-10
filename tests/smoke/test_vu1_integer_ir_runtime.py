@@ -242,9 +242,14 @@ def main():
         cases = ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
                  "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache",
                  "branches-dead-mac", "branches-defer-mac")
+        # Keep explicit qualification variants separate from the default
+        # suite so routine differential runs do not multiply their work.
+        mac_cases = ("normal", "direct-branches", "acc-branches", "flags",
+                     "mac-history", "q", "p")
+        extra_cases = ("mac-history",) + tuple(case + "-dead-mac" for case in mac_cases)
         selected = (("q", "q-readiness", "p", "p-readiness") if args.pipeline_policy
                     else args.cases or cases)
-        assert all(case in cases for case in selected)
+        assert all(case in cases + extra_cases for case in selected)
         for case in selected:
             path = pathlib.Path(directory) / f"{case}.ll"
             dead_mac = case.endswith("-dead-mac")

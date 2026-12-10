@@ -266,7 +266,8 @@ int main(int argc, char** argv)
         append(k_nop, accumulator(0x2eu, 21u, 22u, 1u));
         append(k_nop, upper(0x2eu, 25u, 21u, 22u, 1u));
     }
-    const bool flag_case = std::strcmp(argv[2], "flags") == 0;
+    const bool history_case = std::strcmp(argv[2], "mac-history") == 0;
+    const bool flag_case = history_case || std::strcmp(argv[2], "flags") == 0;
     if (flag_case)
     {
         const auto lower_flag = [](uint32_t major, uint32_t it, uint32_t is, uint32_t imm)
@@ -313,6 +314,33 @@ int main(int argc, char** argv)
         append(k_nop);
         append(integer(0x32u, 7u, 15u, 15u));
         append(k_nop);
+        if (history_case)
+        {
+            // Compare seven and eight later publications before a real
+            // historical reader. Mix scalar/zero/partial/full masks and
+            // cross-product effective XYZ masks. Keep every VI observation.
+            for (const uint32_t count : {7u, 8u, 12u})
+            {
+                append(lower_flag(0x15u, 0u, 0u, 0u));
+                append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+                for (uint32_t j = 0u; j < count; ++j)
+                {
+                    constexpr uint32_t masks[]{0u, 1u, 10u, 15u};
+                    append(k_nop, upper(j % 4u == 3u ? 0x2eu : 0x28u,
+                        24u, 21u, 22u, masks[j % 4u]));
+                }
+                append(lower_flag(0x1bu, 7u, 2u, 0u)); save(7u);
+                append(lower_flag(0x16u, 7u, 0u, 0xfffu)); save(7u);
+                append(lower_flag(0x1cu, 6u, 0u, 0u)); save(6u);
+            }
+            // FSSET consumes live MAC, including when paired with FMAC.
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+            append(lower_flag(0x15u, 0u, 0u, 0xac0u),
+                upper(0x29u, 25u, 21u, 22u, 15u));
+            append(lower_flag(0x1au, 7u, 2u, 0u)); save(7u);
+            append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+        }
     }
     const bool q_case = std::strcmp(argv[2], "q") == 0;
     if (q_case)
