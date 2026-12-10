@@ -837,3 +837,17 @@ integer reference. Exhaust all 65536 halfword inputs, add directed
 word limits and random vectors, and require exact bits and native
 packed instruction emission. No production change or claimed
 speedup pending evidence.
+
+### A6.8b — Exact packed halfword multiply/accumulate candidates
+
+The current MMI2 emitter extracts, sign extends and multiplies each
+halfword independently. Compare packed signed 16-to-32 products,
+wrapping eight-lane accumulation, and even/odd shuffles for PMADDH,
+PMSUBH, PHMADH, PHMSBH and PMULTH. Preserve all eight accumulator
+words, including the current deterministic model of undocumented
+PHMADH/PHMSBH odd words, and the four even destination words.
+Qualification compares the existing scalar sequence and an independent
+integer oracle across limits, wraparound and mixed/random operands,
+requires packed multiplication, and retains complete assembly metrics.
+Standalone candidate only; no new hardware accuracy or throughput
+claim, production selection or ABI changes. Word MAC remains separate.
