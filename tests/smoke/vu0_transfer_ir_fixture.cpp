@@ -153,6 +153,27 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         return true;
     }
 
+    if (mode.rfind("quad_cold_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 16u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 16u + static_cast<size_t>(consumed) ||
+            (count != 1u && count != 2u && count != 4u && count != 8u && count != 16u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            // SQ r8, offset(r9); alternate with aligned SQC2 VF6.
+            const uint32_t opcode = (i & 1u) != 0u ? 0x3eu : 0x1fu;
+            const uint32_t source = (i & 1u) != 0u ? 6u : 8u;
+            words.push_back((opcode << 26u) | (9u << 21u) | (source << 16u) |
+                            (i * 16u));
+        }
+        return true;
+    }
+
     // The same real LLVM builder emits quadword VU0 memory transfers.
     // Use them to check alignment faults and immutable VF00 end-to-end.
     if (mode.rfind("lqc2_vf", 0u) == 0u ||

@@ -165,6 +165,15 @@ jobs:
           name: native-vu0-cold-exit
           path: native-vu0-cold-exit/
           if-no-files-found: warn
+      - name: Verify repeated quadword fallback outlining
+        id: native-quadword-outline
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_quadword_outline.py --fixture build/ee_vu0_transfer_ir_fixture --output native-quadword-outline
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-quadword-outline.outcome == 'success' || steps.native-quadword-outline.outcome == 'failure') }}
+        with:
+          name: native-quadword-outline
+          path: native-quadword-outline/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

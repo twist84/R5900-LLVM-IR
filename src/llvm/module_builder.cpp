@@ -528,8 +528,24 @@ void module_builder::end_function()
                      "  %quadword_read_slot = alloca { i64, i64 }, align 16\n");
         m_out += "\ndeclare void @ee_mem_read128_guest(ptr, i32, ptr)\n";
     }
-    if (m_out.find("call void @ee_store_quadword(", m_quadword_entry_offset) != std::string::npos)
+    const std::string quadword_call = "call void @ee_store_quadword(";
+    const auto first_quadword = m_out.find(quadword_call, m_quadword_entry_offset);
+    if (first_quadword != std::string::npos)
     {
+        // Do not assume the fallback is rare when direct RAM is disabled.
+        // Outline repeated sites only. Keep the original helper definition
+        // unchanged for the exact-body cross-module sharing experiment.
+        const bool outline = m_out.find(quadword_call, first_quadword + quadword_call.size()) !=
+                             std::string::npos;
+        if (outline)
+        {
+            const std::string replacement = "call void @ee_store_quadword_outlined(";
+            for (auto pos = first_quadword; pos != std::string::npos;
+                 pos = m_out.find(quadword_call, pos + replacement.size()))
+            {
+                m_out.replace(pos, quadword_call.size(), replacement);
+            }
+        }
         // The caller has already tried the fused RAM path. Preserve
         // trace/write interleaving for scalar fallback, but keep a
         // hardware FIFO quadword indivisible (both traces precede its write).
@@ -561,6 +577,16 @@ done:
   ret void
 }
 )IR";
+        if (outline)
+        {
+            m_out += R"IR(
+define internal void @ee_store_quadword_outlined(ptr %rt, i32 %pc, i32 %op, i32 %effective, i32 %affected, i64 %lo, i64 %hi, i64 %base, i64 %sp, i64 %fp, i64 %ra) noinline {
+entry:
+  call void @ee_store_quadword(ptr %rt, i32 %pc, i32 %op, i32 %effective, i32 %affected, i64 %lo, i64 %hi, i64 %base, i64 %sp, i64 %fp, i64 %ra)
+  ret void
+}
+)IR";
+        }
     }
 }
 } // namespace llvm

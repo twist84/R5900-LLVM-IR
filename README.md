@@ -1350,3 +1350,48 @@ objects and disassembly for both x86 targets. Full production
 emitter qualification and measured retail hot/cold footprint
 remain outstanding. Next evaluate diagnostic and memory fallback
 outlining independently; do not promote code-size regressions.
+
+### A6.13h.2 — Repeated quadword store fallback outlining
+
+SQ/SQC2 modules with two or more emitted fallback call sites use
+one internal noinline forwarding wrapper. The original
+ee_store_quadword definition and its guard remain byte-for-byte
+unchanged; a single-site module retains the original direct call.
+The fused RAM probe, direct RAM guard, source SSA context and
+fallback ordering are unchanged. Both FIFO trace observations
+precede the single FIFO write; ordinary scalar fallback retains
+trace/write interleaving and reloads the trace flag for each lane.
+No new runtime import, guest ABI or policy change.
+
+Local matched C reproductions of the guard/fused-probe/fallback
+sequence used a miniature runtime and deterministic mock bus.
+Clang 17 compiled 60 objects and corresponding shared libraries
+(1/2/4/8/16 sites, O0/O3, both x86 targets, always_inline,
+noinline and noinline+cold). 3,200 candidate-versus-inline
+comparisons passed, comparing RAM and bus bytes, ordered callback
+records and trace-flag mutation. These are C wrapper measurements,
+not the actual emitted LLVM modules. Selected noinline O3 totals
+for guest and local helper defined symbol bytes:
+
+| Sites | x86-64 inline -> outlined | x86-64-v3 inline -> outlined |
+| --- | ---: | ---: |
+| 2 | 1021 -> 749 | 1021 -> 739 |
+| 4 | 2050 -> 1111 | 2050 -> 1091 |
+| 8 | 4190 -> 1874 | 4190 -> 1810 |
+| 16 | 8518 -> 3479 | 8518 -> 3351 |
+
+O0 16-site combined bytes: 27623 -> 6372 on both targets.
+The cold attribute was not selected: fallback frequency depends on
+the installed descriptors, and larger chains had worse O3 code size
+with that hint. Do not infer retail throughput from these totals.
+
+CI adds five real SQ/SQC2 chain fixtures, reconstructs the original
+inline call form, and plans 400 differential comparisons across
+O0/O3, including direct RAM, exact/short span, fused probe, FIFO,
+scalar trace order, flag mutation and null runtime. Retain both
+emitted IR variants and object/disassembly metrics for both targets.
+The optional exact-body cross-module sharing experiment retains the
+original helper fingerprint; outlined modules have different direct
+call inventories and must be re-inventoried before that experiment.
+No full emitter or real bus build was run locally, and no hot-path
+latency, stack or retail improvement is yet established.
