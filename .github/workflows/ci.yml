@@ -146,6 +146,9 @@ jobs:
       - name: Compare native simple EFU arithmetic
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_efu.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu
+      - name: Compare native EFU polynomial arithmetic
+        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_efu_poly.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu-poly
       - name: Compare native VU fixed-point conversions
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
@@ -167,6 +170,7 @@ jobs:
             native-root/
             estimate-div/
             native-efu/
+            native-efu-poly/
             native-fma/
             fused-mac-guard/
             native-timing/

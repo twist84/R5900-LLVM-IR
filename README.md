@@ -793,3 +793,16 @@ a V5 build. Compare sign, zero, up to 16 encoding steps on admitted
 results, exact model latency, admission and assembly. No production
 emitter, callback ABI, WAITP, MFP or P readiness changes. The five
 polynomial operations remain untouched. No measured throughput claim.
+
+### A6.6b — Bounded native EFU polynomial arithmetic
+
+Development-only ESIN, EEXP and EATAN/xy/xz candidates preserve the
+current coefficient words and polynomial evaluation grouping, but
+replace integer arithmetic with explicit binary32 multiply/add/divide.
+ESIN/EEXP admit magnitudes 0.125..1; arctangent admits positive
+inputs 0.125..<8 and reduced magnitudes 0.125..0.5. All other domains
+return refusal, notably the known EATAN cancellation at -1. No
+contraction, global fast math, scheduling or ABI change. Compare all
+five operations against the runtime EFU probe for exact model latency,
+admission, sign and zero, with a provisional 32-encoding-step ceiling.
+No production selection or performance claim pending compiled evidence.
