@@ -869,3 +869,23 @@ Record packed widening multiplication selection and full object metrics
 rather than assume every compiler chooses the same instructions.
 Standalone candidate only; no production selection or claim of improved
 hardware accuracy or runtime throughput.
+
+### A6.9a — Exact MAC/STATUS flag reduction
+
+The VU1 emitter already has opt-in deferred/dead MAC packing and a
+conservative CFG liveness plan. Do not widen that proof here. Compare
+a single concatenated predicate packing for live MAC, a multiply-based
+nibble compression for STATUS, and direct active-group reductions when
+MAC is independently proven dead. Preserve masked lane behavior,
+the old STATUS mask (0xff0), intermediate product sticky events,
+and current-to-sticky propagation. The dead variant returns a zero
+placeholder, not an architectural MAC write. History timestamps,
+readiness, accumulator overflow latch and callback observations are
+outside the candidate and remain unchanged.
+
+Qualification uses a scalar transcription and independent integer
+oracle, exhaustive 65536 predicate combinations at full mask, plus
+every destination mask with random/edge operands and prior STATUS.
+Retain complete object metrics for live/dead variants. Standalone
+only, little-endian x86-64 comparison; no production policy selection
+or measured runtime claim.
