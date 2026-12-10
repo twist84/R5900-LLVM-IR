@@ -210,6 +210,21 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
     {
         return vu_macro(0x3cu | (op & 3u), mask, fs, ft, op >> 2u);
     };
+    // Exact comparison fixture: encode a single raw COP2 macro word.
+    // The decoder and production emitter still validate the instruction.
+    if (mode.rfind("ir_vcmp_", 0u) == 0u)
+    {
+        unsigned int word = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 8u, "%8x%n", &word, &consumed) != 1 ||
+            consumed != 8 || mode.size() != 16u ||
+            (word >> 25u) != (0x4au >> 1u))
+        {
+            return false;
+        }
+        words = {static_cast<uint32_t>(word)};
+        return true;
+    }
     if (mode == "ir_arithmetic_combined")
     {
         const auto cop1 = [](uint32_t op, uint32_t fd)

@@ -83,6 +83,15 @@ jobs:
           name: qfsrv-compare-production
           path: qfsrv-compare-production/
           if-no-files-found: error
+      - name: Verify exact production VU0 SIMD comparisons
+        id: native-vu0-compare
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_compare.py --fixture build/ee_vu0_transfer_ir_fixture --output vu0-compare-production
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-vu0-compare.outcome == 'success' || steps.native-vu0-compare.outcome == 'failure') }}
+        with:
+          name: vu0-compare-production
+          path: vu0-compare-production/
+          if-no-files-found: error
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression

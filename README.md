@@ -997,9 +997,12 @@ parent cache/target admission or matched retail replay acceptance.
 
 QFSRV uses LLVM's modulo-width i128 right funnel shift: rt at count zero,
 otherwise the low 128 bits of the concatenation {rs,rt} shifted right.
-Only the used intrinsic is declared. C.EQ.S compares raw words after
-canonicalizing exponent-zero operands, since ordered-key conversion is
-bijective and unnecessary for equality. C.LT.S/C.LE.S retain the existing
+Only the used intrinsic is declared. C.EQ.S compares raw equality or a combined exponent-zero predicate,
+since ordered-key conversion is unnecessary for equality. Each repeated
+JIT comparison must reset the guest PC and exit reason: the earlier
+fixture accidentally returned via unknown-entry dispatch after its first
+instruction. The retained production IR passed 65,761 cases at each of
+O0 and O3 with the corrected fixture. C.LT.S/C.LE.S retain the existing
 ordering because isolated alternatives did not consistently reduce code
 size on both x86 targets. No arithmetic policy or ABI change.
 
@@ -1012,3 +1015,33 @@ comparisons: QFSRV 21 -> 12 instructions (65 -> 42 bytes); C.EQ.S
 18 -> 10 instructions (54 -> 30 bytes), both targets. Isolated equivalent
 IR passed 32,768 QFSRV and 65,636 equality comparisons; these are not
 full-emitter results or retail performance measurements.
+
+### A6.13b.1 — Shared exact VU0 SIMD comparisons
+
+VU0 MAX/MINI now uses the shared signed-order SIMD key and CLIP uses
+the shared unsigned-magnitude predicate packing. Mask and VF0 handling,
+source/broadcast selection, CLIP history, flag writeback, and sync
+boundaries remain in the existing VU0 templates. No policy or ABI change.
+
+The integer-oracle production fixture exercises 55 opcode/operand/mask
+shapes, each with 324 directed, 256 random and one failed-sync case at
+O0/O3 (63,910 planned executions). It checks complete VF and VU0 state,
+dispatch PC/exit, and callback observations, and retains actual emitted
+object metrics for vector MAX/MINI and CLIP on both x86 targets.
+
+Local qualification used the retained V8r1 combined EE IR from CI
+48580324842 with direct wrappers around the original and revised
+VU0 helper bodies, not a newly built production emitter. Both bodies
+passed 31,955 integer-oracle cases per optimization level, 127,820
+total comparisons. Clang 17 O3 fixed-operation wrapper measurements
+(including synchronization and architectural writeback):
+
+| Operation | x86-64 instructions / symbol bytes | x86-64-v3 instructions / symbol bytes |
+| --- | --- | --- |
+| MAX/MINI (each) | 44 / 178 -> 40 / 156 | 38 / 154 -> 36 / 138 |
+| CLIP | 67 / 270 -> 62 / 242 | 65 / 267 -> 62 / 249 |
+
+The isolated wrapper explicitly inlines the operation helper for a
+matched comparison; these are not measured retail gains or full
+production-module code-size results. Hosted fixture qualification
+is still required. MAC/STATUS reduction is a separate next batch.

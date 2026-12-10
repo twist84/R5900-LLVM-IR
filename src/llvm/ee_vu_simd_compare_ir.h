@@ -6,7 +6,7 @@ namespace llvm
     // Preserve every payload including exponent zero/255 and signed zero.
     // CLIP instead flushes exponent-zero magnitudes, ignores W in the
     // source and compares unsigned magnitudes to absolute destination W.
-    // Shared by the standalone comparison and production VU1 emitter.
+    // Shared by the standalone comparison and production VU0/VU1 emitters.
     inline constexpr char k_vu_simd_compare_ir[] = R"IR(
 define internal <4 x i32> @vu_signed_order4(<4 x i32> %x) alwaysinline {
   %sign = ashr <4 x i32> %x, <i32 31, i32 31, i32 31, i32 31>
