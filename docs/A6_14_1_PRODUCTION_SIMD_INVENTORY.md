@@ -1,0 +1,39 @@
+# A6.14.1 — Production SIMD lowering inventory
+
+Baseline: PR #22, d460bec8c6fe74d905300c9770379568a0bfc33b. Source inspection, not native codegen or retail performance qualification. A6.13j remains suspended pending workload evidence; rejected residency experiments and already qualified arithmetic families are not reopened.
+
+## Production source inventory
+
+Counts below are source lines containing literal LLVM operation spellings, not emitted instruction counts. A loop can emit many operations, a specialization can remove them, and LLVM can eliminate or combine them. No dynamic execution frequency is implied.
+
+| Source | extractelement | insertelement | shufflevector |
+| --- | ---: | ---: | ---: |
+| src/llvm/module_builder_mmi.cpp | 7 | 7 | 17 |
+| src/llvm/ee_vu0_macro_ir.h | 14 | 8 | 14 |
+| src/llvm/module_builder_memory.cpp | 2 | 2 | 0 |
+| src/runtime/ee_vu1_ir.cpp | 8 | 4 | 5 |
+
+| Production family / source | Current lowering | Disposition |
+| --- | --- | --- |
+| MMI logical, wrapping add/sub, signed/unsigned saturation, comparisons, min/max/abs, packed immediate shifts, interleave and permutation (module_builder_mmi.cpp:107–149, 850–1355) | Vector lane operations, saturation intrinsics, shuffle and select; some scalar half-pair logical operations. | Already substantially packed; no blanket rewrite. |
+| MMI PLZCW (153–179) | Extract two words, scalar sign normalization/ctlz/sub, zext and combine into low i64. | Candidate; generic x86-64 and v3 lack packed LZCNT, so do not assume a vector ctlz is faster. Preserve high 64 bits and zero register. |
+| MMI PMFHL/PMTHL (181–322 and following) | Four scalar i64 bank loads; LW/UW assemble four lanes; SLW reconstructs signed i64 pairs and clamps; LH/SH loop over eight words; SH widens each signed word to i64, clamps and truncates before insert. PMTHL performs partial bank writes. | First candidate: PMFHL.LH/SH shared packing; LW/UW, SLW and PMTHL retain baseline initially. |
+| MMI multiply/MAC/divide and HI/LO (approximately 330–680) | Packed arithmetic where supported, scalar bank extraction/insertion around side effects; divide requires special semantics. | Audit separately; preserve HI/LO layout and divide edge semantics, do not repeat qualified divide work. |
+| Packed GPR bridge (module_builder_mmi.cpp:20–104; module_builder_registers.cpp:193–251,343; module_builder_block.cpp:112; module_builder_instruction.cpp:463) | Two i64 halves with block-local vector cache keyed by SSA halves; extracts on packed result, bitcasts across widths, cache clears at boundaries. MMI emitter eagerly acquires both operands before decoding subfamily. | Record opportunities, not a new residency experiment. Check optimized output before touching cache/operand acquisition; retain scalar writes, zero register, barriers and alternate entry correctness. |
+| Quadword memory (module_builder_memory.cpp:375–460) | Direct vector load/store and vector phi on read; scalar halves at GPR/fallback bridge. Existing fallback, trace and ordered bus paths. | Do not reopen qualified outlining; avoid changes to fastmem or callbacks in this phase. |
+| COP2 macro arithmetic (ee_vu0_macro_ir.h:102–272, 343–344, 382–498, specialization from 598) | Packed VF/ACC loads, lane masks, broadcasts, result select, sticky reductions and scalar Q source extraction. | Distinguish required reductions and scalar Q from avoidable packing. Existing min/max/abs, flags and FP policies retained. COP2 sync elision belongs to A6.16, not this phase. |
+| VU1 (ee_vu1_ir.cpp:1176–1518,1576–1699,1792–1808,1926–2062) | Packed VF/ACC paths and optional backing cache; remaining lane arrays and mask/flag merges, including scalar fallback. | Candidate inventory only. No new residency or publication changes; mask merges and scalar flags require separate qualification. |
+
+## Selected first optimisation: PMFHL.LH/SH
+
+PMFHL reads LO0, HI0, LO1, HI1 in that order; each i64 supplies two little-endian i32 words. Current LH/SH emitter creates eight independent scalar results. SH performs per-lane trunc to i32, sext to i64, two signed comparisons, two selects and trunc to i16, plus insertion; LH directly truncates each selected word. These are emitter-source operations, not measured machine instructions.
+
+For A6.14.2, construct two <2 x i64> vectors in architectural bank order and bitcast each to <4 x i32>. LH: truncate each four-lane vector to <4 x i16> and concatenate with a constant shuffle. SH: clamp signed i32 lanes to [-32768,32767] with vector signed min/max or equivalent exact compares/selects, truncate to i16, concatenate. Prefer 128-bit halves rather than forcing 256-bit operations on generic x86-64. Evaluate whether LLVM recognizes signed saturating narrowing (e.g. PACKSSDW on x86) with the target-neutral IR. Do not assume it will. No x86-specific intrinsic without evidence. Reuse existing bank loads and packed GPR setter; no new cache, ABI, callback, or arithmetic policy. Both modes write all 128 bits of rd, suppress architectural GPR0 writes and leave every HI/LO bit unchanged. Preserve low/high word order on the supported little-endian target.
+
+Selection is based on clearly scalarized production code, narrow scope, independent integer semantics, and existing production fixture coverage; actual profitability and retail importance are unknown. If O3 already generates equivalent native code, reject rather than pursue speculative expansion. PLZCW and SLW remain secondary candidates; no selected change to qualified floating-point arithmetic.
+
+## Qualification and acceptance for A6.14.2
+
+Use tests/smoke/mmi_hilo_ir_fixture.cpp and tests/smoke/test_mmi_hilo_ir_runtime.py: existing LH/SH, rd zero, PMTHL-then-PMFHL and all other bank modes, O0/O3. Extend only missing directed boundaries: signed words INT32_MIN, -32769, -32768, -32767, -1, 0, 32766, 32767, 32768, INT32_MAX, mixed distinct lanes across all four banks, plus randomized bit patterns, zero register and partial bank writes. Compare full defined state and return/exit; retain all prior modes. Generate matched actual production IR and native objects at O0/O3 for generic x86-64 and x86-64-v3; report body instruction count, executable bytes, packing operations, calls, spills, and state loads/stores. Use existing tools/audit_ee_packed_native.py provenance checks where applicable and tools/audit_ee_lowering_cost.py for IR context; IR counts alone are not acceptance. Retain both original and candidate evidence, report target-specific outcomes, and reject O3 regressions absent a measured compensating benefit. Timing, when available, must use the same fixture state and separate setup overhead. Retail priority remains provisional until observed instruction frequency is available.
+
+No code changed, no tests or new object generation performed in this source-inventory batch. Next A6.14.2: implement and qualify the PMFHL.LH/SH candidate, keeping other families unchanged.
