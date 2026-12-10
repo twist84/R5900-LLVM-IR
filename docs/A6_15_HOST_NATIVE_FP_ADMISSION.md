@@ -1,0 +1,43 @@
+# A6.15.0 — Host-native floating-point admission design
+
+Status: preparatory source audit and design only, queued independently of A6.14 acceptance. Baseline PR #22, queued 899f4fafbd9c405e3a9b4e98a63cbe8831025bf8. PCPYH qualification remains mandatory; do not start production A6.15 implementation before closing A6.14. See [roadmap](A6_14_20_NATIVE_LOWERING_ROADMAP.md).
+
+## Existing coverage and actual remaining gap
+
+The current native-efu-x86-64-v9r1 policy inherits mixed packed ADD, direct native MUL and guarded non-fused MAC; native FP itself is not a new capability. Do not duplicate those experiments.
+
+| Source | Current contract | Opportunity / disposition |
+| --- | --- | --- |
+| include/ee/ee_fmac_policy.h; CMakeLists.txt | Strict ABI 20; V5 0x80000018; V6 0x80000019; V7 0x8000001a; V8r1 0x8000001d; V9r1 0x8000001e. CMake selects cumulative definitions. | New named opt-in identity only after measured candidate; reserve no ABI number in this design. |
+| src/llvm/ee_direct_mul_ir.h | Native multiply for exponent 64..189 or guest exponent-zero, signed-zero sanitization and mixed-lane V5 result/flag merge. | Do not reopen unless evidence shows a narrower guard or proven expanded domain is profitable. |
+| src/llvm/ee_native_add_ir.h; ee_mixed_add_ir.h | Native ADD/SUB in exponent 25..253. Packed V7+ also handles zero identity and merges refused lanes. Scalar mixed helper exists but is not the V7 selection. | Compare existing scalar mixed helper only if warranted; no packed ADD rewrite. |
+| src/llvm/ee_native_mac_ir.h | Scalar and packed non-fused MAC admit operands with exponent 100..154 or exponent-zero. Reject opposite-sign near cancellation (product and ACC exponent difference <=1), latch. Packed helper rejects whole group if any lane fails, including any latched lane. | First candidate: lane-local admission and merge, not FMA. |
+| src/runtime/ee_vu_fmac4_ir.h; src/llvm/ee_vu_fmac_ir.h | Prior MAC returns bits, overflow, underflow and intermediate product sticky contribution. Product overflow/latch dominate sum and suppress appropriate underflow. | Reuse prior result on each refused lane, preserve all tuple fields. |
+| tests/tools/compare_native_fma.py; test_combined_arithmetic.py | Existing isolated FMA candidate and current production guard, including exact exponent interval check. | Reuse historical experiment as control, not proof of target admission or semantic equivalence. |
+
+## A6.15.1 first bounded candidate — packed non-fused MAC admission
+
+Scope: helper-level, no architectural residency or synchronization changes. Compare the actual V9r1 packed MAC with a separate experimental helper accepting lanes individually rather than rejecting all four. Use exactly the existing operand exponent/zero predicates, per-lane latch and rounded-product cancellation predicate. Do not widen the exponent range in the same experiment.
+
+1. Derive lane eligibility from raw exponent fields and latch before host FP. Replace ineligible operands with safe zero bits; retain signs for eligible guest exponent-zero inputs. Form native product with ordinary non-fused fmul, no fast-math, and classify cancellation from the product bits as today. Use a per-lane final admission mask. Never evaluate a raw exponent-255 lane as binary32.
+2. All admitted: return the same native bits and zero event tuple as the current all-admitted V9r1 helper. None admitted: exact previous fallback with original inputs, operation and latch. Mixed: evaluate the previous policy's prior helper once and select each field (bits, overflow, underflow, intermediate sticky) independently by admission. Refused lanes must equal the prior result. The candidate's admitted lanes must match an independent scalar native reference with the same guard and rounding contract. Retain existing callers' final lane masks and ACC/VF writeback; do not assume inactive lane observability without inspecting the callers.
+3. Use separate counters in the experimental fixture only: all, none, mixed, rejected exponent, latch, cancellation (overlap defined explicitly). Compare native code size and guard-inclusive matched timing for all/mixed/none cases and real emitted COP2/VU1 MAC instructions before proposing production wiring. Mixed may add work because the existing outlined fallback evaluates all four lanes; reject unless a demonstrated benefit compensates for this cost. No per-instruction runtime counters in production without separate authorisation.
+4. Numerical changes in admitted lanes of previously refused groups are intentional cross-policy changes, not exact V9r1 equivalence. Keep V9r1 untouched. Record bit-level, absolute and relative differences from strict/V5/V9r1, separate sign/zero/flag classification and cancellation cases. Do not infer a universal ULP bound or waive control-state correctness.
+
+## Host execution contract
+
+Record target triple, CPU/features, compiler version, LLVM data layout, and non-fused FP codegen; require the same effective rounding and exception-mask contract across AOT and ORC. Check host floating environment at the qualified execution boundary (including thread-specific state where relevant), rather than introducing environment changes on every instruction. Test round-to-nearest-even, alternative rounding modes and FTZ/DAZ settings to identify dependency; refuse unsupported environments or require a separately qualified host contract. Guest flags must come from the guest semantic path, never host status flags. Host exception flags/side effects must be considered when evaluating speculative sanitized arithmetic; do not promise arbitrary host-environment equivalence. No global fast-math, reassociation, contract or no-signed-zero flags.
+
+Exponent zero means guest zero on input but the existing add underflow path may retain a fraction payload on output. Preserve signed zero by operation (SUB first flips RHS sign). Exponent 255 is guest finite; fallback retains raw bits. Preserve all intermediate product/latch fields and architectural flag timing even if final result is ordinary. No assumption that zero product means no flags without the admitted-domain proof.
+
+## Later stages, not part of first candidate
+
+- A6.15.2: if mixed MAC has sufficient benefit, qualify actual emitted scalar/packed COP1/COP2/VU1 boundaries and policy wiring. If it does not, reject and record rather than create a policy just for an experiment. Consider guard simplification or another independently justified family.
+- A6.15.3: only then assess guarded FMA as its own experiment, with explicit target feature contract and independently qualified numerical/flag domain. Existing compare_native_fma.py is a control. Fused rounding differs from separate product rounding; a finite final sum does not prove intermediate range/sticky equivalence. Check product overflow, underflow, sign, latch and cancellation before admission. Reject generic lowering to libcall or unqualified expansion; no emitter-host CPUID as a proxy for execution target.
+- A6.15.4: if a production policy is justified, allocate a collision-free semantic identity and ABI after auditing all consumers (EE/VU translators, metadata, runtime query, AOT loader/cache, ORC and parent generation/provenance). Negative tests for stale identity, cross-policy native libraries and missing capabilities. Parent changes need explicit authorisation; no silent compatibility/default changes.
+
+## Acceptance matrix
+
+Use actual production IR from scalar and packed fixtures at emitter O0/O3 and generic x86-64/v3, matching compiler and target settings; retain IR hashes, symbols, object sizes, disassembly, calls, stack references, admission counts and repeat timings. Include every exponent boundary, all signed zero and exponent-zero payload classes, exponent-255 patterns, product/ACC latch masks 0..15, lane permutations, mixed eligibility, subtraction and near cancellation, active masks 0..15, VF0 and ACC writes, broadcast and Q operands. Compare all observable defined state within policy; exact refusal fields, control state, guest PC/reason, callback trace and preservation of inactive lanes. Use strict/V5 and V9r1 as independent reference anchors; only explicitly documented numeric differences allowed for the new policy. Require ps2autotests and matched retail replay at A6.20 before default selection or throughput claims. Static object reduction is not a performance measurement.
+
+No implementation, compilation, new policy identifier/ABI, test execution, parent change or new native performance claim in A6.15.0. Next publish/qualify PCPYH, close A6.14, then execute the isolated A6.15.1 candidate against existing V9r1 helpers.
