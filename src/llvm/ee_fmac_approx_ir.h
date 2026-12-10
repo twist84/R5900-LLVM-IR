@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_cop1_mul_ir.h"
+#include "ee_direct_mul_ir.h"
 #include "../runtime/ee_vu_fmac4_ir.h"
 
 #include <stdexcept>
@@ -69,9 +70,27 @@ normalize:
 )IR");
     }
 
+    inline std::string aggressive_cop1_mul_ir()
+    {
+        return approximate_fmac_product(approximate_cop1_mul_ir(),
+            "define internal { i32, i1, i1 } @ee_cop1_mul_bits(i32 %lhs, i32 %rhs) {",
+            "define internal { i32, i1, i1 } @ee_v5_mul_bits(i32 %lhs, i32 %rhs) noinline {") +
+            k_ee_direct_mul_ir;
+    }
+
+    inline std::string aggressive_vu_fmac4_ir()
+    {
+        return approximate_fmac_product(approximate_vu_fmac4_ir(),
+            "define internal { <4 x i32>, <4 x i1>, <4 x i1> } @vu_mul4(<4 x i32> %lhs, <4 x i32> %rhs) alwaysinline {",
+            "define internal { <4 x i32>, <4 x i1>, <4 x i1> } @vu_v5_mul4(<4 x i32> %lhs, <4 x i32> %rhs) noinline {") +
+            k_vu_direct_mul4_ir;
+    }
+
     inline void append_selected_cop1_mul_ir(std::string& output)
     {
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        output += aggressive_cop1_mul_ir();
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         output += approximate_cop1_mul_ir();
 #else
         output += k_ee_cop1_mul_ir;
@@ -80,7 +99,9 @@ normalize:
 
     inline void append_selected_vu_fmac4_ir(std::string& output)
     {
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        output += aggressive_vu_fmac4_ir();
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         output += approximate_vu_fmac4_ir();
 #else
         output += k_vu_fmac4_ir;

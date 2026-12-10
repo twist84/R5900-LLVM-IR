@@ -60,7 +60,18 @@ endif()
 
 include_directories(include include/ee src/llvm src/lift src/runtime)
 
-option(EE_APPROXIMATE_FMAC_PRODUCT "Experimental: use approximate FMAC product, native root/division, VU conversions and guarded native ADD/SUB/MAC in emitted EE/VU IR" OFF)
+option(EE_APPROXIMATE_FMAC_PRODUCT "Legacy opt-in for V5 approximate arithmetic" OFF)
+set(EE_ARITHMETIC_POLICY "legacy" CACHE STRING "Arithmetic policy: legacy, strict, v5, aggressive")
+set_property(CACHE EE_ARITHMETIC_POLICY PROPERTY STRINGS legacy strict v5 aggressive)
+if(EE_ARITHMETIC_POLICY STREQUAL "strict")
+    if(EE_APPROXIMATE_FMAC_PRODUCT)
+        message(FATAL_ERROR "strict policy conflicts with EE_APPROXIMATE_FMAC_PRODUCT")
+    endif()
+elseif(EE_ARITHMETIC_POLICY STREQUAL "v5" OR EE_ARITHMETIC_POLICY STREQUAL "aggressive")
+    set(EE_APPROXIMATE_FMAC_PRODUCT ON)
+elseif(NOT EE_ARITHMETIC_POLICY STREQUAL "legacy")
+    message(FATAL_ERROR "Unknown EE_ARITHMETIC_POLICY: ${EE_ARITHMETIC_POLICY}")
+endif()
 
 add_library(ee_core STATIC
     src/ee/decoder.cpp
@@ -362,6 +373,9 @@ endif()
 if(EE_APPROXIMATE_FMAC_PRODUCT)
     target_compile_definitions(ee_core PUBLIC EE_APPROXIMATE_FMAC_PRODUCT=1)
     message(WARNING "Experimental FMAC approximation enabled: use fresh EE/VU IR and native generations")
+endif()
+if(EE_ARITHMETIC_POLICY STREQUAL "aggressive")
+    target_compile_definitions(ee_core PUBLIC EE_AGGRESSIVE_NATIVE_ARITHMETIC=1)
 endif()
 add_executable(ee_recomp
     src/tools/ee_recomp_main.cpp

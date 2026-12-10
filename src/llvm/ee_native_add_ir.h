@@ -104,7 +104,11 @@ fallback:
 
     inline std::string native_vu_plain_add4_ir()
     {
+#ifdef EE_AGGRESSIVE_NATIVE_ARITHMETIC
+        return approximate_fmac_product(aggressive_vu_fmac4_ir(),
+#else
         return approximate_fmac_product(approximate_vu_fmac4_ir(),
+#endif
             "%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(",
             "%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_native_add4(");
     }

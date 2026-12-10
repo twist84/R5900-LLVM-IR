@@ -16,7 +16,9 @@ def main():
                                capture_output=True, text=True)
         assert query.stdout.strip() == expected, query.stdout
         assert not query.stderr, query.stderr
-    abi = 20 if expected == "strict-booth-v1" else 0x80000018
+    abi = {"strict-booth-v1": 20,
+           "full-significand-native-root-conversion-add-mac-v5": 0x80000018,
+           "native-direct-mul-v6": 0x80000019}[expected]
     for tool in (vu, *runners):
         query = subprocess.run([tool, "--vu1-aot-abi"], check=True,
                                capture_output=True, text=True)

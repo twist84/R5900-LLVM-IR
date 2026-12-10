@@ -25,13 +25,33 @@ def candidate(lanes):
     return source.split(marker, 1)[1].split(')IR"', 1)[0]
 
 
+def outlined_helpers(helpers, lanes):
+    word, flag, _ = shape(lanes)
+    aggregate = "{ " + ", ".join((word, flag, flag)) + " }"
+    helper = "ee_cop1_mul_bits" if lanes == 1 else "vu_mul4"
+    prior = "ee_v5_mul_bits" if lanes == 1 else "vu_v5_mul4"
+    old = f"define internal {aggregate} @{helper}({word} %lhs, {word} %rhs)"
+    if lanes == 4:
+        old += " alwaysinline"
+    if helpers.count(old + " {") != 1:
+        raise RuntimeError("V5 product definition differs")
+    new = f"define internal {aggregate} @{prior}({word} %lhs, {word} %rhs) noinline"
+    helpers = helpers.replace(old + " {", new + " {", 1)
+    source = (ROOT / "src/llvm/ee_direct_mul_ir.h").read_text()
+    name = "k_ee_direct_mul_ir" if lanes == 1 else "k_vu_direct_mul4_ir"
+    marker = name + '[] = R"IR('
+    if source.count(marker) != 1:
+        raise RuntimeError("outlined candidate differs")
+    return helpers + source.split(marker, 1)[1].split(')IR"', 1)[0]
+
+
 def wrapper(lanes, policy):
     word, flag, _ = shape(lanes)
     aggregate = "{ " + ", ".join((word, flag, flag)) + " }"
     helper = "ee_cop1_mul_bits" if lanes == 1 else "vu_mul4"
-    if policy != "v5":
+    if policy in ("normalized", "direct"):
         helper = "ee_aggressive_mul_bits" if lanes == 1 else "vu_aggressive_mul4"
-    extra = "" if policy == "v5" else ", i1 " + ("true" if policy == "direct" else "false")
+    extra = "" if policy in ("v5", "outlined") else ", i1 " + ("true" if policy == "direct" else "false")
     lines = [
         "define void @probe(ptr %out, ptr %ap, ptr %bp) {",
         "entry:",
@@ -52,8 +72,11 @@ def wrapper(lanes, policy):
 
 def compile_probe(helpers, lanes, policy, directory, clang, objdump, flags):
     ir = directory / (policy + ".ll")
-    ir.write_text(helpers + (candidate(lanes) if policy != "v5" else "") +
-                  wrapper(lanes, policy), encoding="utf-8")
+    if policy == "outlined":
+        helpers = outlined_helpers(helpers, lanes)
+    elif policy != "v5":
+        helpers += candidate(lanes)
+    ir.write_text(helpers + wrapper(lanes, policy), encoding="utf-8")
     obj = ir.with_suffix(".o")
     run([clang, *flags, "-fPIC", "-x", "ir", "-c", ir, "-o", obj])
     assembly = run([objdump, "-d", "--no-show-raw-insn", obj])
@@ -110,7 +133,7 @@ def qualify(compiled, lanes, count):
     words = ctypes.c_uint32 * lanes
     output = ctypes.c_uint32 * (lanes * 3)
     stats = {policy: dict(lanes=0, changed_lanes=0, max_encoding_delta=0)
-             for policy in ("normalized", "direct")}
+             for policy in ("normalized", "direct", "outlined")}
     for a, b in inputs(count, lanes):
         aa, bb = words(*a), words(*b)
         ref = output()
@@ -152,7 +175,7 @@ def main():
         directory.mkdir()
         compiled = {policy: compile_probe(helpers, lanes, policy, directory,
                                           clang, objdump, flags)
-                    for policy in ("v5", "normalized", "direct")}
+                    for policy in ("v5", "normalized", "direct", "outlined")}
         stats = qualify(compiled, lanes, args.samples)
         for policy, (_, _, metrics) in compiled.items():
             row = dict(width=lanes, policy=policy, **metrics, **stats.get(policy, {}))

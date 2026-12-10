@@ -139,11 +139,14 @@ def main():
     parser.add_argument("--ee", type=pathlib.Path, required=True)
     parser.add_argument("--vu", type=pathlib.Path, required=True)
     parser.add_argument("--codegen", type=pathlib.Path)
+    parser.add_argument("--aggressive", action="store_true")
     parser.add_argument("--strict", action="store_true",
                         help="compile the same real modules with strict-only emission")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
-    if args.strict and args.codegen is None:
+    if args.strict and args.aggressive:
+        parser.error("strict and aggressive are mutually exclusive")
+    if (args.strict or args.aggressive) and args.codegen is None:
         clang, _, _ = discover_tools()
         flags = ["--target=x86_64-unknown-linux-gnu", "-march=x86-64-v3",
                  "-ffp-contract=off"]
@@ -190,12 +193,16 @@ def main():
                             "call <4 x i32> @native_vu_from_fixed4(",
                             "call <4 x i32> @native_vu_to_fixed4(",
                             "@vu_fmac4_prior("))
+    if args.aggressive:
+        require_text(ee, ("@ee_v5_mul_bits(", "@vu_v5_mul4(", "%safe_a = select"))
     compile_module(clang, flags, ee)
     for mode in ("conversions", "acc", "q"):
         path = out / ("vu1-" + mode + ".ll")
         (out / ("vu1-" + mode + "-state.txt")).write_text(
             run([args.vu.resolve(), path, mode]))
         require_text(path, ("@native_mac_try4(", "@vu_fmac4_prior("))
+        if args.aggressive:
+            require_text(path, ("@ee_v5_mul_bits(", "@vu_v5_mul4(", "%safe_a = select"))
         compile_module(clang, flags, path)
     result = qualify_cop1(clang, flags, text, out)
     (out / "results.json").write_text(json.dumps(result, indent=2))

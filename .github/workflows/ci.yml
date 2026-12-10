@@ -156,6 +156,46 @@ jobs:
             combined-arithmetic/
           if-no-files-found: error
 
+  fmac-aggressive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure aggressive build
+        run: cmake -S . -B build-aggressive -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_ARITHMETIC_POLICY=aggressive
+      - name: Build aggressive production targets and fixtures
+        run: cmake --build build-aggressive --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+      - name: Verify aggressive identity and ABI
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-aggressive/ee_recomp build-aggressive/vu1_recomp native-direct-mul-v6 build-aggressive/ee_game_runner
+          python3 tests/tools/test_vu1_policy_library.py build-aggressive/vu1_recomp build-aggressive/ee_vu1_aot_fixture 0x80000019
+      - name: Run existing VU and policy regressions
+        run: ctest --test-dir build-aggressive --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure focused loader test
+        run: cmake -S tests/elf -B build-elf -DCMAKE_BUILD_TYPE=Release
+      - name: Build focused loader test
+        run: cmake --build build-elf --config Release --parallel 2
+      - name: Test ELF symbol strides
+        run: ctest --test-dir build-elf -C Release --verbose --output-on-failure --no-tests=error
+
+      - name: Compile combined aggressive EE and VU1 modules
+        run: python3 tests/tools/test_combined_arithmetic.py --aggressive --ee build-aggressive/ee_vu0_transfer_ir_fixture --vu build-aggressive/ee_vu1_ir_fixture --output aggressive-combined
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aggressive-combined
+          path: aggressive-combined/
+          if-no-files-found: error
+
   elf-symbol-strides:
     strategy:
       fail-fast: false

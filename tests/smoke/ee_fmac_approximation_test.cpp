@@ -76,7 +76,11 @@ namespace
 
     void test_policy_admission()
     {
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(ee::k_vu1_aot_abi == 0x80000019u, "aggressive ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-direct-mul-v6", "aggressive policy differs");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(ee::k_vu1_aot_abi == 0x80000018u, "approximate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
             "full-significand-native-root-conversion-add-mac-v5", "approximate policy differs");
@@ -157,14 +161,18 @@ namespace
             "approximate IR retains the correction branch");
         std::string selected;
         llvm::append_selected_cop1_mul_ir(selected);
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(selected == llvm::aggressive_cop1_mul_ir(), "aggressive scalar mode not selected");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(selected == scalar, "approximate mode not selected");
 #else
         require(selected == llvm::k_ee_cop1_mul_ir, "strict default changed");
 #endif
         selected.clear();
         llvm::append_selected_vu_fmac4_ir(selected);
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(selected == llvm::aggressive_vu_fmac4_ir(), "aggressive packed mode not selected");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(selected == packed, "approximate packed mode not selected");
 #else
         require(selected == llvm::k_vu_fmac4_ir, "strict packed default changed");

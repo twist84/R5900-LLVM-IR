@@ -706,3 +706,26 @@ Run `python tests/tools/compare_native_mul.py --codegen fmac-codegen
 --output native-mul` on Linux for compiled differential and assembly
 evidence. This is not retail qualification. Select a production policy
 only after the candidate evidence and compatibility review.
+
+### A6.2b — Opt-in outlined native multiplication
+
+Initial standalone candidate CI passed: 11,564 scalar and 46,256 packed
+lane comparisons per candidate, maximum one encoding step, no sign or
+range-flag discrepancies. Complete-function instruction counts
+(V5 / normalized / direct) were 50 / 93 / 108 scalar and 54 / 84 / 102
+packed. These are not executed hot-path instruction counts.
+
+Configure `-DEE_ARITHMETIC_POLICY=aggressive` for the experimental
+`native-direct-mul-v6` policy (VU1 ABI `0x80000019`). Legacy strict
+and V5 configuration remain unchanged; explicit strict and v5 values
+are also supported. No new host ISA requirement is introduced.
+Ordinary exponent 64..189 and exponent-zero operands use direct
+binary32 multiplication with signed-zero handling; exceptional
+operands are sanitized before FP and repaired with an outlined V5
+helper. Packed mixed lanes retain native results for admitted lanes.
+Prior MAC fallback product calls also use the new product policy.
+The existing non-fused MAC admission remains unchanged.
+
+This is experimental production selection, not a measured speedup.
+The parent must explicitly support the distinct token and ABI before
+retail admission. Keep generated objects and caches separate.
