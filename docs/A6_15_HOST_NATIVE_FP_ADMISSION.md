@@ -97,3 +97,23 @@ Counts use GNU objdump --disassemble=baseline (excludes trailing alignment outsi
 Generic admitted path improves 8.1–9.7%; v3 near parity with small regressions and improvements. No claim of significant v3 timing gain or retail benefit. Promote packed-only candidate on exact equivalence and generic O3 reduction (ten instructions, 54/57 bytes); existing semantic identities unchanged.
 
 Add development comparison tests/tools/qualify_mac_zero_mask.py to existing V9r1 CI job after combined module emission. It restores only the previous three sanitizer expressions in the actual candidate emitted helper closure, compiles both with matched flags, uses existing independent checks and exact cross-variant tuples/admission, and retains objects/IR/results in efu-combined. No additional core build or job. Local measurements used equivalent standalone wrappers/scripts against retained production artifact; new committed CI driver and full production modules still require hosted qualification. Parent remains untouched. Next A6.15.3: distinct target-gated FMA assessment only if evidence supports it; no policy/ABI change in this batch.
+
+## A6.15.3 — Guard-preserving FMA: reject this candidate
+
+Local helper-level experiment against the retained actual V9r1 emitted closure (artifact 16442658133, combined-ee.ll SHA256 a8e5fba306e91ef6ccee0b382766e92517bd4bc9f4007e6827fada8ab70234c3), with A6.15.2 packed-only sanitizer applied. Clang 17, generic x86-64 and x86-64-v3, O0/O3, PIC, explicit llvm.fma.v4f32 on the admitted packed MAC path only, original non-fused rounded product retained for exact cancellation guard. MSUB uses negated first multiplicand. Same latch, raw-bit admission, prior fallback and tuple. Generic artifact deliberately links libm for experiment only; no generic production FMA admission. Local CPU supports FMA. No changes to actual production policy or code.
+
+4912 groups per configuration (816 previous corpus + 4096 directed random exponent-near-product/sign/latch groups). Eight configurations, 39,296 group comparisons, 25,088 admitted groups (100,352 fused lane results checked against libm fmaf), 14,208 refused groups exact full tuple, all admission decisions equal independent existing guard. 15,084 admitted lane results differ from separate rounding across configurations, maximum observed magnitude encoding distance 1, relative difference 1.192027e-7; no observed sign/zero or O/U/intermediate sticky differences. This is not a universal bound or strict/V5/architectural qualification. Host default rounding/environment only.
+
+| Operation | Generic O0 insns/bytes | Generic O3 | v3 O0 | v3 O3 |
+| --- | --- | --- | --- | --- |
+| MADD | 160/759 -> 196/980 | 96/421 -> 142/668 | 139/741 -> 141/760 | 84/365 -> 85/370 |
+| MSUB | 159/755 -> 198/992 | 97/427 -> 141/678 | 139/741 -> 141/760 | 85/369 -> 86/375 |
+
+Generic candidate has unresolved fmaf in all four object configurations, v3 has one native FMA in each wrapper. Non-fused baseline has neither. Retaining rounded multiply for the guard means FMA does not replace the two arithmetic instructions with one. GNU objdump symbol-only counts and nm -S sizes. v3 O3 native-loop timing (seven alternating repeats, approximately 500,000 calls per repeat per group, identical indirect-call/checksum loop, unpinned cloud CPU), median ns/call:
+
+| Operation | All admitted | None admitted | Mixed |
+| --- | --- | --- | --- |
+| MADD | 4.159 -> 4.181 | 26.903 -> 24.975 | 14.773 -> 15.251 |
+| MSUB | 4.635 -> 4.343 | 27.956 -> 27.693 | 16.386 -> 17.580 |
+
+Small mixed results and run-to-run variance, no consistent speed benefit, all symbol sizes grow, new rounding semantics. Reject guard-preserving FMA; do not allocate a policy or ABI. A distinct future FMA experiment would require a proved pre-product cancellation admission domain, intermediate event/latch preservation, explicit execution-target/FP-environment identity, and measured advantage. Do not reopen solely because host supports FMA. Retain a development-only static/correctness reproduction tool qualify_mac_guarded_fma.py consuming the existing emitted artifact or a later mask-qualified module; local equivalent standalone experiment executed, committed refactoring not executed. No CI wiring. Proceed to A6.15 closure following A6.15.2 hosted evidence, then A6.16 COP2 synchronization admission audit; no parent change or throughput claim.
