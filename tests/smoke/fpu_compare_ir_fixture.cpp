@@ -38,7 +38,11 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    const char* mode = argv[2];
+    const bool conversion_alias = std::strcmp(argv[2], "cvt_w_alias") == 0 ||
+                                  std::strcmp(argv[2], "cvt_s_w_alias") == 0;
+    const char* mode = conversion_alias
+        ? (std::strcmp(argv[2], "cvt_w_alias") == 0 ? "cvt_w" : "cvt_s_w")
+        : argv[2];
     const bool fcr_read_low = std::strcmp(mode, "fcr_read_low") == 0;
     const bool fcr_read_high = std::strcmp(mode, "fcr_read_high") == 0;
     const bool fcr_read_group = fcr_read_low || fcr_read_high;
@@ -102,7 +106,7 @@ int main(int argc, char** argv)
         std::strcmp(mode, "min_s") == 0 ||
         std::strcmp(mode, "abs_s") == 0 ||
         std::strcmp(mode, "neg_s") == 0;
-    const uint8_t destination_or_cc = writes_fpr6 ? 6 : 0;
+    const uint8_t destination_or_cc = conversion_alias ? 1u : (writes_fpr6 ? 6u : 0u);
     uint32_t word = 0;
     if (std::strcmp(mode, "mfc1") == 0)
         word = make_cop1_transfer(0, 6, 1);

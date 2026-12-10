@@ -1145,3 +1145,38 @@ halfword corpus at O0/O3 (131,072 guest executions), retaining compiled
 objects for both x86 targets. Existing PDIVBW alias, zero register,
 cross-block and repeated-instruction tests remain active. Fresh
 production emitter and hosted CI qualification are outstanding.
+
+### A6.13d — Exact native COP1 conversion reductions
+
+CVT.S.W retains a defined i64 back-conversion, then uses the signed
+modulo-i32 rounding delta to detect magnitude overshoot and subtract
+one raw ULP when needed. This is exact even if INT_MAX rounds to 2^31.
+CVT.W.S checks the raw magnitude and sanitizes out-of-range input
+before native fptosi. The sign mask XOR INT_MAX gives the existing
+saturated result, including exponent-255 payloads. Both leave FCSR
+and ACC unchanged; no policy or ABI change.
+
+Matched standalone LLVM IR functions compiled with local Clang 17
+at O0/O3 for x86-64 and x86-64-v3. All eight candidate/reference
+forms passed the integer-oracle corpus (69,119 distinct CVT.W.S
+inputs and 89,466 distinct CVT.S.W inputs per configuration;
+2,537,360 comparisons total). The selected forms additionally passed
+634,340 host FE_INVALID checks. The branch-only CVT.W.S and saturating
+intrinsic variants were rejected: Clang O3 can speculate the former
+and both can raise host invalid exceptions despite correct guest
+results. Do not replace the sanitized operand with a result-only guard.
+
+| Operation | Optimization | Previous instructions / bytes | Selected instructions / bytes |
+| --- | --- | ---: | ---: |
+| CVT.W.S | O0 | 16 / 61 | 13 / 47 |
+| CVT.W.S | O3 | 12 / 40 | 12 / 40 |
+| CVT.S.W | O0 | 17 / 50 | 12 / 34 |
+| CVT.S.W | O3 | 14 / 42 | 11 / 30 |
+
+Counts match for both x86 targets (GNU objdump, nm symbol sizes).
+These are isolated compiled IR measurements, not production guest
+module or retail measurements. Hosted qualification adds 634,340
+guest executions covering distinct and aliased FPR destinations,
+all raw exponent classes, integer precision boundaries, full guest
+state preservation, and FE_INVALID; retain actual emitted objects
+for both x86 targets. Fresh full emitter build and CI are outstanding.

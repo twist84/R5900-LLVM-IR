@@ -1711,70 +1711,60 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             }
             else if (fp_funct == 0x20 || (fmt == 0x14 && fp_funct == 0x20))
             {
-                // CVT.S.W truncates toward zero, rather than rounding to
-                // nearest (ps2autotests ee_fpu/convert.expected).
-                // Convert back to i64, not i32: +INT_MAX can round to +2^31.
-                // If the rounded magnitude overshot, decrement its raw
-                // float word by one ULP. This is defined for every i32.
+                // CVT.S.W truncates toward zero (ps2autotests convert.expected).
+                // The native rounded integer is within 128 of the input.
+                // Convert back to i64 so +INT_MAX rounding to +2^31 is
+                // defined, then subtract modulo 2^32: the signed delta is
+                // exact even at that boundary. XOR with the sign mask
+                // and compare against the mask to detect magnitude overshoot.
                 const std::string wi = load_fpr_i32(fs);
                 const std::string fr = newtemp();
-                const std::string wide = newtemp();
-                const std::string back = newtemp();
-                const std::string negative = newtemp();
-                const std::string below = newtemp();
-                const std::string above = newtemp();
+                const std::string back64 = newtemp();
+                const std::string back32 = newtemp();
+                const std::string delta = newtemp();
+                const std::string sign = newtemp();
+                const std::string adjusted = newtemp();
                 const std::string overshot = newtemp();
                 const std::string raw = newtemp();
-                const std::string corrected = newtemp();
+                const std::string correction = newtemp();
                 const std::string result = newtemp();
                 m_out += "  " + fr + " = sitofp i32 " + wi + " to float\n";
-                m_out += "  " + wide + " = sext i32 " + wi + " to i64\n";
-                m_out += "  " + back + " = fptosi float " + fr + " to i64\n";
-                m_out += "  " + negative + " = icmp slt i32 " + wi + ", 0\n";
-                m_out += "  " + below + " = icmp slt i64 " + back + ", " + wide + "\n";
-                m_out += "  " + above + " = icmp sgt i64 " + back + ", " + wide + "\n";
-                m_out += "  " + overshot + " = select i1 " + negative + ", i1 " +
-                         below + ", i1 " + above + "\n";
+                m_out += "  " + back64 + " = fptosi float " + fr + " to i64\n";
+                m_out += "  " + back32 + " = trunc i64 " + back64 + " to i32\n";
+                m_out += "  " + delta + " = sub i32 " + back32 + ", " + wi + "\n";
+                m_out += "  " + sign + " = ashr i32 " + wi + ", 31\n";
+                m_out += "  " + adjusted + " = xor i32 " + delta + ", " + sign + "\n";
+                m_out += "  " + overshot + " = icmp sgt i32 " + adjusted + ", " + sign + "\n";
                 m_out += "  " + raw + " = bitcast float " + fr + " to i32\n";
-                m_out += "  " + corrected + " = sub i32 " + raw + ", 1\n";
-                m_out += "  " + result + " = select i1 " + overshot + ", i32 " +
-                         corrected + ", i32 " + raw + "\n";
+                m_out += "  " + correction + " = zext i1 " + overshot + " to i32\n";
+                m_out += "  " + result + " = sub i32 " + raw + ", " + correction + "\n";
                 store_fpr_i32(fd, result);
             }
             else if (fmt == 0x10 && fp_funct == 0x24) // CVT.W.S
             {
-                // The EE interpreter converts toward zero and saturates rather
-                // than exposing LLVM's undefined out-of-range fptosi behaviour.
-                // PCSX2's reference path accepts exponent fields through
-                // 0x4e (absolute values < 2^31), then clamps by the sign bit.
-                // NaN/Inf (exponent 0xff) therefore clamp to signed extrema.
+                // Raw magnitude >= 2^31 includes every exponent-255 payload.
+                // Sanitize the input before native conversion, not merely
+                // guard the result: LLVM can speculate a branch-only fptosi
+                // and raise host FE_INVALID even if the guest result is right.
                 const std::string raw = load_fpr_i32(fs);
-                const std::string exponent = newtemp();
+                const std::string magnitude = newtemp();
                 const std::string in_range = newtemp();
                 const std::string safe_bits = newtemp();
                 const std::string safe_float = newtemp();
                 const std::string converted = newtemp();
                 const std::string sign = newtemp();
-                const std::string is_negative = newtemp();
                 const std::string saturated = newtemp();
                 const std::string result = newtemp();
-
-                m_out += "  " + exponent + " = and i32 " + raw + ", " +
-                         std::to_string(0x7f800000u) + "\n";
-                m_out += "  " + in_range + " = icmp ule i32 " + exponent + ", " +
-                         std::to_string(0x4e800000u) + "\n";
-                // Make fptosi's input defined even when the original value is
-                // outside the signed 32-bit conversion range or is NaN/Inf.
+                m_out += "  " + magnitude + " = and i32 " + raw + ", 2147483647\n";
+                m_out += "  " + in_range + " = icmp ult i32 " + magnitude + ", 1325400064\n";
                 m_out += "  " + safe_bits + " = select i1 " + in_range +
                          ", i32 " + raw + ", i32 0\n";
                 m_out += "  " + safe_float + " = bitcast i32 " + safe_bits + " to float\n";
                 m_out += "  " + converted + " = fptosi float " + safe_float + " to i32\n";
-                m_out += "  " + sign + " = and i32 " + raw + ", -2147483648\n";
-                m_out += "  " + is_negative + " = icmp ne i32 " + sign + ", 0\n";
-                m_out += "  " + saturated + " = select i1 " + is_negative +
-                         ", i32 -2147483648, i32 2147483647\n";
-                m_out += "  " + result + " = select i1 " + in_range + ", i32 " +
-                         converted + ", i32 " + saturated + "\n";
+                m_out += "  " + sign + " = ashr i32 " + raw + ", 31\n";
+                m_out += "  " + saturated + " = xor i32 " + sign + ", 2147483647\n";
+                m_out += "  " + result + " = select i1 " + in_range +
+                         ", i32 " + converted + ", i32 " + saturated + "\n";
                 store_fpr_i32(fd, result);
             }
             else if (fmt == 0x10 && (fp_funct == 0x30 || fp_funct == 0x32 ||

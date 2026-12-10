@@ -114,6 +114,15 @@ jobs:
           name: native-divrem-production
           path: native-divrem-production/
           if-no-files-found: warn
+      - name: Verify native COP1 conversion reductions
+        id: native-cop1-conversions
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_cop1_conversion.py --fixture build/ee_fpu_compare_ir_fixture --output native-cop1-conversion
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.native-cop1-conversions.outcome == 'success' || steps.native-cop1-conversions.outcome == 'failure') }}
+        with:
+          name: native-cop1-conversion
+          path: native-cop1-conversion/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
         run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression
