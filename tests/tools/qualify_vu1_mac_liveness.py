@@ -13,7 +13,7 @@ import sys
 from compare_fmac_codegen import discover_tools, run
 from qualify_vu1_residency import compile_metrics
 
-CASES = ("normal", "branches", "direct-branches", "acc-branches",
+CASES = ("normal", "wrap", "branches", "direct-branches", "acc-branches",
          "flags", "mac-history", "q", "p")
 
 
@@ -76,9 +76,9 @@ def main():
                 baseline["mac_stores"] - candidate["mac_stores"] != removed or
                 baseline["status_stores"] != candidate["status_stores"]):
             raise RuntimeError(f"{case}: inconsistent emitted MAC/STATUS changes")
-        if case in ("normal", "branches", "acc-branches") and removed != 0:
-            raise RuntimeError(f"{case}: straight-line or indirect proof unexpectedly admitted")
-        if case in ("direct-branches", "mac-history") and removed == 0:
+        if case in ("branches", "acc-branches") and removed != 0:
+            raise RuntimeError(f"{case}: indirect proof unexpectedly admitted")
+        if case in ("normal", "wrap", "direct-branches", "mac-history") and removed == 0:
             raise RuntimeError(f"{case}: fixture did not exercise MAC elimination")
         report["ir_pairs"].append(dict(case=case, baseline=baseline, candidate=candidate))
 

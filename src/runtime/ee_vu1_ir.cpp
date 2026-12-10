@@ -508,6 +508,11 @@ public:
         return m_ir;
     }
 
+    void set_dead_mac(bool dead)
+    {
+        m_dead_mac = dead;
+    }
+
     bool emit(uint32_t lo, uint32_t hi)
     {
         // Compute upper operands before the lower executes, then
@@ -2260,6 +2265,46 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     {
         return {};
     }
+    // Straight-line admission excludes lower flag observers, XGKICK,
+    // Q/P producers and branches. Every accepted pair executes once in
+    // this bounded sequence, including the E delay slot. Only the last
+    // MAC publication is live at exit. Use execution ordinal rather
+    // than PC: the 2049th pair can revisit the entry after a full wrap.
+    uint32_t last_mac = 0u;
+    if ((register_pilots & 256u) != 0u && (register_pilots & 16u) == 0u)
+    {
+        uint32_t scan = address & 0x3ff8u;
+        bool scan_ending = false;
+        bool complete = false;
+        for (uint32_t step = 1u; step <= 2049u; ++step)
+        {
+            const uint32_t lo = read_word(code.data() + scan);
+            const uint32_t hi = read_word(code.data() + scan + 4u);
+            if ((hi & 0x38000000u) != 0u || is_flag_pair(lo, hi) ||
+                is_q_pair(lo, hi) || is_p_pair(lo, hi) || is_kick_pair(lo, hi) ||
+                is_branch(lo, hi))
+            {
+                return {};
+            }
+            if (upper_writes_mac(hi))
+            {
+                last_mac = step;
+            }
+            if (scan_ending)
+            {
+                complete = true;
+                break;
+            }
+            scan_ending = (hi & 0x40000000u) != 0u;
+            scan = (scan + 8u) & 0x3fffu;
+        }
+        if (!complete)
+        {
+            return {};
+        }
+    }
+    // The original emitter still validates every pair and refuses the
+    // whole program on unsupported encodings; the scan is not admission.
     c_straight_line_emitter emitter(register_pilots);
     s_ee_vu1_dependency dependencies{};
     uint32_t cycle = 16u;
@@ -2271,6 +2316,7 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     {
         const uint32_t lo = read_word(code.data() + pc);
         const uint32_t hi = read_word(code.data() + pc + 4u);
+        emitter.set_dead_mac(steps < last_mac && upper_writes_mac(hi));
         if (is_flag_pair(lo, hi) || is_q_pair(lo, hi) ||
             is_p_pair(lo, hi) || is_kick_pair(lo, hi) || !emitter.emit(lo, hi))
         {

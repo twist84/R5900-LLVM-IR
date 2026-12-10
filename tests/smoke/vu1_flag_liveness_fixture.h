@@ -353,4 +353,80 @@ inline bool qualify_decoded()
     std::printf("VU1 decoded MAC liveness: %u cases\\n", checks);
     return pass && checks == 132u;
 }
+
+inline bool qualify_straight()
+{
+    constexpr const char* marker = "; p5q dead MAC packing";
+    const uint32_t packed = encode_upper(0x28u, 15u, false);
+    const uint32_t scalar = encode_upper(0x28u, 1u, false);
+    const uint32_t zero = encode_upper(0x28u, 0u, false);
+    const uint32_t extreme = encode_upper(0x2bu, 15u, false);
+    uint32_t checks = 0u;
+    bool pass = true;
+    const auto run = [&](const t_code& code, uint32_t start, uint32_t steps,
+        uint32_t expected_dead, uint32_t pilots = 256u)
+    {
+        const auto ir = ee::vu1_lift_straight_line_ir(code, start, pilots);
+        size_t count = 0u;
+        for (size_t pos = 0u; (pos = ir.m_ir.find(marker, pos)) != std::string::npos; ++pos)
+        {
+            ++count;
+        }
+        ++checks;
+        if (ir.m_ir.empty() || ir.m_steps != steps || count != expected_dead ||
+            ir.m_next_pc != ((start + steps * 8u) & 0x3fffu))
+        {
+            std::fprintf(stderr, "VU1 straight MAC case %u failed\\n", checks);
+            pass = false;
+        }
+    };
+    t_code code{};
+    for (const uint32_t terminal : {packed, scalar, zero, extreme, k_upper_nop})
+    {
+        pair(code, 0u, k_lower_nop, packed);
+        pair(code, 1u, k_lower_nop, k_upper_nop | k_end);
+        pair(code, 2u, k_lower_nop, terminal);
+        const uint32_t expected = terminal == packed || terminal == scalar ||
+            terminal == zero ? 1u : 0u;
+        run(code, 0u, 3u, expected);
+        run(code, 0u, 3u, 0u, 0u);
+        run(code, 0u, 3u, 0u, 256u | 16u);
+    }
+    // I-bit lower words are literal even if they resemble MAC readers.
+    pair(code, 0u, 0x18u << 25u, packed | k_immediate);
+    pair(code, 1u, k_lower_nop, packed | k_end);
+    pair(code, 2u, k_lower_nop, packed);
+    run(code, 0u, 3u, 2u);
+    // Wrapped E delay, then full revolution with a repeated entry.
+    code = {};
+    pair(code, 2047u, k_lower_nop, packed | k_end);
+    pair(code, 0u, k_lower_nop, packed);
+    run(code, 0x3ff8u, 2u, 1u);
+    for (uint32_t i = 0u; i < 2048u; ++i)
+    {
+        pair(code, i, k_lower_nop, k_upper_nop);
+    }
+    pair(code, 0u, k_lower_nop, packed);
+    pair(code, 2047u, k_lower_nop, k_upper_nop | k_end);
+    run(code, 0u, 2049u, 1u);
+    // No producer is also a valid, unchanged straight-line module.
+    pair(code, 0u, k_lower_nop, k_upper_nop | k_end);
+    pair(code, 1u, k_lower_nop, k_upper_nop);
+    run(code, 0u, 2u, 0u);
+    // Do not broaden admission or bypass the original lower validation.
+    for (const uint32_t lower : {0x18u << 25u, 0x15u << 25u,
+                                 0x800006fcu, 0x20u << 25u,
+                                 0x800006fdu})
+    {
+        pair(code, 0u, lower, packed | k_end);
+        pair(code, 1u, k_lower_nop, packed);
+        ++checks;
+        if (!ee::vu1_lift_straight_line_ir(code, 0u, 256u).m_ir.empty())
+        {
+            pass = false;
+        }
+    }
+    std::printf("VU1 straight MAC liveness: %u cases\\n", checks);
+    return pass && checks == 24u;
+}
 }

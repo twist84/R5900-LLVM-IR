@@ -150,7 +150,8 @@ bool run(ee::s_ee_vu1_state& state, const std::vector<s_pair>& pairs,
 
 int main()
 {
-    if (!vu1_flag_liveness_fixture::qualify() || !vu1_flag_liveness_fixture::qualify_decoded())
+    if (!vu1_flag_liveness_fixture::qualify() || !vu1_flag_liveness_fixture::qualify_decoded() ||
+        !vu1_flag_liveness_fixture::qualify_straight())
     {
         return 1;
     }
