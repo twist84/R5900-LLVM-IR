@@ -79,3 +79,24 @@ Measured wrapper symbol instruction counts / bytes (excluding shared helpers and
 Reject this guarded FCSR SSA form: larger chains grew at both optimisation levels, and no compensating hot-path throughput measurement was established. No production FCSR cache, count return ABI, observation change or policy change selected. These are static wrapper sizes, not total executable size, dynamic loads, spill counts, or retail results. Production compilation and differential qualification of a future candidate remain outstanding.
 
 Next A6.13i.2b: investigate a single observation-free chain guard or another lower-cost local residency strategy, without batching guest instruction counting or weakening state publication. If no native benefit is demonstrated, retain the existing COP1 mechanism and proceed to VU0.
+
+## A6.13i.2b — Single observation-free chain guard (not selected)
+
+Compare one entry guard for a chain of 2/4/8/16 representative flag updates. The unobserved path keeps FCSR in a local value; the observed/trace path forwards to the complete original per-instruction baseline. The model assumes distinct state/runtime objects, no concurrent mutation, no intermediate external callbacks in the unobserved arm, and no entry into the middle of a chain. These are model constraints, not a production runtime contract. The source retains per-instruction counter increments (volatile counters in both arms to prevent compiler aggregation) and source-level write-through FCSR assignments. Volatile counters intentionally differ from production; neither native store retention nor dynamic path lengths are asserted from the static counts.
+
+Standalone reproducible experiment: `python tools/probe_cop1_chain_guard.py`. Clang 17.0.0, Linux x86-64, four objects and four corresponding shared libraries, warnings as errors. Eight modes include null runtime, ordinary unobserved runtime, observer mutation of both FCSR and current FPR, observer removal, failed latch, installation of trace, trace-only and prefailed observer. 16,384 comparisons passed, checking modeled architectural bytes, counts, trace, failure latch and observer presence. No production arithmetic or full architectural execution is exercised.
+
+Both target flags gave identical symbol instruction counts / bytes in this experiment. Candidate entry includes the guard and fast body, but not the retained baseline called on the observed path. Combined counts include both symbols, excluding common publication helpers and alignment padding.
+
+| Opt | Updates | Original | Candidate entry | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| O0 | 2 | 32 / 106 | 61 / 212 | 93 / 318 |
+| O0 | 4 | 56 / 196 | 99 / 350 | 155 / 546 |
+| O0 | 8 | 104 / 376 | 175 / 626 | 279 / 1002 |
+| O0 | 16 | 200 / 736 | 327 / 1178 | 527 / 1914 |
+| O3 | 2 | 57 / 167 | 32 / 102 | 89 / 269 |
+| O3 | 4 | 106 / 367 | 53 / 170 | 159 / 537 |
+| O3 | 8 | 173 / 623 | 80 / 254 | 253 / 877 |
+| O3 | 16 | 334 / 1223 | 175 / 570 | 509 / 1793 |
+
+The O3 candidate entry symbol is smaller, but the combined 16-update footprint grows from 1223 to 1793 bytes (+46.6%). O0 combined size also grows. These are matched measurements within this experiment, not directly comparable to i.2a (different counter model). There is no measured throughput, spill, dynamic load/store, total linked text or retail benefit to justify promoting this candidate. Keep the existing COP1 implementation unchanged; record the candidate as a possible future profile-guided experiment rather than duplicate observed code in production. No arithmetic policy, runtime ABI, workflow or parent change. Next A6.13i.3: measure post-sync VU0 operand acquisition and specialization, retaining the existing synchronization boundary.

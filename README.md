@@ -1414,3 +1414,13 @@ bytes increased from 1629 to 1709 (x86-64) and 1574 to 1824
 (x86-64-v3). Reject this form without a measured compensating benefit.
 See [inventory and evidence](docs/A6_13I_REGISTER_RESIDENCY.md) and
 `tools/probe_cop1_fcsr_residency.py`. No production change.
+
+### A6.13i.2b — Single observation-free COP1 chain guard
+
+A matched standalone Clang 17 experiment passed 16,384 comparisons.
+For a 16-update O3 chain, the guarded entry is 175 instructions / 570
+bytes versus 334 / 1223 for the original, but retaining the observed
+path increases combined footprint to 509 instructions / 1793 bytes.
+No measured throughput justifies selection; retain existing COP1
+lowering and continue with VU0. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_cop1_chain_guard.py`.
