@@ -1403,3 +1403,14 @@ Existing COP1 write-through FPR/ACC tracking, VU0 post-sync operand reuse,
 and VU1 partial-vector pilot are retained. First audit observer mutation
 and SSA validity before extending FCSR tracking. No production lowering,
 policy or native admission change is selected by this inventory.
+
+### A6.13i.2a — Guarded FCSR residency experiment
+
+The timing observer is documented as pure observation, but its opaque
+user context does not establish LLVM aliasing guarantees. A standalone
+write-through FCSR candidate reloads after observer/trace publication.
+Clang 17: 16,384 matched comparisons passed; 16-update O3 wrapper
+bytes increased from 1629 to 1709 (x86-64) and 1574 to 1824
+(x86-64-v3). Reject this form without a measured compensating benefit.
+See [inventory and evidence](docs/A6_13I_REGISTER_RESIDENCY.md) and
+`tools/probe_cop1_fcsr_residency.py`. No production change.

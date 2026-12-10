@@ -44,3 +44,38 @@ Do not introduce a second residency implementation, propagate a previous pair's 
 ## Status
 
 Inventory only: no production source, ABI, arithmetic policy, workflow or parent submodule changes. No new compilation, native instruction count, differential execution or throughput claim. The source-level site counts above were checked against the baseline file contents. Existing production qualification is not new qualification of a prospective residency candidate.
+
+## A6.13i.2a — Guarded FCSR write-through candidate (rejected)
+
+The declaration in include/ee/ee_runtime.h:246–252 describes the timing observer as "Pure observation only"; it cannot enable hardware timing and false latches a host-side failure. This is not an LLVM memory-effect annotation. The emitter passes an opaque user pointer to the callback, and the existing observer test explicitly permits installing a trace during observation. No general mutation of architectural FCSR is promised by this interface. Nevertheless, the exploratory candidate conservatively reloads after any observer/trace publication, including a callback that mutates FCSR through its user context as an adversarial stress case. No assumption about CPU-state aliasing or widening of the current FPR/ACC cache is made.
+
+Candidate: have a modeled instruction counter report whether it entered its publication arm. Keep the previous raw FCSR in SSA, reload after publication, and write through at every original update. First read always uses backing state. Baseline reloads before every update. This is a standalone C transcription of the counter gate and representative flag transformations, not a new production IR helper or an architectural execution test. The model's trace and rejection fields are simplified; observer disable, failure-latch mutation, trace installation, trace-only, prefailed observer, null runtime and ordinary runtime with no observer are covered.
+
+Reproduce on Linux x86-64 with Clang 17, GNU nm and objdump:
+`python tools/probe_cop1_fcsr_residency.py`.
+The script compiles four objects and four shared libraries with warnings as errors, comparing 2/4/8/16 unrolled update chains, both O0/O3 and x86-64/x86-64-v3, 128 seeded initial states for each of eight modes. 16,384 matched comparisons passed (32,768 wrapper calls), comparing the miniature state bytes, counters, trace, failed latch and callback presence. It does not execute production FPR arithmetic, branch/delay slots, CFC1/CTC1, V0 trace or memory operations.
+
+Measured wrapper symbol instruction counts / bytes (excluding shared helpers and alignment padding):
+
+| Target | Opt | Updates | Baseline | Candidate |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | O0 | 2 | 32 / 106 | 39 / 126 |
+| x86-64 | O0 | 4 | 56 / 196 | 75 / 248 |
+| x86-64 | O0 | 8 | 104 / 376 | 147 / 492 |
+| x86-64 | O0 | 16 | 200 / 736 | 291 / 980 |
+| x86-64 | O3 | 2 | 61 / 185 | 61 / 185 |
+| x86-64 | O3 | 4 | 127 / 451 | 133 / 478 |
+| x86-64 | O3 | 8 | 215 / 807 | 240 / 866 |
+| x86-64 | O3 | 16 | 431 / 1629 | 461 / 1709 |
+| x86-64-v3 | O0 | 2 | 32 / 106 | 39 / 126 |
+| x86-64-v3 | O0 | 4 | 56 / 196 | 75 / 248 |
+| x86-64-v3 | O0 | 8 | 104 / 376 | 147 / 492 |
+| x86-64-v3 | O0 | 16 | 200 / 736 | 291 / 980 |
+| x86-64-v3 | O3 | 2 | 61 / 185 | 61 / 185 |
+| x86-64-v3 | O3 | 4 | 120 / 436 | 134 / 487 |
+| x86-64-v3 | O3 | 8 | 201 / 785 | 242 / 906 |
+| x86-64-v3 | O3 | 16 | 396 / 1574 | 466 / 1824 |
+
+Reject this guarded FCSR SSA form: larger chains grew at both optimisation levels, and no compensating hot-path throughput measurement was established. No production FCSR cache, count return ABI, observation change or policy change selected. These are static wrapper sizes, not total executable size, dynamic loads, spill counts, or retail results. Production compilation and differential qualification of a future candidate remain outstanding.
+
+Next A6.13i.2b: investigate a single observation-free chain guard or another lower-cost local residency strategy, without batching guest instruction counting or weakening state publication. If no native benefit is demonstrated, retain the existing COP1 mechanism and proceed to VU0.
