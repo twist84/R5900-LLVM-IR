@@ -682,3 +682,854 @@ available. Train and consume profiles only for a matching authenticated
 policy/build. Standalone CI runs the mock export regression in strict and
 approximate builds. Parent supervisor binding and real replay qualification
 remain outstanding.
+
+### A6.1–A6.2 — Native multiplication candidates
+
+The existing scalar V5 helper is shared by COP1 and scalar VU; packed
+VU uses a separate widened four-lane product. Compare two replacement
+candidates without selecting either in production:
+
+- Bounded normalized binary32 multiplication, scalar and packed, with
+  integer exponent restoration and guest signed-zero/range handling.
+- Direct native multiplication for ordinary finite operands whose
+  products stay in the host normal range; use the normalized candidate
+  otherwise. A mixed packed vector does not require integer products
+  except for an ambiguous rounded boundary lane.
+
+Both candidates use the existing V5 result for a potentially ambiguous
+rounding transition at a guest underflow/overflow boundary. No global
+fast-math, new CPU features, runtime scheduling changes or policy/ABI
+changes are introduced. The native rounding contract is experimental.
+
+The existing FMAC codegen driver supplies the matched V5 IR and tools.
+Run `python tests/tools/compare_native_mul.py --codegen fmac-codegen
+--output native-mul` on Linux for compiled differential and assembly
+evidence. This is not retail qualification. Select a production policy
+only after the candidate evidence and compatibility review.
+
+### A6.2b — Opt-in outlined native multiplication
+
+Initial standalone candidate CI passed: 11,564 scalar and 46,256 packed
+lane comparisons per candidate, maximum one encoding step, no sign or
+range-flag discrepancies. Complete-function instruction counts
+(V5 / normalized / direct) were 50 / 93 / 108 scalar and 54 / 84 / 102
+packed. These are not executed hot-path instruction counts.
+
+Configure `-DEE_ARITHMETIC_POLICY=aggressive` for the experimental
+`native-direct-mul-v6` policy (VU1 ABI `0x80000019`). Legacy strict
+and V5 configuration remain unchanged; explicit strict and v5 values
+are also supported. No new host ISA requirement is introduced.
+Ordinary exponent 64..189 and exponent-zero operands use direct
+binary32 multiplication with signed-zero handling; exceptional
+operands are sanitized before FP and repaired with an outlined V5
+helper. Packed mixed lanes retain native results for admitted lanes.
+Prior MAC fallback product calls also use the new product policy.
+The existing non-fused MAC admission remains unchanged.
+
+This is experimental production selection, not a measured speedup.
+
+Configure `-DEE_ARITHMETIC_POLICY=mixed-add` for the additional V7
+pilot (`native-mixed-add-v7`, VU1 ABI `0x8000001a`). It inherits V6
+multiplication and selects mixed-lane packed plain ADD/SUB only. Scalar
+ADD/SUB, MAC and scalar readiness retain their V6 paths. Normal lanes
+can use host arithmetic alongside exceptional lanes, while zero lanes
+use the qualified guest identity. Exceptional lanes retain the strict
+fallback; the mixed path may still execute the vector fallback when
+any lane requires it. Strict, V5 and V6 selections are unchanged.
+The mixed candidate grew in complete-object size; retail benefit is
+unestablished and the new policy is opt-in.
+
+The fused MAC experiment is not a production policy yet. The V7 CI
+job qualifies the actual emitted EE and VU1 helper closures and
+compares unmodified generic/capable objects against explicitly fused
+capable objects. A separate target-capability and native-generation
+admission contract is required before production activation: an IR
+emission-host feature check alone cannot prove an AOT or ORC target
+supports FMA. Generic targets retain the existing non-fused path.
+The runner's `--host-fma` diagnostic checks FMA3, AVX, XSAVE,
+OSXSAVE and XCR0 XMM/YMM state (not the entire x86-64-v3 feature set).
+It is a host observation only, not permission to load a target-specific
+generation. The shared target predicate also requires an explicit
+compiler target contract; native-generation provenance and all
+AOT/ORC admission paths must bind that contract before activation.
+
+The additional `-DEE_ARITHMETIC_POLICY=estimate-x86-64` V8 pilot
+(`native-estimate-x86-64-v8r1`, VU1 ABI `0x8000001d`) inherits V7 and
+uses the qualified SSE reciprocal and reciprocal-root estimates with
+one non-fused Newton refinement for DIV and RSQRT. SQRT, guest packing,
+exceptional operand handling, status and Q scheduling are unchanged.
+This is explicitly x86-64 IR; compile and execute only on x86-64
+targets, never cross-target to another ISA. Estimate instructions can
+produce different low bits across CPU implementations; parent native
+generation admission must account for that target identity before
+integration. The existing generic, V5, V6 and V7 policies retain their
+root/division paths. No retail throughput claim is made.
+
+The opt-in `-DEE_ARITHMETIC_POLICY=native-efu` V9 pilot
+(`native-efu-x86-64-v9r1`, VU1 ABI `0x8000001e`) inherits V8 and
+selects guarded native simple and polynomial VU1 EFU arithmetic.
+Every eligible opcode returns the existing packed result/latency;
+refusal calls the original six-argument runtime callback exactly once.
+P scheduling, WAITP, MFP, readiness and publication remain in the
+original emitter path. Target restrictions and cache identity
+requirements from V8 remain. No production FMA is enabled.
+
+Combined P/Q qualification executes the generated fixture under all
+six arithmetic policies at O0/O3, with and without scalar readiness
+planning. Within each policy, complete state and callback traces must
+agree exactly; interpreter control state and the directed exact P
+observations must agree across policies. Approximate interpreter
+differences are recorded, not treated as strict arithmetic acceptance.
+The V9 P fixture requires callback bypass on admitted operations and
+one callback on the rejected zero scalar root. Existing ABI rejection
+tests remain; independent cross-policy library provenance and retail
+acceptance are separate checks.
+The parent must explicitly support the distinct token and ABI before
+retail admission. Keep generated objects and caches separate.
+
+### A6.3a — Fused MAC with pre-product cancellation admission
+
+A standalone scalar/packed candidate uses explicit LLVM FMA intrinsics
+and the V5 exponent/latch admission domain. The product exponent can
+be either the biased sum or that sum plus one. Reject opposite-sign
+cancellation within one exponent step of either possible exponent,
+without executing a separate preliminary floating-point multiply.
+Zero products use exponent zero for this test. Subtraction flips the
+multiplicand sign. Refusals use the existing V5 non-fused guard.
+
+The compiled comparison measures complete-function codegen and
+admission against V5, tests exact refusal/latch behaviour, and bounds
+admitted numerical changes. Hardware FMA evidence uses x86-64-v3;
+production policy selection and host feature/fallback design are
+deferred pending measurements. No existing policy identity changes.
+
+### A6.4a — Mixed-lane ADD/SUB and zero identity
+
+This scalar/packed candidate admits ordinary exponent 25..253 pairs,
+as in V5, and handles exponent-zero operands as exact guest integer
+identities even if the other operand is not IEEE finite. Both-zero
+results preserve the guest signed-zero rule. Exceptional nonzero lanes
+are sanitized before host arithmetic and use strict integer fallback;
+handled lanes retain their own results in a mixed vector. Subtraction
+flips the second sign and uses one native ADD.
+
+The comparison checks the original strict range flags, exact identity
+and fallback values, the existing one-step bound for normal operands,
+mixed lane coverage, all-normal V5 equivalence and disassembly. The
+candidate is not selected by any production policy. Static complete
+object metrics do not demonstrate a speedup; selection requires
+measured evidence and policy compatibility review.
+
+### A6.5a — Guarded reciprocal estimates
+
+Compare SSE reciprocal and reciprocal-root estimates, with optional
+single Newton refinement, against V5 normalized division and RSQRT.
+Only positive bounded significands reach host estimate instructions;
+V5 packing handles guest signs, zero and saturation. Exponent
+adjustments outside -124..125 use V5. No contraction is enabled.
+Qualification checks relative error (0.05% raw, 0.0001% refined),
+exact fallback, directed range transitions and instruction emission.
+No production selection, scheduling, ABI or Q/P readiness changes.
+
+### A6.6a — Simple native EFU arithmetic candidates
+
+The generated VU1 program currently calls the shared runtime EFU
+callback and schedules the returned value/latency through its P
+pipeline. This batch introduces development-only LLVM helpers for
+ESADD, ERSADD, ELENG, ERLENG, ESUM, ESQRT, ERSQRT and ERCPR.
+Normal exponent 100..154 operands use native scalar/packed arithmetic.
+Vector exponent-zero payloads flush to signed zero; W is ignored
+for the three-component square operations. ESUM conservatively
+rejects mixed signs. Scalar zero, out-of-domain exponents and
+reciprocal of an all-zero square sum reject to the existing callback.
+
+The helpers return the current callback-style packed value/latency
+or zero on refusal. The compiled comparison uses the existing
+runtime EFU probe, whose shared arithmetic remains strict even in
+a V5 build. Compare sign, zero, up to 16 encoding steps on admitted
+results, exact model latency, admission and assembly. No production
+emitter, callback ABI, WAITP, MFP or P readiness changes. The five
+polynomial operations remain untouched. No measured throughput claim.
+
+### A6.6b — Bounded native EFU polynomial arithmetic
+
+Development-only ESIN, EEXP and EATAN/xy/xz candidates preserve the
+current coefficient words and polynomial evaluation grouping, but
+replace integer arithmetic with explicit binary32 multiply/add/divide.
+ESIN/EEXP admit magnitudes 0.125..1; arctangent admits positive
+inputs 0.125..<8 and reduced magnitudes 0.125..0.5. All other domains
+return refusal, notably the known EATAN cancellation at -1. No
+contraction, global fast math, scheduling or ABI change. Compare all
+five operations against the runtime EFU probe for exact model latency,
+admission, sign and zero, with a provisional 32-encoding-step ceiling.
+No production selection or performance claim pending compiled evidence.
+
+### A6.7a — Exact packed VU comparison candidates
+
+VU0 already emits packed MAX/MINI and CLIP. VU1 emits scalar lane
+comparisons; its multi-lane cross products already use packed shuffles.
+This batch adds standalone exact packed comparison candidates. Raw
+MAX/MINI maps each word to a signed integer ordering key, preserving
+signed zero, exponent-zero payloads and exponent 255. CLIP uses
+unsigned magnitude comparisons with exponent-zero suppression and
+interleaved positive/negative lane bits, ignoring source W. No host
+floating-point comparisons are used.
+
+The compiled comparison extracts the actual scalar VU1 helpers and
+recreates the existing lane staging/CLIP bit assembly. Require exact
+results, packed integer instruction emission, and retain assembly
+metrics. No production selection, register writes, flags, history or
+ABI changes. Cross product and conversion lowering are unchanged.
+
+### A6.8a — Narrow exact MMI absolute and minimum candidates
+
+The existing PABSH widens eight halfwords to eight words; PABSW uses
+a sign/negate/select and explicit minimum correction. Use lane-sized
+LLVM abs with INT_MIN defined (false poison argument), followed by
+unsigned minimum against INT_MAX. PMINH/PMINW use explicit signed
+minimum intrinsics instead of compare/select. PMAX already uses smax
+and is unchanged. Standalone codegen compares the current emitter's
+operation sequence with the candidate and an independent signed
+integer reference. Exhaust all 65536 halfword inputs, add directed
+word limits and random vectors, and require exact bits and native
+packed instruction emission. No production change or claimed
+speedup pending evidence.
+
+### A6.8b — Exact packed halfword multiply/accumulate candidates
+
+The current MMI2 emitter extracts, sign extends and multiplies each
+halfword independently. Compare packed signed 16-to-32 products,
+wrapping eight-lane accumulation, and even/odd shuffles for PMADDH,
+PMSUBH, PHMADH, PHMSBH and PMULTH. Preserve all eight accumulator
+words, including the current deterministic model of undocumented
+PHMADH/PHMSBH odd words, and the four even destination words.
+Qualification compares the existing scalar sequence and an independent
+integer oracle across limits, wraparound and mixed/random operands,
+requires packed multiplication, and retains complete assembly metrics.
+Standalone candidate only; no new hardware accuracy or throughput
+claim, production selection or ABI changes. Word MAC remains separate.
+
+### A6.8c — Exact packed word multiply/accumulate candidates
+
+Compare two-lane signed/unsigned widening products for PMULTW,
+PMULTUW, PMADDW, PMADDUW and PMSUBW. Select even GPR words, combine
+the low words of LO0/HI0 and LO1/HI1 into two wrapping accumulators,
+and sign extend each resulting HI/LO word even for unsigned products.
+The full 128-bit destination contains the two complete 64-bit results.
+The candidate uses little-endian lane packing, as in the x86-64
+comparison; no change to the guest layout or existing division path.
+
+Qualification compares a scalar transcription of the current emitter
+and an independent integer oracle, including arbitrary prior upper
+bank words, ignored odd GPR words, sign boundaries and wraparound.
+Record packed widening multiplication selection and full object metrics
+rather than assume every compiler chooses the same instructions.
+Standalone candidate only; no production selection or claim of improved
+hardware accuracy or runtime throughput.
+
+### A6.9a — Exact MAC/STATUS flag reduction
+
+The VU1 emitter already has opt-in deferred/dead MAC packing and a
+conservative CFG liveness plan. Do not widen that proof here. Compare
+a single concatenated predicate packing for live MAC, a multiply-based
+nibble compression for STATUS, and direct active-group reductions when
+MAC is independently proven dead. Preserve masked lane behavior,
+the old STATUS mask (0xff0), intermediate product sticky events,
+and current-to-sticky propagation. The dead variant returns a zero
+placeholder, not an architectural MAC write. History timestamps,
+readiness, accumulator overflow latch and callback observations are
+outside the candidate and remain unchanged.
+
+Qualification uses a scalar transcription and independent integer
+oracle, exhaustive 65536 predicate combinations at full mask, plus
+every destination mask with random/edge operands and prior STATUS.
+Retain complete object metrics for live/dead variants. Standalone
+only, little-endian x86-64 comparison; no production policy selection
+or measured runtime claim.
+
+### A6.10a — Preserve cached vector SSA across partial writes
+
+Extend the existing opt-in register residency pilot (bit 1), without
+changing default lowering or introducing a new arithmetic identity.
+When a full VF or ACC vector already dominates the current write,
+merge selected lanes using a constant vector select or inserts rather
+than discarding the cached SSA value. When every scalar lane is known,
+assemble the full vector from those lanes instead of reloading it.
+Original write-through stores, lower-before-upper writeback, VF0,
+ACC overflow latch, dynamic-pair cache invalidation and backing flush
+points are unchanged. Do not carry a cached vector across a new
+dispatcher entry or widen the set of eligible callbacks.
+
+The VU1 fixture accepts --register-cache; the existing interpreter
+comparison now also runs normal, stores, accumulator and accumulator
+branch cases with pilot bit 1, at O0 and O3. The normal pilot case
+requires actual partial-vector reuse in generated IR. This is an
+opt-in emitter change, not default selection. Compiled qualification
+and retail instruction/load-store metrics remain outstanding.
+
+The V8r1/V9r1 estimate revision preserves exact power-of-two divisors,
+equal DIV significands and power-of-four RSQRT divisors using the prior
+native arithmetic. This prevents a rounded exact Q result from changing
+downstream zero/sticky STATUS flags in the directed pipeline fixture.
+The previous V8/V9 ABI values 0x8000001b/0x8000001c are retired;
+corrected builds use 0x8000001d/0x8000001e respectively.
+
+Combined cross-policy qualification retains the actual generated VU1 IR,
+compiled library, matching loader and capture for each of the six builds.
+A dependent CI job verifies identical capture identity and file hashes,
+then exercises all 36 loader/library combinations (six positive, thirty
+negative) without rewriting the libraries' metadata. The existing
+synthetic obsolete-ABI checks continue to cover retired values.
+
+### A6.11c.3 — Matched combined acceptance
+
+Retain five actual generated modules per policy, including the previously
+unmatched P fixture. Recompile them on the same CI runner/compiler at
+O0/O3 for baseline x86-64 and x86-64-v3; retain per-module object bytes,
+assembly, instruction counts, compiler versions and source hashes, with
+matched aggregate CSV and JSON. Require all 48 P/Q execution records and
+the 36 actual cross-policy admission checks. Code-size changes are
+reported rather than treated as retail throughput; no automatic policy
+promotion. These measurements do not substitute for ps2autotests,
+parent cache/target admission or matched retail replay acceptance.
+
+### A6.13a — Exact funnel shift and COP1 equality
+
+QFSRV uses LLVM's modulo-width i128 right funnel shift: rt at count zero,
+otherwise the low 128 bits of the concatenation {rs,rt} shifted right.
+Only the used intrinsic is declared. C.EQ.S compares raw equality or a combined exponent-zero predicate,
+since ordered-key conversion is unnecessary for equality. Each repeated
+JIT comparison must reset the guest PC and exit reason: the earlier
+fixture accidentally returned via unknown-entry dispatch after its first
+instruction. The retained production IR passed 65,761 cases at each of
+O0 and O3 with the corrected fixture. C.LT.S/C.LE.S retain the existing
+ordering because isolated alternatives did not consistently reduce code
+size on both x86 targets. No arithmetic policy or ABI change.
+
+Directed production JIT qualification covers all 128 shift counts,
+noncanonical saved counts, both destination aliases and discard, as well
+as randomized raw equality, exponent-zero payloads, exponent-255 words,
+FCSR preservation and guest PC/exit state. Retain actual fixture object
+metrics at O0/O3 for baseline x86-64 and x86-64-v3. Isolated clang 17 O3
+comparisons: QFSRV 21 -> 12 instructions (65 -> 42 bytes); C.EQ.S
+18 -> 10 instructions (54 -> 30 bytes), both targets. Isolated equivalent
+IR passed 32,768 QFSRV and 65,636 equality comparisons; these are not
+full-emitter results or retail performance measurements.
+
+### A6.13b.1 — Shared exact VU0 SIMD comparisons
+
+VU0 MAX/MINI now uses the shared signed-order SIMD key and CLIP uses
+the shared unsigned-magnitude predicate packing. Mask and VF0 handling,
+source/broadcast selection, CLIP history, flag writeback, and sync
+boundaries remain in the existing VU0 templates. No policy or ABI change.
+
+The integer-oracle production fixture exercises 55 opcode/operand/mask
+shapes, each with 324 directed, 256 random and one failed-sync case at
+O0/O3 (63,910 planned executions). It checks complete VF and VU0 state,
+dispatch PC/exit, and callback observations, and retains actual emitted
+object metrics for vector MAX/MINI and CLIP on both x86 targets.
+
+Local qualification used the retained V8r1 combined EE IR from CI
+48580324842 with direct wrappers around the original and revised
+VU0 helper bodies, not a newly built production emitter. Both bodies
+passed 31,955 integer-oracle cases per optimization level, 127,820
+total comparisons. Clang 17 O3 fixed-operation wrapper measurements
+(including synchronization and architectural writeback):
+
+| Operation | x86-64 instructions / symbol bytes | x86-64-v3 instructions / symbol bytes |
+| --- | --- | --- |
+| MAX/MINI (each) | 44 / 178 -> 40 / 156 | 38 / 154 -> 36 / 138 |
+| CLIP | 67 / 270 -> 62 / 242 | 65 / 267 -> 62 / 249 |
+
+The isolated wrapper explicitly inlines the operation helper for a
+matched comparison; these are not measured retail gains or full
+production-module code-size results. Hosted fixture qualification
+is still required. MAC/STATUS reduction is a separate next batch.
+
+### A6.13b.2 — VU0 packed MAC and STATUS
+
+Pack the four active Z/S/U/O predicate groups into one i16, then
+merge the old MAC high bits and selected outer-product W group.
+Unselected W is cleared; only the newly calculated overflow nibble
+can update the ACC latch. STATUS is reduced from the merged MAC,
+preserving prior I/D and sticky flags, including intermediate product
+events. Synchronization, output writeback order, and VI16/VI17 mirroring
+are unchanged. No dead-flag assumption or arithmetic policy/ABI change.
+
+Local Clang 17 qualification compiled matched standalone wrappers of
+the prior and revised flag reduction sequences. Each implementation
+passed 81,920 independent integer-oracle cases per target and optimization
+level (655,360 comparisons total). The corpus exhausts all 65,536 new
+MAC words and covers every destination mask, outer W selection,
+ACC/non-ACC destination, old MAC/latch/status and product events.
+
+| Target | Optimization | Host instructions | Function symbol bytes |
+| --- | --- | ---: | ---: |
+| x86-64 | O0 | 174 -> 168 | 654 -> 650 |
+| x86-64 | O3 | 164 -> 151 | 613 -> 592 |
+| x86-64-v3 | O0 | 170 -> 153 | 649 -> 592 |
+| x86-64-v3 | O3 | 134 -> 129 | 546 -> 513 |
+
+These are isolated wrapper measurements (GNU objdump instruction counts,
+nm symbol sizes), not retail or complete generated guest module reductions.
+Hosted qualification extracts the actual helper closure from the production
+VMUL module and checks the same oracle at O0/O3 on both x86 targets
+(v3 execution only when supported); retain the emitted object metrics
+for the closure and 12 actual guest modules, including both outer
+product forms, empty/single/full masks and an ACC chain. Fresh full
+production emitter build and integration qualification remain pending.
+
+### A6.13c.1 — Exact native word division
+
+DIV/DIVU, DIV1/DIVU1, PDIVW/PDIVUW share one inline IR emission
+routine. Signed INT_MIN/-1 uses INT_MIN/1, which already yields the
+correct wrapped quotient and zero remainder, eliminating numerator
+repair and both overflow-result selections. A zero divisor still
+selects the deterministic guest quotient and original dividend.
+PDIVW/UW uses i32 rather than i64 division, retaining signed extension
+of the two independent HI/LO banks. No policy/ABI change.
+
+Local Clang 17 matched C++ arithmetic wrappers on baseline x86-64 and
+x86-64-v3 at O0/O3 passed 65,680 integer-oracle pairs for each of six
+implementations (1,576,320 comparisons total, including the exploratory
+branch alternative). O3 wrapper instruction/symbol byte counts:
+
+| Operation | Before | Revised |
+| --- | ---: | ---: |
+| Scalar signed | 36 / 106 | 24 / 61 |
+| Packed signed per lane | 32 / 83 | 24 / 61 |
+| Packed unsigned per lane | 14 / 35 | 14 / 35 |
+
+These are isolated C++ wrappers, not full guest module measurements.
+Hosted CI retains the actual emitted scalar and packed-word modules
+at O0/O3 on both x86 targets and checks 26,304 randomized/directed
+guest executions, in addition to existing console-vector and packed
+division regressions. No local full-emitter qualification is claimed.
+
+PDIVBW remains unchanged: the straightforward per-lane i32 alternative
+increased the four-lane O3 wrapper instruction count from 84 to 86
+(223 bytes unchanged). The exploratory shared zero/-1 branch reduced
+it to 74 instructions / 198 bytes on both x86 targets and passed all
+65,536 signed halfword divisor values per target against the oracle.
+Evaluate that shared control-flow form separately in A6.13c.2.
+
+### A6.13c.2 — Shared PDIVBW exceptional control flow
+
+PDIVBW branches once on the signed low-halfword divisor for all four
+numerators. Zero selects the existing signed quotient fallback and
+original remainder vector; -1 performs wrapping vector negation with
+zero remainder (including INT_MIN). Only other divisors reach the
+i32 vector-shaped sdiv/srem; x86 lowers these to scalar native division.
+All three paths join before the unchanged full-width HI/LO writeback.
+No per-lane exceptional guards, no i64 division, no policy/ABI change.
+
+Matched isolated LLVM IR wrappers, compiled with Clang 17, passed all
+65,536 halfword divisors per implementation, optimization level and
+target. Each input included INT_MIN, INT_MAX, two random word lanes
+and randomized unused divisor bits. Tested original i64, shared
+exceptional branches with scalar i32 division, and shared branches
+with vector-shaped i32 division: 786,432 four-lane comparisons total.
+The vector-shaped form was smallest in all four configurations.
+
+| Target | Optimization | Original instructions / symbol bytes | Selected instructions / symbol bytes |
+| --- | --- | ---: | ---: |
+| x86-64 | O0 | 100 / 321 | 76 / 283 |
+| x86-64 | O3 | 108 / 349 | 54 / 194 |
+| x86-64-v3 | O0 | 97 / 323 | 66 / 273 |
+| x86-64-v3 | O3 | 93 / 306 | 45 / 167 |
+
+These are matched isolated IR wrappers with input/output memory and
+all exceptional paths, not complete guest module counts or retail
+throughput. Extend the production division fixture with the exhaustive
+halfword corpus at O0/O3 (131,072 guest executions), retaining compiled
+objects for both x86 targets. Existing PDIVBW alias, zero register,
+cross-block and repeated-instruction tests remain active. Fresh
+production emitter and hosted CI qualification are outstanding.
+
+### A6.13d — Exact native COP1 conversion reductions
+
+CVT.S.W retains a defined i64 back-conversion, then uses the signed
+modulo-i32 rounding delta to detect magnitude overshoot and subtract
+one raw ULP when needed. This is exact even if INT_MAX rounds to 2^31.
+CVT.W.S checks the raw magnitude and sanitizes out-of-range input
+before native fptosi. The sign mask XOR INT_MAX gives the existing
+saturated result, including exponent-255 payloads. Both leave FCSR
+and ACC unchanged; no policy or ABI change.
+
+Matched standalone LLVM IR functions compiled with local Clang 17
+at O0/O3 for x86-64 and x86-64-v3. All eight candidate/reference
+forms passed the integer-oracle corpus (69,119 distinct CVT.W.S
+inputs and 89,466 distinct CVT.S.W inputs per configuration;
+2,537,360 comparisons total). The selected forms additionally passed
+634,340 host FE_INVALID checks. The branch-only CVT.W.S and saturating
+intrinsic variants were rejected: Clang O3 can speculate the former
+and both can raise host invalid exceptions despite correct guest
+results. Do not replace the sanitized operand with a result-only guard.
+
+| Operation | Optimization | Previous instructions / bytes | Selected instructions / bytes |
+| --- | --- | ---: | ---: |
+| CVT.W.S | O0 | 16 / 61 | 13 / 47 |
+| CVT.W.S | O3 | 12 / 40 | 12 / 40 |
+| CVT.S.W | O0 | 17 / 50 | 12 / 34 |
+| CVT.S.W | O3 | 14 / 42 | 11 / 30 |
+
+Counts match for both x86 targets (GNU objdump, nm symbol sizes).
+These are isolated compiled IR measurements, not production guest
+module or retail measurements. Hosted qualification adds 634,340
+guest executions covering distinct and aliased FPR destinations,
+all raw exponent classes, integer precision boundaries, full guest
+state preservation, and FE_INVALID; retain actual emitted objects
+for both x86 targets. Fresh full emitter build and CI are outstanding.
+
+### A6.13e — Guarded native unaligned memory merges
+
+LWL/LWR/LDL/LDR and SWL/SWR/SDL/SDR use the existing opt-in
+scalar physical RAM descriptors for the aligned containing word
+or doubleword. Factor the existing scalar gate without changing
+its emitted guard body. The new direct arm uses bounded shifts
+and a shifted all-ones mask to merge only the affected byte lanes.
+LWL sign-extends; LWR sign-extends only a complete word, retaining
+bits 32..63 on a partial merge. The high 64 GPR bits are untouched.
+
+The original unaligned helper calls remain in the rejected arm
+with the original effective address and old/source value. Null,
+disabled, short and nonphysical spans do not take the direct path.
+Stores retain the original observation before checking the span,
+including a callback that changes the descriptor. No guest
+alignment exception is added, no memory fault/bus ABI or arithmetic
+policy changes. Both descriptors remain opt-in.
+
+Local standalone LLVM IR mirroring the new gate and merge sequences
+passed 196,608 independent byte-oracle checks compiled by Clang 17
+(O0/O3, x86-64 and x86-64-v3). Of these, 49,152 used direct RAM and
+147,456 used the instrumented fallback. The isolated fixture uses
+synthetic descriptor offsets and a callback instead of the real
+bus; this is not full production emitter or MMIO qualification.
+
+O3 isolated wrapper instruction counts (including guard and
+instrumented fallback):
+
+| Operation | x86-64 | x86-64-v3 |
+| --- | ---: | ---: |
+| LWL | 29 | 24 |
+| LWR | 34 | 31 |
+| LDL | 28 | 23 |
+| LDR | 26 | 23 |
+| SWL | 32 | 30 |
+| SWR | 30 | 28 |
+| SDL | 32 | 30 |
+| SDR | 30 | 28 |
+
+The direct arm eliminates the unaligned runtime helper call for
+eligible RAM, but adds inline code relative to the call-only guest
+site. No total host instruction reduction or retail speedup is
+claimed. Hosted CI retains real emitted modules and object metrics
+and plans 26,112 guest executions (6,144 direct, 19,968 rejected)
+with register alias/discard, negative displacement, byte offsets,
+boundary and wrap cases, full guest state, fallback arguments,
+and store-trace ordering/descriptor invalidation. Existing C++
+runtime merge regression remains active. Full emitter build and
+CI qualification remain outstanding; parent integration and
+matched retail performance remain deferred.
+
+### A6.13f — Specialized synchronized COP2 transfers
+
+QMFC2/QMTC2, CFC2 (all indices), and ordinary CTC2 transfers use
+decoded register indices directly in LLVM IR. Retain the existing
+GPR flush/invalidation and exact interlock mode, check both the
+installed state and scheduler callback, then call the callback
+once. A nonzero result exits at the guest transfer PC with the
+existing unsupported reason. All data reads occur after successful
+synchronization, including reloading the VU0 pointer for control
+register transfers. Missing post-sync state follows the original
+defined read-zero/write-discard behavior. VF0, GPR0, partial R
+readback, control masks, read-only registers, and CLIP mirroring
+are preserved. CTC2 STATUS, FBRST and CMSAR1 remain on the original
+helper path, including host control actions. No new runtime import,
+policy, ABI or scheduling assumption.
+
+A local standalone LLVM IR reproduction of the gate and specialized
+transfer sequences used a miniature ABI and an independent register
+oracle. Clang compiled 276 configurations for each of x86-64 and
+x86-64-v3 at O0/O3, and all 30,912 comparisons passed (four seeds
+and seven callback/state scenarios per configuration). This is
+isolated evidence, not the production emitter or C++ runtime.
+No instruction-count reduction or retail speedup is asserted:
+inline transfer sequences remove the generic helper call but
+duplicate some synchronization code at the guest site.
+
+Hosted CI emits 384 actual guest modules (192 configurations
+at O0/O3 host optimization), compares whole CPU and both VU states,
+callback records and state-pointer identity against the original
+C++ helpers, and retains representative x86 object metrics. The
+existing transfer regression additionally covers branch delay slots
+and GPR-cache producer/consumer chains. Full emitter build,
+integration qualification and retail measurements remain pending.
+
+### A6.13g — Native VU0 indexed memory
+
+VLQI/VSQI/VLQD/VSQD specialize the decoded VI/VF indices and
+destination mask. Reuse the synchronized COP2 transfer gate;
+its emitted register-transfer sequence is unchanged. Valid bases
+0..15 synchronize once (FINISH_TO_E), then use the post-callback
+VU0 state. Invalid control-register bases retain the original
+runtime rejection path. Predecrement/postincrement uses wrapping
+i16 arithmetic; data addresses use the low eight VI bits, scaled
+by 16 for the 4 KiB data memory. VI0 never changes.
+
+Full masks use a packed 128-bit transfer; adjacent selected lanes
+use a 64-bit move and isolated lanes use 32-bit moves. Disabled
+lanes are never accessed, VF0 stores use architectural constants,
+and discarded VF0 loads omit unobservable ordinary-memory reads.
+Empty masks still perform the specified index update. Preserve
+the original empty-mask behavior if synchronization removes VU0
+state; a nonempty operation needing a backing state fails closed
+rather than dereferencing a missing pointer. No ABI or policy change.
+
+Local Clang 17 miniature-ABI LLVM IR reproduction of the final
+sequence passed 20,480 independent lane-oracle comparisons:
+320 opcode/mask/register configurations, two boundary seeds,
+eight callback/state scenarios, both x86 targets at O0/O3.
+An earlier broader seed pass completed 61,440 checks across three
+target/optimization combinations and a fourth 5,120-case subset,
+before the empty-mask post-sync-null behavior was refined.
+Do not conflate these with the final candidate's qualification.
+
+Hosted CI plans 640 actual emitted guest modules and 46,400
+differential executions against the unchanged C++ runtime helper,
+covering all masks, VI/VF zero, 16-bit boundary values, 4 KiB
+wrapping, callback mutation/replacement/failure, missing state,
+and complete CPU/VU memory preservation. Retain representative
+compiled object metrics. The existing C++ indexed-macro regression
+remains active. Full production emitter validation and retail
+performance measurements remain outstanding. The direct path
+removes the generic opcode helper and lane loop; no overall
+host code-size or throughput reduction is claimed.
+
+### A6.13h.1 — Shared terminal VU0 cold exits
+
+Repeated terminal VU0 failures (native transfers, indexed post-sync
+failure, original generic macro/control failures) share one per-guest
+function block. Record the emitted terminal body ranges before text
+optimization, and replace only those bodies with a branch. The shared
+block selects the exact failing PC with a phi and performs the original
+PC and unsupported-reason stores and return. Keep single-site
+functions unchanged. No additional call, runtime import, GPR
+publication, scheduler action, or entry/dispatch change.
+
+Compared three forms using standalone synthetic LLVM IR wrappers with
+1, 2, 4, 8 and 16 synchronized transfer sites, local Clang 17, O0/O3,
+baseline x86-64 and x86-64-v3. Measured defined text symbol bytes and
+objdump instruction lines (including padding instructions). 60
+compiled objects and 60 corresponding shared libraries; 2,220
+executions, 1,480 candidate-versus-inline comparisons all matched
+CPU bytes, result and callback sequence. Includes individual failure
+positions, missing descriptors, null runtime, callback mutation and
+replacement, and nonzero out-of-range callback results.
+
+| Sites | O0 inline bytes / instructions | O0 shared bytes / instructions | O3 inline and shared bytes / instructions |
+| --- | ---: | ---: | ---: |
+| 2 | 353 / 83 | 344 / 83 | 185 / 53 |
+| 4 | 635 / 151 | 590 / 143 | 325 / 87 |
+| 8 | 1421 / 287 | 1241 / 263 | 612 / 155 |
+| 16 | 2861 / 559 | 2510 / 503 | 1208 / 291 |
+
+Both targets produced the same counts. A separate cold noinline
+tail-call helper reduced O0 bytes at multiple sites but grew O3
+text (16 sites: 1208 to 1266 bytes); reject it. Sharing a single
+site also grew O0 text, so require at least two failure blocks.
+No claim of O3 hot-path speedup, stack reduction, or retail
+performance. These are synthetic matched wrappers, not full
+production guest modules.
+
+Hosted CI will emit six real guest functions, reconstruct the
+individual failure bodies for matched comparison, and exercise
+1,112 differential cases across O0/O3 including duplicate failure
+PCs in the mixed indexed/control sequence. Retain both IR versions,
+objects and disassembly for both x86 targets. Full production
+emitter qualification and measured retail hot/cold footprint
+remain outstanding. Next evaluate diagnostic and memory fallback
+outlining independently; do not promote code-size regressions.
+
+### A6.13h.2 — Repeated quadword store fallback outlining
+
+SQ/SQC2 modules with two or more emitted fallback call sites use
+one internal noinline forwarding wrapper. The original
+ee_store_quadword definition and its guard remain byte-for-byte
+unchanged; a single-site module retains the original direct call.
+The fused RAM probe, direct RAM guard, source SSA context and
+fallback ordering are unchanged. Both FIFO trace observations
+precede the single FIFO write; ordinary scalar fallback retains
+trace/write interleaving and reloads the trace flag for each lane.
+No new runtime import, guest ABI or policy change.
+
+Local matched C reproductions of the guard/fused-probe/fallback
+sequence used a miniature runtime and deterministic mock bus.
+Clang 17 compiled 60 objects and corresponding shared libraries
+(1/2/4/8/16 sites, O0/O3, both x86 targets, always_inline,
+noinline and noinline+cold). 3,200 candidate-versus-inline
+comparisons passed, comparing RAM and bus bytes, ordered callback
+records and trace-flag mutation. These are C wrapper measurements,
+not the actual emitted LLVM modules. Selected noinline O3 totals
+for guest and local helper defined symbol bytes:
+
+| Sites | x86-64 inline -> outlined | x86-64-v3 inline -> outlined |
+| --- | ---: | ---: |
+| 2 | 1021 -> 749 | 1021 -> 739 |
+| 4 | 2050 -> 1111 | 2050 -> 1091 |
+| 8 | 4190 -> 1874 | 4190 -> 1810 |
+| 16 | 8518 -> 3479 | 8518 -> 3351 |
+
+O0 16-site combined bytes: 27623 -> 6372 on both targets.
+The cold attribute was not selected: fallback frequency depends on
+the installed descriptors, and larger chains had worse O3 code size
+with that hint. Do not infer retail throughput from these totals.
+
+CI adds five real SQ/SQC2 chain fixtures, reconstructs the original
+inline call form, and plans 400 differential comparisons across
+O0/O3, including direct RAM, exact/short span, fused probe, FIFO,
+scalar trace order, flag mutation and null runtime. Retain both
+emitted IR variants and object/disassembly metrics for both targets.
+The optional exact-body cross-module sharing experiment retains the
+original helper fingerprint; outlined modules have different direct
+call inventories and must be re-inventoried before that experiment.
+No full emitter or real bus build was run locally, and no hot-path
+latency, stack or retail improvement is yet established.
+
+### A6.13i.1 — Architectural state traffic inventory
+
+[Source inventory and residency qualification plan](docs/A6_13I_REGISTER_RESIDENCY.md).
+Existing COP1 write-through FPR/ACC tracking, VU0 post-sync operand reuse,
+and VU1 partial-vector pilot are retained. First audit observer mutation
+and SSA validity before extending FCSR tracking. No production lowering,
+policy or native admission change is selected by this inventory.
+
+### A6.13i.2a — Guarded FCSR residency experiment
+
+The timing observer is documented as pure observation, but its opaque
+user context does not establish LLVM aliasing guarantees. A standalone
+write-through FCSR candidate reloads after observer/trace publication.
+Clang 17: 16,384 matched comparisons passed; 16-update O3 wrapper
+bytes increased from 1629 to 1709 (x86-64) and 1574 to 1824
+(x86-64-v3). Reject this form without a measured compensating benefit.
+See [inventory and evidence](docs/A6_13I_REGISTER_RESIDENCY.md) and
+`tools/probe_cop1_fcsr_residency.py`. No production change.
+
+### A6.13i.2b — Single observation-free COP1 chain guard
+
+A matched standalone Clang 17 experiment passed 16,384 comparisons.
+For a 16-update O3 chain, the guarded entry is 175 instructions / 570
+bytes versus 334 / 1223 for the original, but retaining the observed
+path increases combined footprint to 509 instructions / 1793 bytes.
+No measured throughput justifies selection; retain existing COP1
+lowering and continue with VU0. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_cop1_chain_guard.py`.
+
+### A6.13i.3 — Post-sync VU0 operand acquisition
+
+A standalone C++23 operand/merge probe passed 16,128 comparisons.
+Explicit read pruning reduces O0 wrapper size, but six of nine O3
+configurations are unchanged and three broadcast cases grow. Retain
+existing VU0 specialization; no production change or FMAC arithmetic
+qualification is claimed. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_vu0_operand_acquisition.py`.
+
+### A6.13i.4 — VU1 local storage cost experiment
+
+Standalone C++23 direct versus local VF/ACC storage probe: 36,864
+matched comparisons passed. O3 wrapper sizes and stack-reference
+instruction counts increased in all four modeled workloads. Dynamic
+production execution already uses local storage independent of bit 1;
+this probe is not production pilot-on/off qualification. Retain existing
+implementation. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_vu1_residency.py`.
+
+### A6.13i.5a — Emitted VU1 residency qualification
+
+Add a strict CI comparison of the real VU1 register-cache pilot on/off
+for normal, stores, acc and acc-branches. Retain eight modules and 32
+native objects with static metrics and exact interpreter differential
+results under strict-combined-arithmetic/residency. Local syntax and
+synthetic ELF metric smoke checks passed; actual fixture qualification
+is pending CI. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md).
+
+### A6.13j.1 — Native VU0 microprogram feasibility
+
+Separate read-only explicit-PC micro decode from advancing fetch, retaining
+the existing decode tables and wrap semantics. This prepares conservative
+native preflight without selecting native execution. VU1 arithmetic helpers
+may be reusable, but its 16 KiB addressing, whole-program ABI and private
+pipeline contract cannot be substituted for the 4 KiB VU0 bounded scheduler.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.2 — Restricted VU0 IALU preflight
+
+Read-only prefix inventory for seven canonical lower integer ALU operations
+with unflagged upper NOP, bounded by cycle/pair budgets and one revolution.
+Reject live pipeline/control state and unsupported encodings before effects.
+No native execution enabled. Directed runtime tests added, pending CI.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.3 — Restricted native VU0 IALU prototype
+
+Development-only LLVM emitter for the seven preflight integer operations,
+with explicit low-halfword writes, VI backup aging and wraparound PC/TPC.
+Strict CI compares 32 planned native objects with real interpreter slices
+(512 state comparisons planned). No scheduler dispatch or cache admission.
+The actual VU1 residency artifact from run 48602506174 passed 16 fixture
+executions; mixed size results leave the existing pilot opt-in.
+
+### A6.13j.4 — Exact VU0 IALU code identity
+
+Capture both words of the admitted prefix and revalidate its original PC,
+current pipeline state, budgets and exact code bytes before any future
+native call. Directed runtime regressions added; no scheduler integration
+or native cache enabled. See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.5 — One-pass VU0 identity validation
+
+Fuse exact word comparison and restricted raw encoding validation in one
+traversal, keeping the original decoded preflight as the capture oracle.
+Add a 573,440-case selector differential matrix; execution and actual guard
+cost remain pending qualification. No native scheduler dispatch enabled.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.6a — VU0 guarded-native amortization benchmark
+
+Extend the strict development fixture with matched O3 timing of old/new
+guards, native-only, guarded-native and interpreter slices. Sixteen
+configurations, batch resets and full-state checks outside timed intervals;
+no timing acceptance threshold or scheduler dispatch. Results pending CI.
+
+### A6.13j.6b — Qualified VU0 bodies and extended prefix scaling
+
+Actual strict CI artifact: 512/512 full-state comparisons, 32 objects;
+eight-pair O3 bodies use 20 instructions/93 bytes (arithmetic) and
+14 instructions/80 bytes (VI backup). Extend matched qualification to
+64 pairs and 22 seeds: 56 objects, 1,232 planned comparisons and 28
+O3 timing configurations. Guard-inclusive timing and dispatch remain pending.
+
+### A6.13j.7 — Explicit guarded native VU0 slice adapter
+
+Completed CI shows 2.52–8.08x warm guarded-native fixture speedup over
+interpreter slices. Add a separate opt-in full-slice adapter for a trusted
+caller-provided compiled entry and exact identity, with interpreter fallback
+before effects on admission miss. Existing scheduler/default unchanged;
+new adapter timing and fallback differential cases await CI.
+
+### A6.13j.8a — Restricted VU0 workload coverage
+
+Add caller-owned opt-in slice profiling of full/partial eligible prefixes,
+entry slots, budgets, rejection counts and actual interpreter cycles.
+The original interpreter executes exactly once; no native dispatch or
+cache is enabled. Runtime regression and retail host wiring remain pending.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.14–A6.20 — Systematic native lowering follow-up
+
+See the [ordered roadmap](docs/A6_14_20_NATIVE_LOWERING_ROADMAP.md)
+and [A6.16 COP2 synchronization admission specification](docs/A6_16_COP2_SYNC_ADMISSION.md).
+Finish restricted VU0 qualification and pursue packed SSA, a separate
+host-native FP tier, explicit CFG/host-contract sync elision, liveness,
+outlining, capture-driven compilation and combined retail acceptance.
+No existing arithmetic policy or scheduler behavior is changed by this plan.

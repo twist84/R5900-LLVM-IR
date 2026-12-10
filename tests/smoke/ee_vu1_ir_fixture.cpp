@@ -67,17 +67,30 @@ int main(int argc, char** argv)
         return 0;
     }
     const bool scalar_readiness = argc == 4 && std::strcmp(argv[3], "--scalar-readiness") == 0;
-    if (argc != 3 && !scalar_readiness)
+    const bool register_cache = argc == 4 && std::strcmp(argv[3], "--register-cache") == 0;
+    const bool dead_mac = argc == 4 && std::strcmp(argv[3], "--dead-mac") == 0;
+    const bool defer_mac = argc == 4 && std::strcmp(argv[3], "--defer-mac") == 0;
+    const bool status_chain = argc == 4 && std::strcmp(argv[3], "--status-chain") == 0;
+    const bool sticky_status = argc == 4 && std::strcmp(argv[3], "--sticky-status") == 0;
+    const bool lane_dead = argc == 4 && std::strcmp(argv[3], "--dead-lanes") == 0;
+    const bool lane_window = argc == 4 && std::strcmp(argv[3], "--lane-window") == 0;
+    const bool region_ssa = argc == 4 && std::strcmp(argv[3], "--region-ssa") == 0;
+    if (argc != 3 && !scalar_readiness && !register_cache && !dead_mac && !defer_mac &&
+        !status_chain && !sticky_status && !lane_dead && !lane_window && !region_ssa)
     {
         return 2;
     }
+    const bool region_wrap = std::strcmp(argv[2], "region-wrap") == 0;
+    const bool region_loop = std::strcmp(argv[2], "region-loop") == 0;
     const uint32_t start = std::strcmp(argv[2], "wrap") == 0 ||
-        std::strcmp(argv[2], "branch-wrap") == 0 ? 0x3ff0u : 0x80u;
+        std::strcmp(argv[2], "branch-wrap") == 0 || region_wrap ? 0x3ff0u : 0x80u;
     t_code code{}, data{};
     for (size_t i = 0u; i < data.size(); ++i)
     {
         data[i] = static_cast<uint8_t>((i * 13u + (i >> 8u)) & 255u);
     }
+    const bool window_case = std::strcmp(argv[2], "lane-window") == 0;
+    const bool lane_case = std::strcmp(argv[2], "lane-liveness") == 0 || window_case;
     const bool conversion_case = std::strcmp(argv[2], "conversions") == 0;
     if (conversion_case)
     {
@@ -108,6 +121,20 @@ int main(int argc, char** argv)
         pair(code, pc, lo, hi);
         pc = (pc + 8u) & 0x3fffu;
     };
+    const auto upper = [](uint32_t op, uint32_t fd, uint32_t fs,
+                          uint32_t ft, uint32_t mask)
+    {
+        return op | (fd << 6u) | (fs << 11u) | (ft << 16u) | (mask << 21u);
+    };
+    if (region_wrap)
+    {
+        // Real wrapped RAW and partial writes with a later flag history
+        // reader forcing the dynamic lifter.
+        append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
+        append(k_nop, upper(0x2au, 5u, 4u, 3u, 15u));
+        append(k_nop, upper(0x2cu, 5u, 5u, 4u, 10u));
+        append(k_nop, upper(0x29u, 6u, 5u, 4u, 15u));
+    }
     append(integer(0x30u, 3u, 1u, 2u));
     append(integer(0x31u, 4u, 3u, 2u));
     append(integer(0x32u, 16u, 4u, 5u)); // IADDI -16
@@ -119,11 +146,6 @@ int main(int argc, char** argv)
     append(0x80000000u | (10u << 16u) | ((0x68u >> 2u) << 6u) | 0x3cu);
     append(0x80000000u | (11u << 16u) | ((0x69u >> 2u) << 6u) | 0x3du);
     append(0xdeadbeefu, k_upper | 0x80000000u);
-    const auto upper = [](uint32_t op, uint32_t fd, uint32_t fs,
-                          uint32_t ft, uint32_t mask)
-    {
-        return op | (fd << 6u) | (fs << 11u) | (ft << 16u) | (mask << 21u);
-    };
     if (std::strcmp(argv[2], "integer") != 0)
     {
         append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
@@ -132,6 +154,16 @@ int main(int argc, char** argv)
         append(k_nop, upper(0x01u, 3u, 2u, 3u, 15u)); // broadcast alias
         append(k_nop, upper(0x2bu, 7u, 2u, 3u, 15u));
         append(k_nop, upper(0x2fu, 8u, 2u, 3u, 15u));
+        if (std::strcmp(argv[2], "normal") == 0)
+        {
+            append(k_nop, upper(0x11u, 21u, 21u, 22u, 10u)); // MAXy, partial fs alias
+            append(k_nop, upper(0x17u, 22u, 21u, 22u, 5u)); // MINIw, partial ft alias
+            append(k_nop, upper(0x1du, 20u, 0u, 0u, 15u)); // MAXi, VF0
+            append(k_nop, upper(0x1fu, 20u, 22u, 0u, 10u)); // MINIi, partial
+            append(k_nop, upper(0x2bu, 0u, 21u, 22u, 15u)); // discard VF0
+            append(k_nop, upper(0x2fu, 20u, 21u, 22u, 1u)); // scalar W
+            append(k_nop, upper(0x2bu, 20u, 21u, 22u, 0u)); // zero mask
+        }
         append(k_nop, upper(0x3du, 7u, 2u, 9u, 15u)); // ABS special 0x1d
         append(0x40000000u, upper(0x22u, 10u, 2u, 0u, 15u) | 0x80000000u);
         append(k_nop, upper(0x20u, 11u, 2u, 0u, 15u)); // ADDq
@@ -180,6 +212,46 @@ int main(int argc, char** argv)
                 0x7ffu, k_upper); // ISW zero-extends 0xfffe
             append(special(0x3fu, 2u, 1u, 6u), k_upper);
             append((15u << 21u) | (20u << 16u) | (1u << 11u), k_upper);
+        }
+    }
+    if (lane_case)
+    {
+        const auto acc_op = [&](uint32_t op, uint32_t fs, uint32_t ft, uint32_t mask)
+        {
+            return upper(0x3cu | (op & 3u), op >> 2u, fs, ft, mask);
+        };
+        // VF: full overwrite, partial overlap, alias refusal, same-pair
+        // lower SQ observes the preceding upper result, and literal I.
+        append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+        append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+        append(k_nop, upper(0x2cu, 25u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 25u, 21u, 22u, 5u));
+        append(k_nop, upper(0x2au, 26u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 26u, 26u, 22u, 15u));
+        append(k_nop, upper(0x28u, 27u, 21u, 22u, 15u));
+        append((1u << 25u) | (15u << 21u) | (27u << 11u) | 0x220u,
+            upper(0x2au, 27u, 21u, 22u, 15u));
+        append(k_nop, upper(0x28u, 28u, 21u, 22u, 10u));
+        append(0x12345678u, upper(0x2cu, 28u, 21u, 22u, 15u) | 0x80000000u);
+        // ACC: dead full/partial value and latch writes; preserve both
+        // when a following MADD reads the old accumulator.
+        append(k_nop, acc_op(0x28u, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x2au, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x2cu, 21u, 22u, 5u));
+        append(k_nop, upper(0x29u, 29u, 21u, 22u, 15u));
+        append(k_nop, acc_op(0x28u, 21u, 22u, 10u));
+        append(k_nop, acc_op(0x29u, 21u, 22u, 15u));
+        append(k_nop, upper(0x29u, 30u, 21u, 22u, 15u));
+        if (window_case)
+        {
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+            append(k_nop, k_upper);
+            append(0x12345678u, k_upper | 0x80000000u);
+            append(k_nop, upper(0x2au, 24u, 21u, 22u, 5u));
+            append(k_nop, acc_op(0x28u, 21u, 22u, 15u));
+            append(k_nop, k_upper);
+            append(k_nop, acc_op(0x2cu, 21u, 22u, 10u));
+            append(k_nop, upper(0x29u, 30u, 21u, 22u, 15u));
         }
     }
     if (conversion_case)
@@ -253,7 +325,8 @@ int main(int argc, char** argv)
         append(k_nop, accumulator(0x2eu, 21u, 22u, 1u));
         append(k_nop, upper(0x2eu, 25u, 21u, 22u, 1u));
     }
-    const bool flag_case = std::strcmp(argv[2], "flags") == 0;
+    const bool history_case = region_wrap || std::strcmp(argv[2], "mac-history") == 0;
+    const bool flag_case = history_case || region_loop || std::strcmp(argv[2], "flags") == 0;
     if (flag_case)
     {
         const auto lower_flag = [](uint32_t major, uint32_t it, uint32_t is, uint32_t imm)
@@ -300,6 +373,48 @@ int main(int argc, char** argv)
         append(k_nop);
         append(integer(0x32u, 7u, 15u, 15u));
         append(k_nop);
+        if (history_case)
+        {
+            // Compare seven and eight later publications before a real
+            // historical reader. Mix scalar/zero/partial/full masks and
+            // cross-product effective XYZ masks. Keep every VI observation.
+            for (const uint32_t count : {7u, 8u, 12u})
+            {
+                append(lower_flag(0x15u, 0u, 0u, 0u));
+                append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+                for (uint32_t j = 0u; j < count; ++j)
+                {
+                    constexpr uint32_t masks[]{0u, 1u, 10u, 15u};
+                    append(k_nop, upper(j % 4u == 3u ? 0x2eu : 0x28u,
+                        24u, 21u, 22u, masks[j % 4u]));
+                }
+                append(lower_flag(0x1bu, 7u, 2u, 0u)); save(7u);
+                append(lower_flag(0x16u, 7u, 0u, 0xfffu)); save(7u);
+                append(lower_flag(0x1cu, 6u, 0u, 0u)); save(6u);
+            }
+            // FSSET consumes live MAC, including when paired with FMAC.
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+            append(lower_flag(0x15u, 0u, 0u, 0xac0u),
+                upper(0x29u, 25u, 21u, 22u, 15u));
+            append(lower_flag(0x1au, 7u, 2u, 0u)); save(7u);
+            append(k_nop, upper(0x2au, 24u, 21u, 22u, 15u));
+            append(k_nop, upper(0x28u, 24u, 21u, 22u, 15u));
+        }
+    }
+    if (region_loop)
+    {
+        // A link-free loop with an admitted chain on every iteration.
+        // The target has both an initial edge and a backedge, and must
+        // start a new region rather than consume stale SSA values.
+        append((0x08u << 25u) | (13u << 16u) | 3u);
+        append(k_nop, upper(0x28u, 4u, 2u, 3u, 15u));
+        append(k_nop, upper(0x2au, 5u, 4u, 3u, 15u));
+        append(k_nop, upper(0x3eu, 0x2au >> 2u, 4u, 5u, 15u)); // MULA
+        append(k_nop, upper(0x3cu, 0x28u >> 2u, 5u, 4u, 10u)); // ADDA partial
+        append(k_nop, upper(0x29u, 4u, 4u, 5u, 15u)); // MADD reads ACC
+        append(integer(0x32u, 31u, 13u, 13u)); // -1
+        append((0x29u << 25u) | (13u << 11u) | 0x7f9u); // IBNE -7
+        append(k_nop); // delay; previous VI requires four iterations
     }
     const bool q_case = std::strcmp(argv[2], "q") == 0;
     if (q_case)
@@ -384,6 +499,18 @@ int main(int argc, char** argv)
             append(k_nop);
         }
         append(special(0x64u, 30u, 15u)); // natural P retirement
+        append(special(0x70u, 0u, 0u));
+        append(special(0x7bu, 0u, 0u));
+        // VF0.w = 1: admitted native scalar root. VF0.x = 0:
+        // rejected scalar root must use the original callback.
+        append(special(0x78u, 0u, 3u));
+        append(special(0x64u, 26u, 15u)); // previous P before WAITP
+        append(special(0x7bu, 0u, 0u));
+        append(special(0x64u, 27u, 15u)); // 1 after WAITP
+        append(special(0x78u, 0u, 0u));
+        append(special(0x64u, 28u, 15u)); // still 1
+        append(special(0x7bu, 0u, 0u));
+        append(special(0x64u, 29u, 15u)); // 0 after fallback
         append(special(0x70u, 0u, 0u)); // final drain
     }
     const bool random_case = std::strcmp(argv[2], "random") == 0;
@@ -495,7 +622,11 @@ int main(int argc, char** argv)
         append(k_nop, k_end);
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
-    const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness);
+    const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
+        region_ssa ? ee::k_vu1_region_ssa_pilot :
+        register_cache ? 1u : lane_window ? (2048u | 4096u) : lane_dead ? 2048u :
+        sticky_status ? (256u | 1024u) : status_chain ? (256u | 512u) :
+        dead_mac ? 256u : defer_mac ? 16u : 0u);
     if (scalar_readiness && (q_case || p_case))
     {
         const auto baseline = ee::vu1_lift_program_ir(code, start);
@@ -515,7 +646,7 @@ int main(int argc, char** argv)
         }
     }
     if (program.m_ir.empty() || (program.m_steps == 0u) != (branches || flag_case || q_case || p_case) ||
-        program.m_writes_data != (conversion_case || acc_case || flag_case || q_case ||
+        program.m_writes_data != (conversion_case || acc_case || flag_case || q_case || lane_case ||
             std::strcmp(argv[2], "stores") == 0))
     {
         return 1;

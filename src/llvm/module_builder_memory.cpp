@@ -37,23 +37,13 @@ std::string module_builder::emit_effective_address(const ee::s_ee_instruction& i
     return address;
 }
 
-std::string module_builder::emit_scalar_access(const std::string& address,
-                                                 uint32_t width,
-                                                 const std::string& write_value)
+std::string module_builder::emit_scalar_fastmem_gate(const std::string& address,
+    uint32_t width, const std::string& prefix, const std::string& suffix,
+    const std::string& slow)
 {
-    // The caller has already performed the architectural alignment
-    // check and, for stores, the original diagnostic observation.
-    // Only an explicitly installed physical RAM span can bypass the bus.
-    const bool write = !write_value.empty();
     const bool word = width == 4u;
-    const std::string bits = std::to_string(width * 8u);
-    const std::string type = "i" + bits;
-    const std::string prefix = word ? "fastmem_word_" : "fastmem_scalar_";
-    const std::string suffix = std::to_string(m_temp_counter++);
     const std::string check = prefix + "check_" + suffix;
     const std::string direct = prefix + "direct_" + suffix;
-    const std::string slow = prefix + "slow_" + suffix;
-    const std::string done = prefix + "done_" + suffix;
     const std::string is_null = newtemp();
     m_out += "  " + is_null + " = icmp eq ptr %rt, null\n";
     m_out += "  br i1 " + is_null + ", label %" + slow + ", label %" + check + "\n";
@@ -87,6 +77,26 @@ std::string module_builder::emit_scalar_access(const std::string& address,
     const std::string pointer = newtemp();
     m_out += "  " + pointer + " = getelementptr i8, ptr " + base +
              ", i64 " + offset + "\n";
+    return pointer;
+}
+
+std::string module_builder::emit_scalar_access(const std::string& address,
+                                                 uint32_t width,
+                                                 const std::string& write_value)
+{
+    // The caller has already performed the architectural alignment
+    // check and, for stores, the original diagnostic observation.
+    // Only an explicitly installed physical RAM span can bypass the bus.
+    const bool write = !write_value.empty();
+    const bool word = width == 4u;
+    const std::string bits = std::to_string(width * 8u);
+    const std::string type = "i" + bits;
+    const std::string prefix = word ? "fastmem_word_" : "fastmem_scalar_";
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string direct = prefix + "direct_" + suffix;
+    const std::string slow = prefix + "slow_" + suffix;
+    const std::string done = prefix + "done_" + suffix;
+    const std::string pointer = emit_scalar_fastmem_gate(address, width, prefix, suffix, slow);
     std::string direct_value;
     std::string slow_value;
     if (write)
@@ -118,6 +128,129 @@ std::string module_builder::emit_scalar_access(const std::string& address,
     {
         result = newtemp();
         m_out += "  " + result + " = phi " + type + " [ " + direct_value + ", %" + direct +
+                 " ], [ " + slow_value + ", %" + slow + " ]\n";
+    }
+    return result;
+}
+
+std::string module_builder::emit_unaligned_access(const ee::s_ee_instruction& ins,
+    const std::string& address, const std::string& value, uint32_t width,
+    bool left, bool write, const char* name)
+{
+    // The aligned containing access is the only memory span eligible for
+    // direct RAM. All rejected addresses retain the original helper ABI.
+    const bool word = width == 4u;
+    const std::string type = word ? "i32" : "i64";
+    const std::string aligned = newtemp();
+    m_out += "  " + aligned + " = and i32 " + address +
+             (word ? ", -4\n" : ", -8\n");
+    if (write)
+    {
+        // Preserve observation before the RAM gate, including callbacks
+        // which may change the installed span.
+        emit_guest_store_trace(ins, address, aligned, width, value, 0u);
+    }
+
+    const std::string prefix = "fastmem_merge_";
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string direct = prefix + "direct_" + suffix;
+    const std::string slow = prefix + "slow_" + suffix;
+    const std::string done = prefix + "done_" + suffix;
+    const std::string pointer = emit_scalar_fastmem_gate(aligned, width, prefix, suffix, slow);
+    const std::string memory = newtemp();
+    const std::string offset = newtemp();
+    const std::string shift32 = newtemp();
+    m_out += "  " + memory + " = load " + type + ", ptr " + pointer + ", align 1\n";
+    m_out += "  " + offset + (left ? " = xor i32 " : " = and i32 ") +
+             address + ", " + std::to_string(width - 1u) + "\n";
+    std::string lane = offset;
+    if (left)
+    {
+        lane = newtemp();
+        m_out += "  " + lane + " = and i32 " + offset + ", " +
+                 std::to_string(width - 1u) + "\n";
+    }
+    m_out += "  " + shift32 + " = shl i32 " + lane + ", 3\n";
+    std::string shift = shift32;
+    std::string register_value = value;
+    if (word)
+    {
+        register_value = newtemp();
+        m_out += "  " + register_value + " = trunc i64 " + value + " to i32\n";
+    }
+    else
+    {
+        shift = newtemp();
+        m_out += "  " + shift + " = zext i32 " + shift32 + " to i64\n";
+    }
+
+    // All counts are below the operand width. A shifted all-ones word
+    // identifies replaced bytes without any full-width shift or poison.
+    const std::string direction = (left != write) ? "shl" : "lshr";
+    const std::string& source = write ? register_value : memory;
+    const std::string& old = write ? memory : register_value;
+    const std::string mask = newtemp();
+    const std::string keep = newtemp();
+    const std::string preserved = newtemp();
+    const std::string moved = newtemp();
+    const std::string merged = newtemp();
+    m_out += "  " + mask + " = " + direction + " " + type + " -1, " + shift + "\n";
+    m_out += "  " + keep + " = xor " + type + " " + mask + ", -1\n";
+    m_out += "  " + preserved + " = and " + type + " " + old + ", " + keep + "\n";
+    m_out += "  " + moved + " = " + direction + " " + type + " " + source + ", " + shift + "\n";
+    m_out += "  " + merged + " = or " + type + " " + preserved + ", " + moved + "\n";
+
+    std::string direct_value = merged;
+    if (write)
+    {
+        m_out += "  store " + type + " " + merged + ", ptr " + pointer + ", align 1\n";
+    }
+    else if (word)
+    {
+        direct_value = newtemp();
+        if (left)
+        {
+            m_out += "  " + direct_value + " = sext i32 " + merged + " to i64\n";
+        }
+        else
+        {
+            // Partial LWR keeps the old upper word; a complete LWR
+            // sign-extends. The upper 64 GPR bits are never written.
+            const std::string full = newtemp();
+            const std::string sign_extended = newtemp();
+            const std::string zero_extended = newtemp();
+            const std::string upper = newtemp();
+            const std::string partial = newtemp();
+            m_out += "  " + full + " = icmp eq i32 " + shift32 + ", 0\n";
+            m_out += "  " + sign_extended + " = sext i32 " + merged + " to i64\n";
+            m_out += "  " + zero_extended + " = zext i32 " + merged + " to i64\n";
+            m_out += "  " + upper + " = and i64 " + value + ", -4294967296\n";
+            m_out += "  " + partial + " = or i64 " + upper + ", " + zero_extended + "\n";
+            m_out += "  " + direct_value + " = select i1 " + full + ", i64 " +
+                     sign_extended + ", i64 " + partial + "\n";
+        }
+    }
+    m_out += "  br label %" + done + "\n";
+    m_out += slow + ":\n";
+    std::string slow_value;
+    if (write)
+    {
+        m_out += std::string("  call void @ee_mem_") + name + "(ptr %rt, i32 " +
+                 address + ", i64 " + value + ")\n";
+    }
+    else
+    {
+        slow_value = newtemp();
+        m_out += "  " + slow_value + " = call i64 @ee_mem_" + name + "(ptr %rt, i32 " +
+                 address + ", i64 " + value + ")\n";
+    }
+    m_out += "  br label %" + done + "\n";
+    m_out += done + ":\n";
+    std::string result;
+    if (!write)
+    {
+        result = newtemp();
+        m_out += "  " + result + " = phi i64 [ " + direct_value + ", %" + direct +
                  " ], [ " + slow_value + ", %" + slow + " ]\n";
     }
     return result;

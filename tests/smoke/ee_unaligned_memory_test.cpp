@@ -5,7 +5,10 @@
 #include "llvm_context.h"
 #include "module_builder.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -57,10 +60,66 @@ int fail(const char* instruction, uint32_t offset)
     std::fprintf(stderr, "unaligned %s at offset %u: FAIL\n", instruction, offset);
     return 1;
 }
+int emit_fixture(const char* output, const char* name, int opt, int variant)
+{
+    constexpr uint32_t entry = 0x00100000u;
+    constexpr const char* names[] = {"lwl", "lwr", "ldl", "ldr",
+                                     "swl", "swr", "sdl", "sdr"};
+    constexpr uint32_t opcodes[] = {0x22u, 0x26u, 0x1au, 0x1bu,
+                                    0x2au, 0x2eu, 0x2cu, 0x2du};
+    uint32_t index = 0;
+    for (; index < 8u && std::strcmp(name, names[index]) != 0; ++index)
+    {
+    }
+    if (index == 8u || opt < 0 || opt > 3 || variant < 0 || variant > 3)
+    {
+        return 2;
+    }
+    const uint32_t rt = variant == 1 ? 8u : (variant == 2 ? 0u : 9u);
+    const uint32_t immediate = variant == 3 ? 0xfffdu : 0u;
+    const uint32_t word = (opcodes[index] << 26) | (8u << 21) | (rt << 16) | immediate;
+    const auto decoded = ee::decode(entry, word);
+    if (decoded.valid != ee::e_ee_valid::VALID)
+    {
+        return 3;
+    }
+    const std::map<uint32_t, ee::s_ee_instruction> instructions{{entry, decoded}};
+    ee::function_analyzer analyzer;
+    const auto functions = analyzer.analyze(instructions, {entry});
+    if (functions.size() != 1u || functions[0].blocks.empty())
+    {
+        return 4;
+    }
+    llvm::llvm_context context("unaligned_memory_native");
+    llvm::module_builder builder(context, opt);
+    builder.emit_function_cfg(functions[0], instructions, "guest_unaligned_test");
+    if (!context.write_ir_to_file(output))
+    {
+        return 5;
+    }
+    // Export offsets from the same ABI used to emit the guards.
+    std::printf("%zu %zu %zu %zu %zu %zu %u\n",
+        sizeof(ee::s_ee_runtime),
+        offsetof(ee::s_ee_runtime, m_fastmem_word_base),
+        offsetof(ee::s_ee_runtime, m_fastmem_word_size),
+        offsetof(ee::s_ee_runtime, m_fastmem_other_scalar_base),
+        offsetof(ee::s_ee_runtime, m_fastmem_other_scalar_size),
+        offsetof(ee::s_ee_runtime, m_guest_store_trace_enabled),
+        word);
+    return 0;
+}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 5)
+    {
+        return emit_fixture(argv[1], argv[2], std::atoi(argv[3]), std::atoi(argv[4]));
+    }
+    if (argc != 1)
+    {
+        return 2;
+    }
     ee::ee_memory memory(4096);
     ee::s_ee_runtime runtime{};
     runtime.m_user = &memory;
@@ -203,8 +262,7 @@ int main()
 
 
     // In addition to helper semantics, check that the LLVM CFG emitter
-    // actually calls each exact helper instead of its old approximate
-    // aligned LD/SD fallback. This fixture contains no proprietary code.
+    // retains each exact fallback and includes the guarded direct RAM path. This fixture contains no proprietary code.
     constexpr uint32_t k_entry = 0x00100000u;
     const uint32_t opcodes[8] = {0x22u, 0x26u, 0x1au, 0x1bu,
                                  0x2au, 0x2eu, 0x2cu, 0x2du};
@@ -239,6 +297,11 @@ int main()
         llvm::module_builder builder(context, optimization);
         builder.emit_function_cfg(functions[0], instructions, "guest_unaligned_test");
         const std::string ir = context.ir();
+        if (ir.find("fastmem_merge_direct_") == std::string::npos ||
+            ir.find("fastmem_merge_slow_") == std::string::npos)
+        {
+            return fail("missing guarded native merge path", static_cast<uint32_t>(optimization));
+        }
         for (uint32_t i = 0; i < 4; ++i)
         {
             const std::string load_call =

@@ -7,6 +7,7 @@
 #include "ee_native_add_ir.h"
 #include "ee_runtime.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -15,6 +16,401 @@
 namespace llvm
 {
 using module_builder_detail::u32hex;
+
+std::pair<std::string, std::string> module_builder::emit_divrem32(
+    const std::string& lhs, const std::string& rhs, bool is_unsigned)
+{
+    const std::string zero = newtemp();
+    m_out += "  " + zero + " = icmp eq i32 " + rhs + ", 0\n";
+    std::string exceptional = zero;
+    std::string fallback = "-1";
+    if (!is_unsigned)
+    {
+        const std::string is_min = newtemp();
+        const std::string is_neg_one = newtemp();
+        const std::string overflow = newtemp();
+        exceptional = newtemp();
+        m_out += "  " + is_min + " = icmp eq i32 " + lhs + ", -2147483648\n";
+        m_out += "  " + is_neg_one + " = icmp eq i32 " + rhs + ", -1\n";
+        m_out += "  " + overflow + " = and i1 " + is_min + ", " + is_neg_one + "\n";
+        m_out += "  " + exceptional + " = or i1 " + zero + ", " + overflow + "\n";
+        const std::string negative = newtemp();
+        fallback = newtemp();
+        m_out += "  " + negative + " = icmp slt i32 " + lhs + ", 0\n";
+        m_out += "  " + fallback + " = select i1 " + negative + ", i32 1, i32 -1\n";
+    }
+
+    // INT_MIN / 1 already yields the required wrapped quotient and
+    // zero remainder for guest INT_MIN / -1. No numerator repair or
+    // post-division overflow selection is needed. Division by zero
+    // still selects the guest's deterministic quotient/remainder.
+    const std::string safe_rhs = newtemp();
+    const std::string raw_q = newtemp();
+    const std::string raw_r = newtemp();
+    const std::string quotient = newtemp();
+    const std::string remainder = newtemp();
+    m_out += "  " + safe_rhs + " = select i1 " + exceptional + ", i32 1, i32 " + rhs + "\n";
+    m_out += "  " + raw_q + " = " + (is_unsigned ? "udiv" : "sdiv") + " i32 " + lhs + ", " + safe_rhs + "\n";
+    m_out += "  " + raw_r + " = " + (is_unsigned ? "urem" : "srem") + " i32 " + lhs + ", " + safe_rhs + "\n";
+    m_out += "  " + quotient + " = select i1 " + zero + ", i32 " + fallback + ", i32 " + raw_q + "\n";
+    m_out += "  " + remainder + " = select i1 " + zero + ", i32 " + lhs + ", i32 " + raw_r + "\n";
+    return {quotient, remainder};
+}
+
+std::string module_builder::emit_vu0_transfer_sync(const ee::s_ee_instruction& ins,
+    uint32_t sync_mode, const std::string& prefix, const std::string& suffix)
+{
+    const std::string fields = prefix + "fields_" + suffix;
+    const std::string sync = prefix + "sync_" + suffix;
+    const std::string fail = prefix + "fail_" + suffix;
+    const std::string commit = prefix + "commit_" + suffix;
+    const auto gep = [&](const std::string& base, size_t offset)
+    {
+        const std::string ptr = newtemp();
+        m_out += "  " + ptr + " = getelementptr i8, ptr " + base + ", i64 " +
+                 std::to_string(offset) + "\n";
+        return ptr;
+    };
+    const auto load = [&](const char* type, const std::string& ptr)
+    {
+        const std::string value = newtemp();
+        m_out += "  " + value + " = load " + type + ", ptr " + ptr + "\n";
+        return value;
+    };
+    const std::string missing_rt = newtemp();
+    m_out += "  " + missing_rt + " = icmp eq ptr %rt, null\n";
+    m_out += "  br i1 " + missing_rt + ", label %" + fail + ", label %" + fields + "\n";
+    m_out += fields + ":\n";
+    const std::string state_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_state));
+    const std::string callback_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_sync));
+    const std::string state = load("ptr", state_ptr);
+    const std::string callback = load("ptr", callback_ptr);
+    const std::string no_state = newtemp();
+    const std::string no_callback = newtemp();
+    const std::string missing = newtemp();
+    m_out += "  " + no_state + " = icmp eq ptr " + state + ", null\n";
+    m_out += "  " + no_callback + " = icmp eq ptr " + callback + ", null\n";
+    m_out += "  " + missing + " = or i1 " + no_state + ", " + no_callback + "\n";
+    m_out += "  br i1 " + missing + ", label %" + fail + ", label %" + sync + "\n";
+    m_out += sync + ":\n";
+    const std::string user_ptr = gep("%rt", offsetof(ee::s_ee_runtime, m_vu0_user));
+    const std::string user = load("ptr", user_ptr);
+    const std::string result = newtemp();
+    const std::string ok = newtemp();
+    m_out += "  " + result + " = call i32 " + callback + "(ptr " + user +
+             ", ptr %cpu, ptr " + state + ", i32 " + std::to_string(sync_mode) +
+             ", i32 " + std::to_string(ins.pc) + ")\n";
+    m_out += "  " + ok + " = icmp eq i32 " + result + ", 0\n";
+    m_out += "  br i1 " + ok + ", label %" + commit + ", label %" + fail + "\n";
+    emit_vu0_failure_exit(fail, ins.pc);
+    m_out += commit + ":\n";
+    return state_ptr;
+}
+
+void module_builder::emit_vu0_indexed_memory(const ee::s_ee_instruction& ins,
+    uint32_t secondary)
+{
+    const uint32_t word = ins.opcode_word;
+    const bool read = (secondary & 1u) == 0u;
+    const bool predecrement = (secondary & 2u) != 0u;
+    const uint32_t fs = (word >> 11u) & 31u;
+    const uint32_t ft = (word >> 16u) & 31u;
+    const uint32_t base = read ? fs : ft;
+    const uint32_t vector = read ? ft : fs;
+    const uint32_t mask = (word >> 21u) & 15u;
+
+    // Invalid control-register bases are left to the original helper,
+    // which rejects them before invoking synchronization.
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string state_ptr = emit_vu0_transfer_sync(ins, 1u,
+        "vu0_indexed_", suffix);
+    const bool access_memory = mask != 0u && (!read || vector != 0u);
+    // Empty masks and writes to VF0 still synchronize and update VI.
+    if (!access_memory && base == 0u)
+    {
+        return;
+    }
+
+    const auto gep = [&](const std::string& pointer, size_t offset)
+    {
+        const std::string result = newtemp();
+        m_out += "  " + result + " = getelementptr i8, ptr " + pointer +
+                 ", i64 " + std::to_string(offset) + "\n";
+        return result;
+    };
+    const auto unary = [&](const std::string& operation, const std::string& operand)
+    {
+        const std::string result = newtemp();
+        m_out += "  " + result + " = " + operation + operand + "\n";
+        return result;
+    };
+    // The runtime helper reads the descriptor after the callback. Do not
+    // use the pre-sync state or pre-sync VI/VF data.
+    const std::string active = unary("load ptr, ptr ", state_ptr);
+    const std::string absent = unary("icmp eq ptr ", active + ", null");
+    const std::string fail = "vu0_indexed_post_fail_" + suffix;
+    const std::string commit = "vu0_indexed_memory_" + suffix;
+    const std::string done = "vu0_indexed_done_" + suffix;
+    // The original empty-mask helper also tolerates a removed state:
+    // read_vi(null) returns zero and write_vi(null) discards the update.
+    // A nonempty memory operation instead fails closed if the callback
+    // removes the backing state.
+    m_out += "  br i1 " + absent + ", label %" + (mask == 0u ? done : fail) +
+             ", label %" + commit + "\n";
+    if (mask != 0u)
+    {
+        emit_vu0_failure_exit(fail, ins.pc);
+    }
+    m_out += commit + ":\n";
+
+    std::string vi = "0";
+    std::string vi_ptr;
+    if (base != 0u)
+    {
+        vi_ptr = gep(active, offsetof(ee::s_ee_vu0_state, m_vi) +
+                             base * sizeof(uint32_t));
+        const std::string raw = unary("load i32, ptr ", vi_ptr);
+        vi = unary("trunc i32 ", raw + " to i16");
+        if (predecrement)
+        {
+            vi = unary("sub i16 ", vi + ", 1");
+        }
+    }
+    if (access_memory)
+    {
+        std::string memory = gep(active, offsetof(ee::s_ee_vu0_state, m_data_memory));
+        if (base != 0u)
+        {
+            // 256 quadwords in 4 KiB, regardless of the full 16-bit VI.
+            const std::string index = unary("trunc i16 ", vi + " to i8");
+            const std::string widened = unary("zext i8 ", index + " to i64");
+            const std::string offset = unary("shl i64 ", widened + ", 4");
+            memory = unary("getelementptr i8, ptr ", memory + ", i64 " + offset);
+        }
+        const size_t vf_offset = offsetof(ee::s_ee_cpu_state, m_vu0) +
+                                 vector * sizeof(ee::s_ee_u128);
+        // No access to disabled lanes. Use a single packed move for the
+        // full mask and pair adjacent selected lanes in partial masks.
+        for (uint32_t lane = 0u; lane < 4u;)
+        {
+            if ((mask & (8u >> lane)) == 0u)
+            {
+                ++lane;
+                continue;
+            }
+            const uint32_t lanes = mask == 15u ? 4u :
+                (lane < 3u && (mask & (8u >> (lane + 1u))) != 0u ? 2u : 1u);
+            const std::string type = lanes == 4u ? "<2 x i64>" :
+                (lanes == 2u ? "i64" : "i32");
+            const std::string mem_ptr = lane == 0u ? memory : gep(memory, lane * 4u);
+            std::string vf_ptr;
+            if (vector != 0u)
+            {
+                vf_ptr = gep("%cpu", vf_offset + lane * 4u);
+            }
+            std::string value;
+            if (read)
+            {
+                value = newtemp();
+                m_out += "  " + value + " = load " + type + ", ptr " + mem_ptr + ", align 1\n";
+                m_out += "  store " + type + " " + value + ", ptr " + vf_ptr + ", align 4\n";
+            }
+            else
+            {
+                if (vector == 0u)
+                {
+                    value = lanes == 4u ? "<i64 0, i64 4575657221408423936>" :
+                        (lanes == 2u ? (lane == 2u ? "4575657221408423936" : "0") :
+                         (lane == 3u ? "1065353216" : "0"));
+                }
+                else
+                {
+                    value = newtemp();
+                    m_out += "  " + value + " = load " + type + ", ptr " + vf_ptr + ", align 4\n";
+                }
+                m_out += "  store " + type + " " + value + ", ptr " + mem_ptr + ", align 1\n";
+            }
+            lane += lanes;
+        }
+    }
+    if (base != 0u)
+    {
+        const std::string next = predecrement ? vi : unary("add i16 ", vi + ", 1");
+        const std::string extended = unary("zext i16 ", next + " to i32");
+        m_out += "  store i32 " + extended + ", ptr " + vi_ptr + "\n";
+    }
+    if (mask == 0u)
+    {
+        m_out += "  br label %" + done + "\n";
+        m_out += done + ":\n";
+    }
+}
+
+void module_builder::emit_vu0_register_transfer(const ee::s_ee_instruction& ins,
+    uint32_t sync_mode)
+{
+    // Decoded register indices and mode are constants. Retain the original
+    // synchronization boundary, but eliminate the generic transfer dispatch.
+    const uint32_t gpr = ins.rt;
+    const uint32_t index = ins.rd;
+    const bool quad = ins.rs == 1u || ins.rs == 5u;
+    const bool read = ins.rs == 1u || ins.rs == 2u;
+    const std::string suffix = std::to_string(m_temp_counter++);
+    const std::string commit = "vu0_transfer_commit_" + suffix;
+    const std::string done = "vu0_transfer_done_" + suffix;
+
+    const auto gep = [&](const std::string& base, size_t offset)
+    {
+        const std::string ptr = newtemp();
+        m_out += "  " + ptr + " = getelementptr i8, ptr " + base + ", i64 " +
+                 std::to_string(offset) + "\n";
+        return ptr;
+    };
+    const auto load = [&](const char* type, const std::string& ptr)
+    {
+        const std::string value = newtemp();
+        m_out += "  " + value + " = load " + type + ", ptr " + ptr + "\n";
+        return value;
+    };
+    const auto mask = [&](const std::string& value, uint32_t bits)
+    {
+        if (bits == 0xffffffffu)
+        {
+            return value;
+        }
+        const std::string masked = newtemp();
+        m_out += "  " + masked + " = and i32 " + value + ", " + std::to_string(bits) + "\n";
+        return masked;
+    };
+    const std::string state_ptr = emit_vu0_transfer_sync(ins, sync_mode,
+                                                         "vu0_transfer_", suffix);
+
+    // The callback may modify either register bank or replace the VU
+    // state pointer. All transfer loads occur after successful sync.
+    if (quad)
+    {
+        const uint32_t dst = read ? gpr : index;
+        const uint32_t src = read ? index : gpr;
+        if (dst != 0u)
+        {
+            const size_t source_base = read ? offsetof(ee::s_ee_cpu_state, m_vu0)
+                                            : offsetof(ee::s_ee_cpu_state, m_gpr);
+            const size_t dest_base = read ? offsetof(ee::s_ee_cpu_state, m_gpr)
+                                          : offsetof(ee::s_ee_cpu_state, m_vu0);
+            std::string bits = read ? "<i64 0, i64 4575657221408423936>" : "zeroinitializer";
+            if (src != 0u)
+            {
+                const std::string ptr = gep("%cpu", source_base + src * sizeof(ee::s_ee_u128));
+                bits = newtemp();
+                m_out += "  " + bits + " = load <2 x i64>, ptr " + ptr + ", align 8\n";
+            }
+            const std::string ptr = gep("%cpu", dest_base + dst * sizeof(ee::s_ee_u128));
+            m_out += "  store <2 x i64> " + bits + ", ptr " + ptr + ", align 8\n";
+        }
+    }
+    else if (read && gpr != 0u)
+    {
+        const std::string active = load("ptr", state_ptr);
+        const std::string absent = newtemp();
+        const std::string available = "vu0_transfer_read_" + suffix;
+        const std::string merge = "vu0_transfer_read_join_" + suffix;
+        m_out += "  " + absent + " = icmp eq ptr " + active + ", null\n";
+        m_out += "  br i1 " + absent + ", label %" + merge + ", label %" + available + "\n";
+        m_out += available + ":\n";
+        size_t offset = offsetof(ee::s_ee_vu0_state, m_vi) + index * sizeof(uint32_t);
+        uint32_t bits = 0xffffffffu;
+        std::string value;
+        switch (index)
+        {
+        case 0: case 23: case 25: value = "0"; break;
+        case 19: value = "11824"; break;
+        case 16: offset = offsetof(ee::s_ee_vu0_state, m_status_flags); bits = 0xfffu; break;
+        case 17: offset = offsetof(ee::s_ee_vu0_state, m_mac_flags); bits = 0xffffu; break;
+        case 18: offset = offsetof(ee::s_ee_vu0_state, m_clip_flags); bits = 0xffffffu; break;
+        case 20: bits = 0x7fffffu; break;
+        case 24: bits = 0xc0cu; break;
+        case 26: offset = offsetof(ee::s_ee_vu0_state, m_tpc); bits = 0xffffu; break;
+        case 27: bits = 0xffffu; break;
+        case 28: offset = offsetof(ee::s_ee_vu0_state, m_fbrst); break;
+        case 29: offset = offsetof(ee::s_ee_vu0_state, m_vpu_status); break;
+        case 31: offset = offsetof(ee::s_ee_vu0_state, m_cmsar1); bits = 0xffffu; break;
+        default:
+            if (index < 16u)
+            {
+                bits = 0xffffu;
+            }
+            break;
+        }
+        if (value.empty())
+        {
+            value = mask(load("i32", gep(active, offset)), bits);
+        }
+        m_out += "  br label %" + merge + "\n";
+        m_out += merge + ":\n";
+        const std::string word = newtemp();
+        m_out += "  " + word + " = phi i32 [ 0, %" + commit + " ], [ " + value +
+                 ", %" + available + " ]\n";
+        const std::string dest = gep("%cpu", offsetof(ee::s_ee_cpu_state, m_gpr) +
+                                            gpr * sizeof(ee::s_ee_u128));
+        if (index == 20u)
+        {
+            // R writes only the low word, preserving all other GPR bits.
+            m_out += "  store i32 " + word + ", ptr " + dest + ", align 4\n";
+        }
+        else
+        {
+            const std::string extended = newtemp();
+            m_out += "  " + extended + " = sext i32 " + word + " to i64\n";
+            m_out += "  store i64 " + extended + ", ptr " + dest + ", align 8\n";
+        }
+    }
+    else if (!read && index != 0u && index != 17u && index != 19u &&
+             index != 23u && index != 25u && index != 26u && index != 29u)
+    {
+        // CTC2 FBRST/CMSAR1 and STATUS stay on the runtime helper path.
+        const std::string active = load("ptr", state_ptr);
+        const std::string absent = newtemp();
+        const std::string write = "vu0_transfer_write_" + suffix;
+        m_out += "  " + absent + " = icmp eq ptr " + active + ", null\n";
+        m_out += "  br i1 " + absent + ", label %" + done + ", label %" + write + "\n";
+        m_out += write + ":\n";
+        std::string value = "0";
+        if (gpr != 0u)
+        {
+            value = load("i32", gep("%cpu", offsetof(ee::s_ee_cpu_state, m_gpr) +
+                                           gpr * sizeof(ee::s_ee_u128)));
+        }
+        if (index < 16u || index == 27u)
+        {
+            value = mask(value, 0xffffu);
+        }
+        else if (index == 18u)
+        {
+            value = mask(value, 0xffffffu);
+        }
+        else if (index == 24u)
+        {
+            value = mask(value, 0xc0cu);
+        }
+        else if (index == 20u)
+        {
+            value = mask(value, 0x7fffffu);
+            const std::string implicit = newtemp();
+            m_out += "  " + implicit + " = or i32 " + value + ", 1065353216\n";
+            value = implicit;
+        }
+        const std::string dest = gep(active, offsetof(ee::s_ee_vu0_state, m_vi) +
+                                             index * sizeof(uint32_t));
+        m_out += "  store i32 " + value + ", ptr " + dest + "\n";
+        if (index == 18u)
+        {
+            const std::string mirror = gep(active, offsetof(ee::s_ee_vu0_state, m_clip_flags));
+            m_out += "  store i32 " + value + ", ptr " + mirror + "\n";
+        }
+    }
+    m_out += "  br label %" + done + "\n";
+    m_out += done + ":\n";
+}
 
 void module_builder::emit_guest_instruction_count(const ee::s_ee_instruction& ins)
 {
@@ -408,9 +804,13 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             ins.opcode == ee::e_ee_opcode::OP_LWR ? "lwr" :
             ins.opcode == ee::e_ee_opcode::OP_LDL ? "ldl" : "ldr";
         const std::string addr = emit_effective_address(ins);
-        std::string merged = newtemp();
-        m_out += "  " + merged + " = call i64 @ee_mem_" + name +
-                 "(ptr %rt, i32 " + addr + ", i64 " + src_lo(ins.rt) + ")\n";
+        const std::string old = src_lo(ins.rt);
+        const bool word = ins.opcode == ee::e_ee_opcode::OP_LWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_LWR;
+        const bool left = ins.opcode == ee::e_ee_opcode::OP_LWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_LDL;
+        const std::string merged = emit_unaligned_access(ins, addr, old, word ? 4u : 8u,
+                                                         left, false, name);
         set_gpr_lo64(ins.rt, merged);
         break;
     }
@@ -428,13 +828,10 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const bool is_word =
             ins.opcode == ee::e_ee_opcode::OP_SWL ||
             ins.opcode == ee::e_ee_opcode::OP_SWR;
-        const std::string aligned = newtemp();
-        m_out += "  " + aligned + " = and i32 " + addr +
-                 (is_word ? ", -4\n" : ", -8\n");
-        emit_guest_store_trace(ins, addr, aligned, is_word ? 4u : 8u,
-                               src_lo(ins.rt), 0u);
-        m_out += std::string("  call void @ee_mem_") + name + "(ptr %rt, i32 " + addr +
-                 ", i64 " + src_lo(ins.rt) + ")\n";
+        const bool left = ins.opcode == ee::e_ee_opcode::OP_SWL ||
+                          ins.opcode == ee::e_ee_opcode::OP_SDL;
+        const std::string source = src_lo(ins.rt);
+        emit_unaligned_access(ins, addr, source, is_word ? 4u : 8u, left, true, name);
         break;
     }
     case ee::e_ee_opcode::OP_LQC2:
@@ -863,72 +1260,15 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             const bool is_unsigned = funct == ee::e_ee_opcode::FUNCT_DIVU;
             const std::string lhs32 = newtemp();
             const std::string rhs32 = newtemp();
-            const std::string div_zero = newtemp();
-            const std::string safe_rhs = newtemp();
-            const std::string quotient_raw = newtemp();
-            const std::string remainder_raw = newtemp();
-            std::string quotient = quotient_raw;
-            std::string remainder = remainder_raw;
-            const std::string hi_ptr = state_field(1);
-            const std::string lo_ptr = state_field(2);
-
             m_out += "  " + lhs32 + " = trunc i64 " + src_lo(ins.rs) + " to i32\n";
             m_out += "  " + rhs32 + " = trunc i64 " + src_lo(ins.rt) + " to i32\n";
-            m_out += "  " + div_zero + " = icmp eq i32 " + rhs32 + ", 0\n";
-            m_out += "  " + safe_rhs + " = select i1 " + div_zero +
-                     ", i32 1, i32 " + rhs32 + "\n";
-            if (is_unsigned)
-            {
-                m_out += "  " + quotient_raw + " = udiv i32 " + lhs32 + ", " + safe_rhs + "\n";
-                m_out += "  " + remainder_raw + " = urem i32 " + lhs32 + ", " + safe_rhs + "\n";
-            }
-            else
-            {
-                // R5900 signed INT_MIN / -1 produces quotient INT_MIN and
-                // remainder zero. Use safe operands to avoid LLVM poison.
-                const std::string is_min = newtemp();
-                const std::string is_neg_one = newtemp();
-                const std::string overflow = newtemp();
-                const std::string safe_lhs = newtemp();
-                const std::string safe_signed_rhs = newtemp();
-                quotient = newtemp();
-                remainder = newtemp();
-                m_out += "  " + is_min + " = icmp eq i32 " + lhs32 + ", -2147483648\n";
-                m_out += "  " + is_neg_one + " = icmp eq i32 " + rhs32 + ", -1\n";
-                m_out += "  " + overflow + " = and i1 " + is_min + ", " + is_neg_one + "\n";
-                m_out += "  " + safe_lhs + " = select i1 " + overflow +
-                         ", i32 0, i32 " + lhs32 + "\n";
-                m_out += "  " + safe_signed_rhs + " = select i1 " + overflow +
-                         ", i32 1, i32 " + safe_rhs + "\n";
-                m_out += "  " + quotient_raw + " = sdiv i32 " +
-                         safe_lhs + ", " + safe_signed_rhs + "\n";
-                m_out += "  " + remainder_raw + " = srem i32 " +
-                         safe_lhs + ", " + safe_signed_rhs + "\n";
-                m_out += "  " + quotient + " = select i1 " + overflow +
-                         ", i32 -2147483648, i32 " + quotient_raw + "\n";
-                m_out += "  " + remainder + " = select i1 " + overflow +
-                         ", i32 0, i32 " + remainder_raw + "\n";
-            }
-
+            const auto [quotient, remainder] = emit_divrem32(lhs32, rhs32, is_unsigned);
             const std::string quotient64 = newtemp();
             const std::string remainder64 = newtemp();
-            std::string fallback = "-1";
-            if (!is_unsigned)
-            {
-                const std::string negative = newtemp();
-                fallback = newtemp();
-                m_out += "  " + negative + " = icmp slt i32 " + lhs32 + ", 0\n";
-                m_out += "  " + fallback + " = select i1 " + negative +
-                         ", i32 1, i32 -1\n";
-            }
-            const std::string final_hi = newtemp();
-            const std::string final_lo = newtemp();
-            m_out += "  " + final_hi + " = select i1 " + div_zero +
-                     ", i32 " + lhs32 + ", i32 " + remainder + "\n";
-            m_out += "  " + final_lo + " = select i1 " + div_zero +
-                     ", i32 " + fallback + ", i32 " + quotient + "\n";
-            m_out += "  " + quotient64 + " = sext i32 " + final_lo + " to i64\n";
-            m_out += "  " + remainder64 + " = sext i32 " + final_hi + " to i64\n";
+            const std::string hi_ptr = state_field(1);
+            const std::string lo_ptr = state_field(2);
+            m_out += "  " + quotient64 + " = sext i32 " + quotient + " to i64\n";
+            m_out += "  " + remainder64 + " = sext i32 " + remainder + " to i64\n";
             m_out += "  store i64 " + remainder64 + ", ptr " + hi_ptr + "\n";
             m_out += "  store i64 " + quotient64 + ", ptr " + lo_ptr + "\n";
         }
@@ -1728,70 +2068,60 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             }
             else if (fp_funct == 0x20 || (fmt == 0x14 && fp_funct == 0x20))
             {
-                // CVT.S.W truncates toward zero, rather than rounding to
-                // nearest (ps2autotests ee_fpu/convert.expected).
-                // Convert back to i64, not i32: +INT_MAX can round to +2^31.
-                // If the rounded magnitude overshot, decrement its raw
-                // float word by one ULP. This is defined for every i32.
+                // CVT.S.W truncates toward zero (ps2autotests convert.expected).
+                // The native rounded integer is within 128 of the input.
+                // Convert back to i64 so +INT_MAX rounding to +2^31 is
+                // defined, then subtract modulo 2^32: the signed delta is
+                // exact even at that boundary. XOR with the sign mask
+                // and compare against the mask to detect magnitude overshoot.
                 const std::string wi = load_fpr_i32(fs);
                 const std::string fr = newtemp();
-                const std::string wide = newtemp();
-                const std::string back = newtemp();
-                const std::string negative = newtemp();
-                const std::string below = newtemp();
-                const std::string above = newtemp();
+                const std::string back64 = newtemp();
+                const std::string back32 = newtemp();
+                const std::string delta = newtemp();
+                const std::string sign = newtemp();
+                const std::string adjusted = newtemp();
                 const std::string overshot = newtemp();
                 const std::string raw = newtemp();
-                const std::string corrected = newtemp();
+                const std::string correction = newtemp();
                 const std::string result = newtemp();
                 m_out += "  " + fr + " = sitofp i32 " + wi + " to float\n";
-                m_out += "  " + wide + " = sext i32 " + wi + " to i64\n";
-                m_out += "  " + back + " = fptosi float " + fr + " to i64\n";
-                m_out += "  " + negative + " = icmp slt i32 " + wi + ", 0\n";
-                m_out += "  " + below + " = icmp slt i64 " + back + ", " + wide + "\n";
-                m_out += "  " + above + " = icmp sgt i64 " + back + ", " + wide + "\n";
-                m_out += "  " + overshot + " = select i1 " + negative + ", i1 " +
-                         below + ", i1 " + above + "\n";
+                m_out += "  " + back64 + " = fptosi float " + fr + " to i64\n";
+                m_out += "  " + back32 + " = trunc i64 " + back64 + " to i32\n";
+                m_out += "  " + delta + " = sub i32 " + back32 + ", " + wi + "\n";
+                m_out += "  " + sign + " = ashr i32 " + wi + ", 31\n";
+                m_out += "  " + adjusted + " = xor i32 " + delta + ", " + sign + "\n";
+                m_out += "  " + overshot + " = icmp sgt i32 " + adjusted + ", " + sign + "\n";
                 m_out += "  " + raw + " = bitcast float " + fr + " to i32\n";
-                m_out += "  " + corrected + " = sub i32 " + raw + ", 1\n";
-                m_out += "  " + result + " = select i1 " + overshot + ", i32 " +
-                         corrected + ", i32 " + raw + "\n";
+                m_out += "  " + correction + " = zext i1 " + overshot + " to i32\n";
+                m_out += "  " + result + " = sub i32 " + raw + ", " + correction + "\n";
                 store_fpr_i32(fd, result);
             }
             else if (fmt == 0x10 && fp_funct == 0x24) // CVT.W.S
             {
-                // The EE interpreter converts toward zero and saturates rather
-                // than exposing LLVM's undefined out-of-range fptosi behaviour.
-                // PCSX2's reference path accepts exponent fields through
-                // 0x4e (absolute values < 2^31), then clamps by the sign bit.
-                // NaN/Inf (exponent 0xff) therefore clamp to signed extrema.
+                // Raw magnitude >= 2^31 includes every exponent-255 payload.
+                // Sanitize the input before native conversion, not merely
+                // guard the result: LLVM can speculate a branch-only fptosi
+                // and raise host FE_INVALID even if the guest result is right.
                 const std::string raw = load_fpr_i32(fs);
-                const std::string exponent = newtemp();
+                const std::string magnitude = newtemp();
                 const std::string in_range = newtemp();
                 const std::string safe_bits = newtemp();
                 const std::string safe_float = newtemp();
                 const std::string converted = newtemp();
                 const std::string sign = newtemp();
-                const std::string is_negative = newtemp();
                 const std::string saturated = newtemp();
                 const std::string result = newtemp();
-
-                m_out += "  " + exponent + " = and i32 " + raw + ", " +
-                         std::to_string(0x7f800000u) + "\n";
-                m_out += "  " + in_range + " = icmp ule i32 " + exponent + ", " +
-                         std::to_string(0x4e800000u) + "\n";
-                // Make fptosi's input defined even when the original value is
-                // outside the signed 32-bit conversion range or is NaN/Inf.
+                m_out += "  " + magnitude + " = and i32 " + raw + ", 2147483647\n";
+                m_out += "  " + in_range + " = icmp ult i32 " + magnitude + ", 1325400064\n";
                 m_out += "  " + safe_bits + " = select i1 " + in_range +
                          ", i32 " + raw + ", i32 0\n";
                 m_out += "  " + safe_float + " = bitcast i32 " + safe_bits + " to float\n";
                 m_out += "  " + converted + " = fptosi float " + safe_float + " to i32\n";
-                m_out += "  " + sign + " = and i32 " + raw + ", -2147483648\n";
-                m_out += "  " + is_negative + " = icmp ne i32 " + sign + ", 0\n";
-                m_out += "  " + saturated + " = select i1 " + is_negative +
-                         ", i32 -2147483648, i32 2147483647\n";
-                m_out += "  " + result + " = select i1 " + in_range + ", i32 " +
-                         converted + ", i32 " + saturated + "\n";
+                m_out += "  " + sign + " = ashr i32 " + raw + ", 31\n";
+                m_out += "  " + saturated + " = xor i32 " + sign + ", 2147483647\n";
+                m_out += "  " + result + " = select i1 " + in_range +
+                         ", i32 " + converted + ", i32 " + saturated + "\n";
                 store_fpr_i32(fd, result);
             }
             else if (fmt == 0x10 && (fp_funct == 0x30 || fp_funct == 0x32 ||
@@ -1808,15 +2138,14 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                     const std::string exponent = newtemp();
                     const std::string zero = newtemp();
                     const std::string bits = newtemp();
-                    const std::string negative = newtemp();
-                    const std::string negative_key = newtemp();
-                    const std::string positive_key = newtemp();
-                    const std::string key = newtemp();
-
                     m_out += "  " + exponent + " = and i32 " + raw + ", 2139095040\n";
                     m_out += "  " + zero + " = icmp eq i32 " + exponent + ", 0\n";
                     m_out += "  " + bits + " = select i1 " + zero +
                              ", i32 0, i32 " + raw + "\n";
+                    const std::string negative = newtemp();
+                    const std::string negative_key = newtemp();
+                    const std::string positive_key = newtemp();
+                    const std::string key = newtemp();
                     m_out += "  " + negative + " = icmp slt i32 " + bits + ", 0\n";
                     m_out += "  " + negative_key + " = xor i32 " + bits + ", -1\n";
                     m_out += "  " + positive_key + " = xor i32 " + bits + ", -2147483648\n";
@@ -1831,6 +2160,25 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
                     const std::string false_value = newtemp();
                     m_out += "  " + false_value + " = add i1 0, 0\n";
                     set_fcc(false_value);
+                }
+                else if (fp_funct == 0x32)
+                {
+                    // Raw equality or two exponent-zero words. One combined
+                    // exponent test handles signed zeros and all denormals;
+                    // every nonzero-exponent payload remains significant.
+                    const std::string fa = load_fpr_i32(fs);
+                    const std::string fb = load_fpr_i32(ft);
+                    const std::string combined = newtemp();
+                    const std::string exponents = newtemp();
+                    const std::string both_zero = newtemp();
+                    const std::string raw_equal = newtemp();
+                    const std::string cmp = newtemp();
+                    m_out += "  " + combined + " = or i32 " + fa + ", " + fb + "\n";
+                    m_out += "  " + exponents + " = and i32 " + combined + ", 2139095040\n";
+                    m_out += "  " + both_zero + " = icmp eq i32 " + exponents + ", 0\n";
+                    m_out += "  " + raw_equal + " = icmp eq i32 " + fa + ", " + fb + "\n";
+                    m_out += "  " + cmp + " = or i1 " + both_zero + ", " + raw_equal + "\n";
+                    set_fcc(cmp);
                 }
                 else
                 {
@@ -1917,6 +2265,12 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const bool interlock = (ins.opcode_word & 1u) != 0u;
         const uint32_t sync_mode = interlock
             ? (reads_vu0 ? 1u : 2u) : 0u;
+        if (!vu0_macro && (ins.rs != 6u ||
+            (ins.rd != 16u && ins.rd != 28u && ins.rd != 31u)))
+        {
+            emit_vu0_register_transfer(ins, sync_mode);
+            break;
+        }
         const std::string result = newtemp();
         if (vu0_macro)
         {
@@ -1928,6 +2282,17 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
             const bool scalar_q =
                 (ins.opcode_word & 0x3cu) == 0x3cu &&
                 (special2 >= 0x38u && special2 <= 0x3bu);
+            if (indexed_memory)
+            {
+                const uint32_t base = (special2 & 1u) == 0u
+                    ? (ins.opcode_word >> 11u) & 31u
+                    : (ins.opcode_word >> 16u) & 31u;
+                if (base < 16u)
+                {
+                    emit_vu0_indexed_memory(ins, special2);
+                    break;
+                }
+            }
             s_vu0_ir_op fmac{};
             if (decode_vu0_ir_fmac(ins.opcode_word, fmac))
             {
@@ -1986,12 +2351,7 @@ void module_builder::emit_insn(const ee::s_ee_instruction& ins,
         const std::string success_label = "vu0_success_" + suffix;
         m_out += "  br i1 " + succeeded + ", label %" + success_label +
                  ", label %" + fail_label + "\n";
-        m_out += fail_label + ":\n";
-        const std::string pc_ptr = state_field(6);
-        const std::string exit_ptr = state_field(7);
-        m_out += "  store i32 " + std::to_string(ins.pc) + ", ptr " + pc_ptr + "\n";
-        m_out += "  store i32 4, ptr " + exit_ptr + "\n";
-        m_out += "  ret i32 4\n";
+        emit_vu0_failure_exit(fail_label, ins.pc);
         m_out += success_label + ":\n";
         break;
     }

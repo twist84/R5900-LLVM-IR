@@ -176,12 +176,14 @@ def test_run(function, mode, pattern):
             prefix + "return GPR changed")
     require(original_source == (pattern[-1] & MASK128),
             prefix + "source test fixture corrupted")
+    return bytes(cpu)
 
 
 def main():
-    require(len(sys.argv) == 2,
-            "usage: test_mmi_hilo_ir_runtime.py fixture")
+    require(len(sys.argv) in (2, 3),
+            "usage: test_mmi_hilo_ir_runtime.py fixture [baseline_fixture]")
     fixture = pathlib.Path(sys.argv[1]).resolve()
+    baseline = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
     register_ee_diagnostic_stubs()
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
@@ -204,28 +206,69 @@ def main():
          0x7FFFFFFF80000000, 0x800000007FFFFFFF,
          MASK128),
     ]
+    # Rotate distinct signed boundaries through every HI/LO word lane.
+    boundaries = (-2147483648, -32769, -32768, -32767, -1,
+                  0, 32766, 32767, 32768, 2147483647)
+    for start in range(len(boundaries)):
+        words = [boundaries[(start + lane) % len(boundaries)]
+                 for lane in range(8)]
+        banks = [pack(words[lane:lane + 2], 32) for lane in range(0, 8, 2)]
+        source = pack(words[::2], 32)
+        patterns.append((*banks, source))
+    # SLW reconstructs signed i64 from the low words of LO and HI.
+    # Exercise both sides of each signed i32 limit and the i64 extremes.
+    # Distinct high halfword sentinels must be ignored by reconstruction.
+    slw_values = (0, 1, -1, -2147483649, -2147483648, -2147483647,
+                  2147483646, 2147483647, 2147483648, 2147483649,
+                  -(1 << 63), (1 << 63) - 1)
+    for left in slw_values:
+        for right in slw_values:
+            lo0 = (left & MASK32) | (0xA5A55A5A << 32)
+            hi0 = ((left >> 32) & MASK32) | (0x13579BDF << 32)
+            lo1 = (right & MASK32) | (0x2468ACE0 << 32)
+            hi1 = ((right >> 32) & MASK32) | (0x5A5AA5A5 << 32)
+            source = pack([left, left >> 32, right, right >> 32], 32)
+            patterns.append((lo0, hi0, lo1, hi1, source))
     patterns.extend(
         (rng.getrandbits(64), rng.getrandbits(64),
          rng.getrandbits(64), rng.getrandbits(64),
          rng.getrandbits(128))
-        for _ in range(10)
+        for _ in range(64)
     )
 
     executions = 0
+    matched = 0
     with tempfile.TemporaryDirectory(prefix="ee-mmi-hilo-") as tmp:
+        baseline_dir = pathlib.Path(tmp) / "baseline"
+        baseline_dir.mkdir()
         for opt_level in (0, 3):
             for mode in MODES:
                 function, engine, module, machine = create_guest(
                     fixture, pathlib.Path(tmp), mode, opt_level, target
                 )
+                reference = None
+                if baseline is not None:
+                    reference, reference_engine, reference_module, reference_machine = create_guest(
+                        baseline, baseline_dir, mode, opt_level, target
+                    )
                 for pattern in patterns:
-                    test_run(function, mode, pattern)
+                    actual = test_run(function, mode, pattern)
                     executions += 1
-                _ = engine, module, machine
+                    if reference is not None:
+                        expected = test_run(reference, mode, pattern)
+                        require(actual == expected,
+                                f"{mode} O{opt_level}: complete fixture state differs")
+                        matched += 1
+                if reference is not None:
+                    del reference, reference_engine, reference_module, reference_machine
+                del function, engine, module, machine
 
     print(f"mmi_hilo_ir_runtime: PASS ({executions} native executions; "
           "O0/O3; PMFHL LW/UW/SLW/LH/SH; PMTHL partial write; "
           "zero source/destination; immediate and cross-block GPR hazards)")
+    if baseline is not None:
+        require(matched == executions, "incomplete matched differential")
+        print(f"mmi_hilo_ir_runtime: {matched} matched fixture-state comparisons")
 
 
 if __name__ == "__main__":

@@ -578,6 +578,15 @@ uint32_t ee_vu0_sync(s_ee_cpu_state* cpu, s_ee_runtime* rt,
 uint32_t ee_vu0_read_vi(const s_ee_vu0_state* vu0, uint32_t index);
 void     ee_vu0_write_vi(s_ee_vu0_state* vu0, uint32_t index, uint32_t value);
 
+// Decode a pair at an explicit byte PC without changing micro-engine state.
+// Wraps at the 4 KB program boundary. Invalid arguments leave out unchanged.
+// Classification is not execution admission.
+uint32_t ee_vu0_peek_micro_instruction(
+    const s_ee_vu0_state* vu0,
+    uint32_t byte_pc,
+    s_ee_vu0_micro_instruction* out
+);
+
 // Fetch one aligned 64-bit VU0 micro-instruction pair from m_micro_memory.
 // m_micro_pc is a byte offset and wraps at the 4 KB program-memory boundary.
 // The PC advances only after a successful fetch. Returns COMPLETE or
@@ -585,6 +594,45 @@ void     ee_vu0_write_vi(s_ee_vu0_state* vu0, uint32_t index, uint32_t value);
 uint32_t ee_vu0_fetch_micro_instruction(
     s_ee_vu0_state* vu0,
     s_ee_vu0_micro_instruction* out
+);
+
+// Read-only restricted IALU prefix inventory at the current running PC.
+// Returns zero when no pair is eligible. Bounded by max_cycles, max_pairs,
+// one micro-memory revolution and cycle overflow. No execution or cached
+// code identity; callers must not treat a nonzero count as native admission.
+uint32_t ee_vu0_preflight_ialu_prefix(
+    const s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+);
+
+// Exact, ordered code words of one admitted IALU prefix, including both
+// halves and the original byte PC. Not a native executable or cache key
+// for a different arithmetic contract, state layout or target.
+struct s_ee_vu0_ialu_identity
+{
+    uint32_t m_start_pc;
+    uint32_t m_pair_count;
+    uint32_t m_words[EE_VU0_MICRO_MEMORY_SIZE / 8u][2];
+};
+
+// Capture exactly pair_count admitted pairs. Returns 1 on success, 0 on
+// rejection; rejection leaves out unchanged. State and output must be disjoint.
+uint32_t ee_vu0_capture_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    uint32_t pair_count,
+    s_ee_vu0_ialu_identity* out
+);
+
+// Recheck current state, remaining budgets and both code words of every
+// pair. Returns 1 on match, 0 on rejection. Read-only. The scheduler must
+// hold exclusive state/code ownership from validation through execution;
+// this function does not authorize dispatch or handle concurrent writes.
+uint32_t ee_vu0_validate_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    const s_ee_vu0_ialu_identity* identity,
+    uint64_t max_cycles,
+    uint32_t max_pairs
 );
 
 // Conservative VU0 interpreter slice: lower integer ALU/control-flow and
@@ -610,6 +658,68 @@ uint32_t ee_vu0_execute_ialu_callback(
     uint64_t max_cycles,
     uint32_t flags,
     uint32_t pc
+);
+
+// Caller-owned, opt-in coverage counters for the restricted native IALU
+// policy. All counters saturate. Histograms index prefix lengths (including
+// zero) and wrapped entry slots, not unique code identities. Clear by
+// value-initializing a new profile. Single-owner use only.
+struct s_ee_vu0_ialu_profile
+{
+    uint64_t m_calls = 0;
+    uint64_t m_invalid_calls = 0;
+    uint64_t m_inactive_calls = 0;
+    uint64_t m_zero_budget_calls = 0;
+    uint64_t m_exact_calls = 0;
+    uint64_t m_nonexact_calls = 0;
+    uint64_t m_budget_exceeds_revolution = 0;
+    uint64_t m_budget_exceeds_instruction_limit = 0;
+    uint64_t m_state_rejections = 0;
+    uint64_t m_no_prefix_calls = 0;
+    uint64_t m_partial_prefix_calls = 0;
+    uint64_t m_full_slice_calls = 0;
+    uint64_t m_eligible_prefix_pairs = 0;
+    uint64_t m_full_slice_pairs = 0;
+    uint64_t m_complete_calls = 0;
+    uint64_t m_noncomplete_calls = 0;
+    uint64_t m_complete_cycles = 0;
+    uint64_t m_noncomplete_cycles = 0;
+    uint64_t m_prefix_lengths[EE_VU0_MICRO_MEMORY_SIZE / 8u + 1u]{};
+    uint64_t m_full_slice_lengths[EE_VU0_MICRO_MEMORY_SIZE / 8u + 1u]{};
+    uint64_t m_full_slice_entry_slots[EE_VU0_MICRO_MEMORY_SIZE / 8u]{};
+};
+
+// Profile prospective admission at the actual slice boundary, then execute
+// the original interpreter exactly once. Null profile delegates directly.
+// Profile must not alias architectural state or the engine. Does not
+// compile, cache or invoke native code; launch calls are not instrumented.
+uint32_t ee_vu0_execute_ialu_profiled_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    s_ee_vu0_ialu_profile* profile
+);
+
+// Explicit opt-in full-slice adapter. The caller supplies a trusted native
+// entry compiled for this exact immutable identity, ABI and host target,
+// and owns its lifetime and exclusive CPU/VU0 state through the call.
+// Missing/mismatched entries fall back before effects. A native entry
+// returns the number of executed pairs; an unexpected result fails without
+// replaying potentially committed effects. No loader or cache is installed.
+using t_ee_vu0_ialu_native_entry = uint32_t (*)(s_ee_vu0_state*);
+
+uint32_t ee_vu0_execute_ialu_native_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    const s_ee_vu0_ialu_identity* identity,
+    t_ee_vu0_ialu_native_entry entry
 );
 
 // IALU reservation queue. A schedule call records the destination mask and

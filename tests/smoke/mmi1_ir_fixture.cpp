@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -32,13 +33,13 @@ uint32_t make_regimm(uint8_t rs, uint8_t rt, int16_t immediate)
 
 int main(int argc, char** argv)
 {
-    if (argc < 2 || argc > 3)
+    if (argc < 2 || argc > 4)
     {
-        std::fprintf(stderr, "usage: ee_mmi1_ir_fixture output.ll [opt_level]\n");
+        std::fprintf(stderr, "usage: ee_mmi1_ir_fixture output.ll [opt_level] [abs-word|abs-half|qfsrv|qfsrv-rs|qfsrv-rt|qfsrv-zero]\n");
         return 2;
     }
 
-    int opt_level = argc == 3 ? std::atoi(argv[2]) : 0;
+    int opt_level = argc >= 3 ? std::atoi(argv[2]) : 0;
     if (opt_level < 0 || opt_level > 3)
     {
         std::fprintf(stderr, "opt_level must be between 0 and 3\n");
@@ -46,11 +47,15 @@ int main(int argc, char** argv)
     }
 
     constexpr uint32_t entry_pc = 0x00120000u;
-    const std::vector<uint32_t> words =
+    std::vector<uint32_t> words =
     {
         0x70491ba9u,                     // SDBZ 0x0018E154: PCPYUD $v1,$v0,$t1
         make_mmi(0, 4, 6,  1, 0x28), // PABSW  $a2, $a0
         make_mmi(0, 4, 7,  5, 0x28), // PABSH  $a3, $a0
+        make_mmi(0, 6, 6,  1, 0x28), // repeated PABSW, rd == rt
+        make_mmi(0, 7, 7,  5, 0x28), // repeated PABSH, rd == rt
+        make_mmi(0, 4, 0,  1, 0x28), // PABSW discarded
+        make_mmi(0, 4, 0,  5, 0x28), // PABSH discarded
         make_mmi(4, 5, 8,  2, 0x28), // PCEQW  $t0, $a0, $a1
         make_mmi(4, 5, 9,  6, 0x28), // PCEQH  $t1, $a0, $a1
         make_mmi(4, 5, 10, 10, 0x28), // PCEQB $t2, $a0, $a1
@@ -92,6 +97,28 @@ int main(int argc, char** argv)
         0x00000028u,                     // MFSA $zero (discard)
         0x00000828u                      // MFSA $at (preserve high half)
     };
+
+    if (argc == 4)
+    {
+        const std::string_view mode = argv[3];
+        if (mode == "abs-word" || mode == "abs-half")
+        {
+            const uint8_t sa = mode == "abs-word" ? 1u : 5u;
+            words = {make_mmi(0, 4, 4, sa, 0x28)};
+        }
+        else if (mode == "qfsrv" || mode == "qfsrv-rs" ||
+                 mode == "qfsrv-rt" || mode == "qfsrv-zero")
+        {
+            const uint8_t rd = mode == "qfsrv-rs" ? 4u :
+                mode == "qfsrv-rt" ? 5u : mode == "qfsrv-zero" ? 0u : 6u;
+            words = {make_mmi(4, 5, rd, 27u, 0x28)};
+        }
+        else
+        {
+            std::fprintf(stderr, "invalid MMI1 fixture mode\n");
+            return 2;
+        }
+    }
 
     std::map<uint32_t, ee::s_ee_instruction> insn_map;
     for (size_t i = 0; i < words.size(); ++i)

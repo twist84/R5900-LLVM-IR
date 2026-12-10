@@ -6,6 +6,7 @@
 #include "ee_vu_fmac_fp.h"
 #include "ee_vu1_aot.h"
 #include "ee_fmac_policy.h"
+#include "ee_fma_target.h"
 
 #include <array>
 #include <cstdint>
@@ -74,9 +75,58 @@ namespace
         throw std::runtime_error("opposite policy code was read");
     }
 
+    void test_fma_target_contract()
+    {
+        // Exercise every subset of the required CPUID bits and every
+        // low XCR0 state, including SSE-only and AVX-only refusal.
+        constexpr std::uint32_t flags[] = {
+            ee::k_fma_cpuid, ee::k_xsave_cpuid, ee::k_osxsave_cpuid, ee::k_avx_cpuid
+        };
+        for (std::uint32_t subset = 0u; subset < 16u; ++subset)
+        {
+            std::uint32_t ecx = 0u;
+            for (std::uint32_t bit = 0u; bit < 4u; ++bit)
+            {
+                if ((subset & (1u << bit)) != 0u)
+                {
+                    ecx |= flags[bit];
+                }
+            }
+            require(ee::fma_xsave_admitted(ecx) == (subset == 15u), "FMA CPUID admission differs");
+            for (std::uint64_t xcr0 = 0u; xcr0 < 16u; ++xcr0)
+            {
+                const bool expected = subset == 15u && (xcr0 & 6u) == 6u;
+                require(ee::fma_host_admitted(ecx, xcr0) == expected, "FMA host admission differs");
+                require(!ee::fused_target_admitted(ee::e_fma_target::generic, expected),
+                    "generic target admitted FMA");
+                require(ee::fused_target_admitted(ee::e_fma_target::x86_avx_fma, expected) == expected,
+                    "explicit FMA target admission differs");
+            }
+        }
+        const bool host_fma = ee::host_has_fma();
+        require(!ee::fused_target_admitted(ee::e_fma_target::generic, host_fma),
+            "generic target admitted actual host FMA");
+    }
+
     void test_policy_admission()
     {
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_NATIVE_EFU)
+        require(ee::k_vu1_aot_abi == 0x8000001eu, "native EFU ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-efu-x86-64-v9r1", "native EFU policy differs");
+#elif defined(EE_NATIVE_ESTIMATE_X86_64)
+        require(ee::k_vu1_aot_abi == 0x8000001du, "estimate ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-estimate-x86-64-v8r1", "estimate policy differs");
+#elif defined(EE_MIXED_NATIVE_ADD)
+        require(ee::k_vu1_aot_abi == 0x8000001au, "mixed-add ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-mixed-add-v7", "mixed-add policy differs");
+#elif defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(ee::k_vu1_aot_abi == 0x80000019u, "aggressive ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-direct-mul-v6", "aggressive policy differs");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(ee::k_vu1_aot_abi == 0x80000018u, "approximate ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
             "full-significand-native-root-conversion-add-mac-v5", "approximate policy differs");
@@ -157,14 +207,18 @@ namespace
             "approximate IR retains the correction branch");
         std::string selected;
         llvm::append_selected_cop1_mul_ir(selected);
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(selected == llvm::aggressive_cop1_mul_ir(), "aggressive scalar mode not selected");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(selected == scalar, "approximate mode not selected");
 #else
         require(selected == llvm::k_ee_cop1_mul_ir, "strict default changed");
 #endif
         selected.clear();
         llvm::append_selected_vu_fmac4_ir(selected);
-#ifdef EE_APPROXIMATE_FMAC_PRODUCT
+#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+        require(selected == llvm::aggressive_vu_fmac4_ir(), "aggressive packed mode not selected");
+#elif defined(EE_APPROXIMATE_FMAC_PRODUCT)
         require(selected == packed, "approximate packed mode not selected");
 #else
         require(selected == llvm::k_vu_fmac4_ir, "strict packed default changed");
@@ -172,8 +226,16 @@ namespace
         selected.clear();
         llvm::append_selected_cop1_root_ir(selected);
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        require(selected == llvm::k_ee_native_root_ir &&
-            selected.find("@llvm.sqrt.f32") != selected.npos &&
+#ifdef EE_NATIVE_ESTIMATE_X86_64
+        require(selected.find("call i32 @estimate_div_bits(i32 %a, i32 %b, i1 true)") != selected.npos &&
+            selected.find("call i32 @estimate_rsqrt_bits(i32 %a, i32 %b, i1 true)") != selected.npos &&
+            selected.find("@llvm.x86.sse.rcp.ss(") != selected.npos &&
+            selected.find("@llvm.x86.sse.rsqrt.ss(") != selected.npos,
+            "refined estimate policy not selected");
+#else
+        require(selected == llvm::k_ee_native_root_ir, "prior root policy changed");
+#endif
+        require(selected.find("@llvm.sqrt.f32") != selected.npos &&
             selected.find("fdiv float") != selected.npos &&
             selected.find("@ee_cop1_radix_step") == selected.npos,
             "native root policy not selected");
@@ -220,6 +282,14 @@ namespace
             selected_packed.find("%acc_sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(") != selected_packed.npos &&
             vu0.find("%inactive_value = select i1 %plain_add") != vu0.npos,
             "native ADD/SUB selection or strict MAC differs");
+#ifdef EE_MIXED_NATIVE_ADD
+        require(selected_packed.find("%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_mixed_add4(") != selected_packed.npos &&
+            selected_packed.find("@vu_native_add4(") == selected_packed.npos,
+            "mixed packed ADD/SUB selection differs");
+#else
+        require(selected_packed.find("@vu_mixed_add4(") == selected_packed.npos,
+            "mixed packed ADD/SUB unexpectedly selected");
+#endif
 #else
         require(std::string_view(llvm::selected_cop1_add_name()) == "ee_cop1_add_bits" &&
             selected == llvm::k_ee_cop1_add_ir && selected_scalar == llvm::k_vu_fmac_ir &&
@@ -318,6 +388,7 @@ int main()
 {
     try
     {
+        test_fma_target_contract();
         test();
         return 0;
     }

@@ -9,6 +9,9 @@
 #include "../llvm/ee_cop1_mul_ir.h"
 #include "../llvm/ee_fmac_approx_ir.h"
 #include "../llvm/ee_vu_fmac_ir.h"
+#include "../llvm/ee_vu_simd_compare_ir.h"
+#include "../llvm/ee_vu_flag_reduce_ir.h"
+#include "../llvm/ee_efu_select_ir.h"
 #include "ee_vu_fmac4_ir.h"
 
 #include <algorithm>
@@ -185,6 +188,29 @@ bool branch_delay_exempt(uint32_t lo)
     }
 }
 
+// Deliberately narrow initial region vocabulary. This is an additional
+// conservative admission filter, not a substitute for emit() validation.
+// Only vector FMAC (including ACC variants) and NOP with inert lower
+// operations are admitted. Q/I arithmetic variants are not yet selected.
+bool region_pair_barrier(uint32_t lo, uint32_t hi)
+{
+    if ((hi & 0x78000000u) != 0u ||
+        ((hi & 0x80000000u) == 0u && lo != 0x8000033cu))
+    {
+        return true;
+    }
+    const uint32_t funct = hi & 63u;
+    const bool special = funct >= 0x3cu;
+    const uint32_t op = special ?
+        (((hi >> 6u) & 31u) << 2u) | (funct & 3u) : funct;
+    if (special && op == 0x2fu)
+    {
+        return false;
+    }
+    return op != 0x28u && op != 0x29u && op != 0x2au &&
+        op != 0x2cu && op != 0x2du;
+}
+
 uint32_t relative_target(uint32_t pc, uint32_t lo)
 {
     const uint32_t raw = lo & 0x7ffu;
@@ -228,7 +254,7 @@ public:
     // branches in delay slots and E termination obey interpreter order.
     void begin_dynamic(uint32_t start, const std::bitset<2048>& reached,
         bool flags, bool q, bool p, uint32_t branch_vi_mask, uint32_t flag_history_mask,
-        bool scalar_readiness)
+        bool scalar_readiness, const t_vu1_region_bits& region_interiors)
     {
         m_dynamic = true;
         m_dynamic_local_offset = m_ir.size();
@@ -298,7 +324,7 @@ public:
         line("switch i32 %current_pc, label %fail [");
         for (uint32_t index = 0u; index < reached.size(); ++index)
         {
-            if (reached.test(index))
+            if (reached.test(index) && !region_interiors.test(index))
             {
                 line("  i32 " + std::to_string(index * 8u) +
                     ", label %pair_" + std::to_string(index * 8u));
@@ -311,7 +337,7 @@ public:
         uint32_t direct_pc, uint32_t alternate_pc, bool direct_proven,
         uint32_t incoming_npc, bool ending_known, bool incoming_ending,
         bool q_may_be_pending, bool p_may_be_pending,
-        const s_vu1_ready_plan& ready_plan, bool dead_mac)
+        const s_vu1_ready_plan& ready_plan, bool dead_mac, bool region_forward)
     {
         m_dead_mac = dead_mac;
         const auto suffix = std::to_string(pc);
@@ -343,12 +369,20 @@ public:
             m_pair_sequential = std::to_string((incoming_npc + 8u) & 0x3fffu);
         }
         m_current_pc = pc;
-        // Every pair remains a possible dispatcher target. SSA values
-        // from a different pair do not necessarily dominate this entry.
-        m_vf_lanes = {};
-        m_vf_vectors = {};
-        m_acc_lanes = {};
-        m_acc_vector.clear();
+        // Only a proved region interior has a single emitted incoming
+        // edge and no switch entry. Its predecessor was emitted directly
+        // before it; all other pairs start with an empty SSA cache.
+        if (region_forward)
+        {
+            line("; region SSA predecessor");
+        }
+        else
+        {
+            m_vf_lanes = {};
+            m_vf_vectors = {};
+            m_acc_lanes = {};
+            m_acc_vector.clear();
+        }
         m_next_target = m_pair_sequential;
         m_delay_vi_writes = (hi & 0x80000000u) == 0u && !branch_delay_exempt(lo);
         m_delay_vi_mask = 0u;
@@ -501,7 +535,18 @@ public:
         line("ret i32 0");
         m_ir += "}\n";
         initialize_dynamic_vectors();
+        append_selected_vector_helpers();
         return m_ir;
+    }
+
+    void set_dead_mac(bool dead)
+    {
+        m_dead_mac = dead;
+    }
+
+    void set_dead_upper_lanes(uint32_t mask)
+    {
+        m_dead_upper_lanes = mask;
     }
 
     bool emit(uint32_t lo, uint32_t hi)
@@ -738,16 +783,44 @@ public:
         {
             flush_dynamic_vectors();
         }
+        if (!m_straight_status.empty())
+        {
+            line("store i32 " + m_straight_status + ", ptr %status, align 4");
+        }
         line("ret i32 " + std::to_string(steps));
         m_ir += "}\n";
         if ((m_register_pilots & 1u) != 0u)
         {
             initialize_dynamic_vectors();
         }
+        append_selected_vector_helpers();
         return m_ir;
     }
 
 private:
+    void append_selected_vector_helpers()
+    {
+        if (m_ir.find("call <4 x i32> @vu_extreme4(") != std::string::npos ||
+            m_ir.find("call i32 @vu_clip6_simd(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_simd_compare_ir;
+        }
+        if (m_ir.find("call { i32, i32 } @vu_flags_reduce(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_flag_reduce_ir;
+        }
+        if (m_ir.find("call i32 @vu_status_sticky(") != std::string::npos)
+        {
+            m_ir += llvm::k_vu_status_sticky_ir;
+        }
+#ifdef EE_NATIVE_EFU
+        if (m_ir.find("call i64 @efu_selected(") != std::string::npos)
+        {
+            llvm::append_native_efu_ir(m_ir);
+        }
+#endif
+    }
+
     void init_scalar(const std::string& name)
     {
         line("%" + name + "_ready = alloca i32, align 4");
@@ -842,7 +915,13 @@ private:
         // EFU math is a shared host callback, preserving the interpreter's
         // float normalization and platform math implementation. The P
         // dependency pipeline and destination writeback remain native IR.
+#ifdef EE_NATIVE_EFU
+        // Keep the original six operands and callback ABI. The helper
+        // returns the identical packed latency/result contract on either path.
+        std::string call = "call i64 @efu_selected(ptr %efu, i32 " + std::to_string(index) +
+#else
         std::string call = "call i64 %efu(i32 " + std::to_string(index) +
+#endif
             ", i32 " + std::to_string((lo >> 21u) & 3u);
         for (uint32_t lane = 0u; lane < 4u; ++lane)
         {
@@ -1239,8 +1318,16 @@ private:
         {
             // Writes remain published at the original architectural point.
             // A full load therefore also sees any earlier partial writes.
-            cached = operation("load <4 x i32>, ptr " + vf_pointer(reg_index, 0u) +
-                ", align 4");
+            const auto& lanes = m_vf_lanes[reg_index];
+            if (reuse_partial_vectors() && all_lanes_known(lanes))
+            {
+                cached = assemble_vector(lanes);
+            }
+            else
+            {
+                cached = operation("load <4 x i32>, ptr " + vf_pointer(reg_index, 0u) +
+                    ", align 4");
+            }
         }
         return cached;
     }
@@ -1325,6 +1412,59 @@ private:
         return result;
     }
 
+    bool reuse_partial_vectors() const
+    {
+        // Extend only the existing opt-in local register residency pilot.
+        return (m_register_pilots & 1u) != 0u;
+    }
+
+    static bool all_lanes_known(const std::array<std::string, 4>& values)
+    {
+        return std::all_of(values.begin(), values.end(),
+            [](const std::string& value)
+            {
+                return !value.empty();
+            });
+    }
+
+    std::string merge_cached_vector(std::string prior, uint32_t mask,
+        const std::array<std::string, 4>& values, const std::string& vector)
+    {
+        if (!reuse_partial_vectors() || prior.empty())
+        {
+            return {};
+        }
+
+        // Do not read the backing buffer or materialize an unknown lane.
+        // This is only an SSA cache update; original stores stay in order.
+        line("; partial vector SSA reuse");
+        if (!vector.empty())
+        {
+            std::string selected = "<";
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                if (lane != 0u)
+                {
+                    selected += ", ";
+                }
+                selected += (mask & (8u >> lane)) != 0u ? "i1 true" : "i1 false";
+            }
+            selected += ">";
+            return operation("select <4 x i1> " + selected + ", <4 x i32> " +
+                vector + ", <4 x i32> " + prior);
+        }
+
+        for (uint32_t lane = 0u; lane < 4u; ++lane)
+        {
+            if ((mask & (8u >> lane)) != 0u)
+            {
+                prior = operation("insertelement <4 x i32> " + prior + ", i32 " +
+                    values[lane] + ", i32 " + std::to_string(lane));
+            }
+        }
+        return prior;
+    }
+
     void write_full_vf(uint32_t target, const std::string& value)
     {
         if (target != 0u)
@@ -1357,7 +1497,8 @@ private:
         {
             m_dynamic_vf_written.set(target);
         }
-        m_vf_vectors[target].clear();
+        m_vf_vectors[target] = merge_cached_vector(m_vf_vectors[target],
+            mask, values, vector);
         for (uint32_t lane = 0u; lane < 4u; ++lane)
         {
             if ((mask & (8u >> lane)) != 0u)
@@ -1413,13 +1554,24 @@ private:
 
     void commit_upper()
     {
+        // The original mask remains authoritative for arithmetic and flags.
+        // Only architectural destination/latch publication is suppressed.
+        const uint32_t live_mask = m_upper_mask & ~m_dead_upper_lanes;
+        if (live_mask != m_upper_mask)
+        {
+            line("; dead upper lanes " + std::to_string(m_upper_mask & m_dead_upper_lanes));
+            if (m_upper_acc)
+            {
+                line("; dead ACC latch lanes " + std::to_string(m_upper_mask & m_dead_upper_lanes));
+            }
+        }
         if (m_upper_acc)
         {
-            if (local_vectors() && m_upper_mask != 0u)
+            if (local_vectors() && live_mask != 0u)
             {
                 m_dynamic_acc_written = true;
             }
-            if (m_upper_mask == 15u)
+            if (live_mask == 15u)
             {
                 const auto value = m_upper_vector.empty()
                     ? assemble_vector(m_upper_values) : m_upper_vector;
@@ -1427,12 +1579,13 @@ private:
                 m_acc_vector = value;
                 m_acc_lanes = {};
             }
-            else if (m_upper_mask != 0u)
+            else if (live_mask != 0u)
             {
-                m_acc_vector.clear();
+                m_acc_vector = merge_cached_vector(m_acc_vector,
+                    live_mask, m_upper_values, m_upper_vector);
                 for (uint32_t lane = 0u; lane < 4u; ++lane)
                 {
-                    if ((m_upper_mask & (8u >> lane)) != 0u)
+                    if ((live_mask & (8u >> lane)) != 0u)
                     {
                         line("store i32 " + m_upper_values[lane] + ", ptr " +
                             acc_pointer(lane) + ", align 4");
@@ -1440,21 +1593,21 @@ private:
                     }
                 }
             }
-            if (m_upper_flags && m_upper_mask != 0u)
+            if (m_upper_flags && live_mask != 0u)
             {
                 const auto latch = operation("load i32, ptr %acc_overflow, align 4");
-                auto next = operation("and i32 " + latch + ", " + std::to_string(~m_upper_mask));
+                auto next = operation("and i32 " + latch + ", " + std::to_string(~live_mask));
                 if (!m_upper_over_vector.empty())
                 {
                     next = operation("or i32 " + next + ", " +
-                        pack_flags(m_upper_over_vector, m_upper_mask));
+                        pack_flags(m_upper_over_vector, live_mask));
                 }
                 else
                 {
                     for (uint32_t lane = 0u; lane < 4u; ++lane)
                     {
                         const uint32_t bit = 8u >> lane;
-                        if ((m_upper_mask & bit) != 0u)
+                        if ((live_mask & bit) != 0u)
                         {
                             const auto flag = operation("select i1 " + m_upper_overflow[lane] +
                                 ", i32 " + std::to_string(bit) + ", i32 0");
@@ -1467,7 +1620,7 @@ private:
         }
         else
         {
-            write_vector(m_upper_target, m_upper_mask, m_upper_values, m_upper_vector);
+            write_vector(m_upper_target, live_mask, m_upper_values, m_upper_vector);
         }
         if (m_upper_flags)
         {
@@ -1536,67 +1689,123 @@ private:
             operation("and i32 " + bits + ", " + std::to_string(mask));
     }
 
+    // Only admitted straight-line programs have no flag observers,
+    // scalar retirement, external callbacks or internal control-flow joins.
+    // The native ABI supplies independent architectural storage.
+    bool straight_status_chain() const
+    {
+        return !m_dynamic && (m_register_pilots & 512u) != 0u;
+    }
+
+    std::string read_fmac_status()
+    {
+        if (straight_status_chain() && !m_straight_status.empty())
+        {
+            return m_straight_status;
+        }
+        return operation("load i32, ptr %status, align 4");
+    }
+
+    void write_fmac_status(const std::string& value)
+    {
+        if (straight_status_chain())
+        {
+            m_straight_status = value;
+        }
+        else
+        {
+            line("store i32 " + value + ", ptr %status, align 4");
+        }
+    }
+
     void emit_flags(const std::array<std::string, 4>& values, uint32_t mask)
     {
         std::string mac = "0";
         std::string deferred_current;
         const bool dead_mac = m_dead_mac && !m_upper_vector.empty() && !m_defer_mac;
+        // In an admitted straight-line invocation the same later FMAC
+        // overwrites both MAC and current Z/S/U/O. No flag history,
+        // FSSET, Q/P retirement or callback may observe the projection.
+        // Keep the rejected SSA chain separate from this experiment.
+        if (dead_mac && !m_dynamic && (m_register_pilots & 1024u) != 0u &&
+            (m_register_pilots & 512u) == 0u)
+        {
+            const auto old = read_fmac_status();
+            const auto status = operation("call i32 @vu_status_sticky(<4 x i32> " +
+                m_upper_vector + ", <4 x i1> " + m_upper_under_vector +
+                ", <4 x i1> " + m_upper_over_vector +
+                ", <4 x i32> " + m_upper_sticky_vector +
+                ", i32 " + std::to_string(mask) + ", i32 " + old + ")");
+            line("; p5q dead MAC packing");
+            line("; projected FMAC current STATUS");
+            write_fmac_status(status);
+            return;
+        }
+        // Keep the deferred publication pilot and scalar path unchanged.
+        if (!m_upper_vector.empty() && !m_defer_mac)
+        {
+            const auto old = read_fmac_status();
+            const auto result = operation("call { i32, i32 } @vu_flags_reduce(<4 x i32> " +
+                m_upper_vector + ", <4 x i1> " + m_upper_under_vector +
+                ", <4 x i1> " + m_upper_over_vector +
+                ", <4 x i32> " + m_upper_sticky_vector +
+                ", i32 " + std::to_string(mask) + ", i32 " + old +
+                ", i1 " + (dead_mac ? "false" : "true") + ")");
+            if (!dead_mac)
+            {
+                mac = operation("extractvalue { i32, i32 } " + result + ", 0");
+                line("store i32 " + mac + ", ptr %mac, align 4");
+            }
+            else
+            {
+                // The existing liveness proof permits an unobservable
+                // history placeholder, never an architectural MAC write.
+                line("; p5q dead MAC packing");
+            }
+            const auto status = operation("extractvalue { i32, i32 } " + result + ", 1");
+            write_fmac_status(status);
+            if ((m_flag_history_mask & k_mac_history) != 0u)
+            {
+                push_ring("mac", m_flag_time, mac);
+            }
+            if ((m_flag_history_mask & k_status_history) != 0u)
+            {
+                push_ring("status", m_flag_time, status);
+            }
+            return;
+        }
         if (!m_upper_vector.empty())
         {
             const auto exp = operation("and <4 x i32> " + m_upper_vector +
                 ", <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>");
             const auto zero = operation("icmp eq <4 x i32> " + exp + ", zeroinitializer");
             const auto sign = operation("icmp slt <4 x i32> " + m_upper_vector + ", zeroinitializer");
-            if (m_defer_mac || dead_mac)
+            std::string lanes = "zeroinitializer";
+            for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
+                std::make_pair(m_upper_under_vector, 4u), std::make_pair(m_upper_over_vector, 8u)})
             {
-                std::string lanes = "zeroinitializer";
-                for (const auto& group : {std::make_pair(zero, 1u), std::make_pair(sign, 2u),
-                    std::make_pair(m_upper_under_vector, 4u), std::make_pair(m_upper_over_vector, 8u)})
+                const auto bit = std::to_string(group.second);
+                const auto value = operation("select <4 x i1> " + group.first +
+                    ", <4 x i32> <i32 " + bit + ", i32 " + bit + ", i32 " + bit +
+                    ", i32 " + bit + ">, <4 x i32> zeroinitializer");
+                lanes = operation("or <4 x i32> " + lanes + ", " + value);
+            }
+            if (mask != 15u)
+            {
+                std::string active = "<";
+                for (uint32_t lane = 0u; lane < 4u; ++lane)
                 {
-                    const auto bit = std::to_string(group.second);
-                    const auto value = operation("select <4 x i1> " + group.first +
-                        ", <4 x i32> <i32 " + bit + ", i32 " + bit + ", i32 " + bit +
-                        ", i32 " + bit + ">, <4 x i32> zeroinitializer");
-                    lanes = operation("or <4 x i32> " + lanes + ", " + value);
-                }
-                if (mask != 15u)
-                {
-                    std::string active = "<";
-                    for (uint32_t lane = 0u; lane < 4u; ++lane)
+                    if (lane != 0u)
                     {
-                        if (lane != 0u)
-                        {
-                            active += ", ";
-                        }
-                        active += (mask & (8u >> lane)) != 0u ? "i32 -1" : "i32 0";
+                        active += ", ";
                     }
-                    lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
+                    active += (mask & (8u >> lane)) != 0u ? "i32 -1" : "i32 0";
                 }
-                if (m_defer_mac)
-                {
-                    line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
-                    line("store i1 true, ptr %mac_pending, align 1");
-                }
-                else
-                {
-                    // The live MAC is overwritten before any observation;
-                    // retain ring head/time with an unobservable placeholder.
-                    line("; p5q dead MAC packing");
-                }
-                deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
+                lanes = operation("and <4 x i32> " + lanes + ", " + active + ">");
             }
-            else
-            {
-                mac = pack_flags(zero, mask);
-                for (const auto& group : {std::make_pair(sign, 4u),
-                                          std::make_pair(m_upper_under_vector, 8u),
-                                          std::make_pair(m_upper_over_vector, 12u)})
-                {
-                    const auto bits = pack_flags(group.first, mask);
-                    const auto shifted = operation("shl i32 " + bits + ", " + std::to_string(group.second));
-                    mac = operation("or i32 " + mac + ", " + shifted);
-                }
-            }
+            line("store <4 x i32> " + lanes + ", ptr %mac_lanes, align 16");
+            line("store i1 true, ptr %mac_pending, align 1");
+            deferred_current = operation("call i32 @llvm.vector.reduce.or.v4i32(<4 x i32> " + lanes + ")");
         }
         else for (uint32_t lane = 0u; lane < 4u; ++lane)
         {
@@ -1628,7 +1837,7 @@ private:
                 line("store i1 false, ptr %mac_pending, align 1");
             }
         }
-        const auto old = operation("load i32, ptr %status, align 4");
+        const auto old = read_fmac_status();
         auto status = operation("and i32 " + old + ", 4080");
         if (!m_upper_sticky_vector.empty() && mask == 15u)
         {
@@ -1662,7 +1871,7 @@ private:
                 std::to_string((1u << group) | (1u << (group + 6u))) + ", i32 0");
             status = operation("or i32 " + status + ", " + flag);
         }
-        line("store i32 " + status + ", ptr %status, align 4");
+        write_fmac_status(status);
         if ((m_flag_history_mask & k_mac_history) != 0u)
         {
             push_ring("mac", m_flag_time, mac);
@@ -1697,7 +1906,14 @@ private:
     {
         if (m_acc_vector.empty())
         {
-            m_acc_vector = operation("load <4 x i32>, ptr " + acc_base() + ", align 4");
+            if (reuse_partial_vectors() && all_lanes_known(m_acc_lanes))
+            {
+                m_acc_vector = assemble_vector(m_acc_lanes);
+            }
+            else
+            {
+                m_acc_vector = operation("load <4 x i32>, ptr " + acc_base() + ", align 4");
+            }
         }
         return m_acc_vector;
     }
@@ -1733,22 +1949,10 @@ private:
             {
                 return false;
             }
-            const auto abs_w = operation("and i32 " + vf(ft, 3u) + ", 2147483647");
-            const auto limit = operation("call i32 @vu_key(i32 " + abs_w + ")");
-            const auto neg = operation("sub i32 0, " + limit);
-            std::string bits = "0";
-            for (uint32_t lane = 0u; lane < 3u; ++lane)
-            {
-                const auto x = operation("call i32 @vu_key(i32 " + vf(fs, lane) + ")");
-                const auto above = operation("icmp sgt i32 " + x + ", " + limit);
-                const auto below = operation("icmp slt i32 " + x + ", " + neg);
-                const auto p = operation("select i1 " + above + ", i32 " +
-                    std::to_string(1u << (lane * 2u)) + ", i32 0");
-                const auto n = operation("select i1 " + below + ", i32 " +
-                    std::to_string(2u << (lane * 2u)) + ", i32 0");
-                bits = operation("or i32 " + bits + ", " + p);
-                bits = operation("or i32 " + bits + ", " + n);
-            }
+            const auto source = vf_vector(fs);
+            const auto w = vf(ft, 3u);
+            const auto bits = operation("call i32 @vu_clip6_simd(<4 x i32> " +
+                source + ", i32 " + w + ")");
             const auto old = operation("load i32, ptr %clip, align 4");
             const auto shifted = operation("shl i32 " + old + ", 6");
             const auto combined = operation("or i32 " + shifted + ", " + bits);
@@ -1797,6 +2001,46 @@ private:
             op == 0x22u || op == 0x23u || op == 0x26u || op == 0x27u;
         const uint32_t write_mask = cross ? 0xeu : mask;
         std::array<std::string, 4> values{};
+        // Multi-lane MAX/MINI preserve raw guest ordering, including
+        // signed zero and every exponent payload. Stage before lower writes.
+        const bool extreme = !special && ((op >= 0x10u && op <= 0x17u) ||
+            op == 0x1du || op == 0x1fu || op == 0x2bu || op == 0x2fu);
+        if (extreme && (write_mask & (write_mask - 1u)) != 0u)
+        {
+            const auto lhs = vf_vector(fs);
+            std::string rhs;
+            if (op <= 0x17u)
+            {
+                rhs = splat(vf(ft, funct & 3u));
+            }
+            else if (uses_i)
+            {
+                rhs = splat(operation("load i32, ptr %i, align 4"));
+            }
+            else
+            {
+                rhs = vf_vector(ft);
+            }
+            const bool maximum = op <= 0x13u || op == 0x1du || op == 0x2bu;
+            const auto bits = operation("call <4 x i32> @vu_extreme4(<4 x i32> " +
+                lhs + ", <4 x i32> " + rhs + ", i1 " +
+                (maximum ? "true" : "false") + ")");
+            m_upper_vector = bits;
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                if ((write_mask & (8u >> lane)) != 0u)
+                {
+                    values[lane] = operation("extractelement <4 x i32> " + bits +
+                        ", i32 " + std::to_string(lane));
+                }
+            }
+            m_upper_target = fd;
+            m_upper_mask = write_mask;
+            m_upper_values = std::move(values);
+            m_upper_flags = false;
+            m_upper_acc = false;
+            return true;
+        }
         // Stage all active lanes before lower execution. Single-lane FMAC
         // keeps scalar lowering; multi-lane FMAC uses integer vectors.
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
@@ -2074,6 +2318,8 @@ private:
     std::bitset<144> m_runtime_ready{};
     bool m_defer_mac = false;
     bool m_dead_mac = false;
+    uint32_t m_dead_upper_lanes = 0u;
+    std::string m_straight_status;
     std::bitset<16> m_local_vi_accessed{}, m_local_vi_written{};
     // Write-through SSA cache: within a dynamic pair or across the proven
     // straight-line path. Lower writes update cache before upper retirement.
@@ -2115,6 +2361,69 @@ private:
 };
 } // namespace
 
+// Restrict the first pilot to adjacent ADD/SUB/MUL vector or ACC
+// writes. Unlike scoreboard timing metadata, this proof refuses any
+// possible next upper source alias and any nonliteral lower observer.
+static uint32_t dead_adjacent_upper_lanes(uint32_t hi, uint32_t next_lo,
+    uint32_t next_hi)
+{
+    if ((next_hi & 0x38000000u) != 0u ||
+        ((next_hi & 0x80000000u) == 0u && next_lo != 0x8000033cu))
+    {
+        return 0u;
+    }
+    const auto decode = [](uint32_t word)
+    {
+        const uint32_t funct = word & 63u;
+        return funct >= 0x3cu ? (((word >> 6u) & 31u) << 2u) | (funct & 3u) : funct;
+    };
+    const auto independent = [](uint32_t op)
+    {
+        return op == 0x28u || op == 0x2au || op == 0x2cu;
+    };
+    const bool acc = (hi & 63u) >= 0x3cu;
+    const bool next_acc = (next_hi & 63u) >= 0x3cu;
+    if (acc != next_acc || !independent(decode(hi)) || !independent(decode(next_hi)))
+    {
+        return 0u;
+    }
+    if (!acc)
+    {
+        const uint32_t fd = (hi >> 6u) & 31u;
+        if (fd == 0u || fd != ((next_hi >> 6u) & 31u) ||
+            fd == ((next_hi >> 11u) & 31u) || fd == ((next_hi >> 16u) & 31u))
+        {
+            return 0u;
+        }
+    }
+    return ((hi >> 21u) & (next_hi >> 21u)) & 15u;
+}
+
+// Extend only across neutral pairs with no VF/ACC/latch observations.
+// Retain adjacent proof for the actual overwriter; cap lift-time work.
+static uint32_t dead_window_upper_lanes(
+    const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
+    uint32_t pc, uint32_t hi, uint32_t steps)
+{
+    bool terminal = (hi & 0x40000000u) != 0u;
+    for (uint32_t distance = 1u; distance <= 8u && steps + distance <= 2049u;
+        ++distance)
+    {
+        pc = (pc + 8u) & 0x3fffu;
+        const uint32_t lo = read_word(code.data() + pc);
+        const uint32_t upper = read_word(code.data() + pc + 4u);
+        // Only exact upper NOP (with I/E controls), and lower NOP or I.
+        // Never skip the terminal delay pair or unsupported debug bits.
+        if (terminal || (upper & 0x3fffffffu) != 0x000002ffu ||
+            ((upper & 0x80000000u) == 0u && lo != 0x8000033cu))
+        {
+            return dead_adjacent_upper_lanes(hi, lo, upper);
+        }
+        terminal = (upper & 0x40000000u) != 0u;
+    }
+    return 0u;
+}
+
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,
     uint32_t address, uint32_t register_pilots)
@@ -2123,6 +2432,46 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     {
         return {};
     }
+    // Straight-line admission excludes lower flag observers, XGKICK,
+    // Q/P producers and branches. Every accepted pair executes once in
+    // this bounded sequence, including the E delay slot. Only the last
+    // MAC publication is live at exit. Use execution ordinal rather
+    // than PC: the 2049th pair can revisit the entry after a full wrap.
+    uint32_t last_mac = 0u;
+    if ((register_pilots & 256u) != 0u && (register_pilots & 16u) == 0u)
+    {
+        uint32_t scan = address & 0x3ff8u;
+        bool scan_ending = false;
+        bool complete = false;
+        for (uint32_t step = 1u; step <= 2049u; ++step)
+        {
+            const uint32_t lo = read_word(code.data() + scan);
+            const uint32_t hi = read_word(code.data() + scan + 4u);
+            if ((hi & 0x38000000u) != 0u || is_flag_pair(lo, hi) ||
+                is_q_pair(lo, hi) || is_p_pair(lo, hi) || is_kick_pair(lo, hi) ||
+                is_branch(lo, hi))
+            {
+                return {};
+            }
+            if (upper_writes_mac(hi))
+            {
+                last_mac = step;
+            }
+            if (scan_ending)
+            {
+                complete = true;
+                break;
+            }
+            scan_ending = (hi & 0x40000000u) != 0u;
+            scan = (scan + 8u) & 0x3fffu;
+        }
+        if (!complete)
+        {
+            return {};
+        }
+    }
+    // The original emitter still validates every pair and refuses the
+    // whole program on unsupported encodings; the scan is not admission.
     c_straight_line_emitter emitter(register_pilots);
     s_ee_vu1_dependency dependencies{};
     uint32_t cycle = 16u;
@@ -2134,6 +2483,20 @@ s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     {
         const uint32_t lo = read_word(code.data() + pc);
         const uint32_t hi = read_word(code.data() + pc + 4u);
+        emitter.set_dead_mac(steps < last_mac && upper_writes_mac(hi));
+        // Never inspect beyond the actual E delay slot, including wrap.
+        // Exclude existing residency and rejected STATUS chain pilots.
+        uint32_t dead_lanes = 0u;
+        if (!ending && (register_pilots & 2048u) != 0u &&
+            (register_pilots & (1u | 16u | 512u)) == 0u)
+        {
+            const uint32_t next_pc = (pc + 8u) & 0x3fffu;
+            dead_lanes = (register_pilots & 4096u) != 0u ?
+                dead_window_upper_lanes(code, pc, hi, steps) :
+                dead_adjacent_upper_lanes(hi, read_word(code.data() + next_pc),
+                    read_word(code.data() + next_pc + 4u));
+        }
+        emitter.set_dead_upper_lanes(dead_lanes);
         if (is_flag_pair(lo, hi) || is_q_pair(lo, hi) ||
             is_p_pair(lo, hi) || is_kick_pair(lo, hi) || !emitter.emit(lo, hi))
         {
@@ -2540,6 +2903,93 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
                 [](const s_vu1_ready_plan& plan) { return plan.m_fixed_issue != 0u; }));
         }
     }
+    // The first pilot is isolated from all other register pilots and
+    // scalar pipelines. A failed graph proof leaves ordinary IR intact.
+    const bool want_region = register_pilots == k_vu1_region_ssa_pilot &&
+        !scalar_readiness && !has_q && !has_p;
+    s_vu1_region_plan region_plan;
+    t_vu1_region_bits region_barriers, region_interiors;
+    if (admission != nullptr || want_region)
+    {
+        auto barriers = incoming_npc_ambiguous |
+            (ending_seen & nonending_seen) | link_continuations;
+        for (uint32_t i = 0u; i < reached.size(); ++i)
+        {
+            if (!reached.test(i))
+            {
+                continue;
+            }
+            const uint32_t lo = read_word(code.data() + i * 8u);
+            const uint32_t hi = read_word(code.data() + i * 8u + 4u);
+            if (region_pair_barrier(lo, hi))
+            {
+                barriers.set(i);
+            }
+            // The actual incoming NPC of a branch is its delay pair.
+            // Mark every discovered outgoing edge, not a guessed PC+8.
+            if (is_branch(lo, hi) || (hi & 0x40000000u) != 0u)
+            {
+                for (const uint32_t successor :
+                    {direct_successors[i], alternate_successors[i]})
+                {
+                    if (successor < c_ee_vu1::k_memory_size)
+                    {
+                        barriers.set(successor >> 3u);
+                    }
+                }
+            }
+        }
+        const auto terminal = ending_seen & ~nonending_seen;
+        region_barriers = barriers | terminal;
+        // Link continuations can introduce conservative extra roots;
+        // refuse all link-bearing graphs in the initial experiment.
+        region_plan = vu1_make_region_plan(start, reached,
+            terminal, barriers, direct_successors, alternate_successors,
+            complete_graph && link_continuations.none());
+    }
+    std::vector<uint32_t> region_order;
+    if (want_region && region_plan.m_valid)
+    {
+        for (uint32_t i = 0u; i < reached.size(); ++i)
+        {
+            region_interiors.set(i,
+                region_plan.m_previous[i] != k_vu1_region_unknown);
+        }
+        if (region_interiors.any())
+        {
+            t_vu1_region_bits emitted;
+            for (uint32_t head = 0u; head < reached.size(); ++head)
+            {
+                if (!reached.test(head) || region_interiors.test(head))
+                {
+                    continue;
+                }
+                uint32_t i = head;
+                for (;;)
+                {
+                    if (emitted.test(i))
+                    {
+                        break;
+                    }
+                    emitted.set(i);
+                    region_order.push_back(i);
+                    const auto target = direct_successors[i];
+                    if (target >= c_ee_vu1::k_memory_size ||
+                        region_plan.m_previous[target >> 3u] != i * 8u)
+                    {
+                        break;
+                    }
+                    i = target >> 3u;
+                }
+            }
+            // A defensive consistency check before changing any IR.
+            if (emitted != reached || region_order.size() != reached.count())
+            {
+                region_interiors.reset();
+                region_order.clear();
+            }
+        }
+    }
     c_straight_line_emitter emitter(register_pilots);
     if (ready_complete)
     {
@@ -2552,9 +3002,11 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
     }
     // VI0 is constant, and JR/JALR consume live VI values.
     emitter.begin_dynamic(start, reached, has_flags, has_q, has_p,
-        branch_vi_mask & ~1u, flag_history_mask, analyze_scalar);
-    for (uint32_t index = 0u; index < reached.size(); ++index)
+        branch_vi_mask & ~1u, flag_history_mask, analyze_scalar, region_interiors);
+    const auto emission_count = region_order.empty() ? reached.size() : region_order.size();
+    for (size_t ordinal = 0u; ordinal < emission_count; ++ordinal)
     {
+        const auto index = region_order.empty() ? static_cast<uint32_t>(ordinal) : region_order[ordinal];
         if (!reached.test(index))
         {
             continue;
@@ -2580,10 +3032,17 @@ s_ee_vu1_ir_program vu1_lift_program_ir(
                 alternate_emitted ? alternate : k_unknown_pc, proven,
                 incoming_npc, ending_known, ending_seen.test(index),
                 !analyze_scalar || pending[index].m_q != 0u,
-                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index], dead_mac.test(index)))
+                !analyze_scalar || pending[index].m_p != 0u, ready_plans[index],
+                dead_mac.test(index), region_interiors.test(index)))
         {
             return {};
         }
+    }
+    if (admission != nullptr)
+    {
+        admission->m_region_barriers = region_barriers;
+        admission->m_region_plan = region_plan;
+        admission->m_region_forwarded = region_interiors;
     }
     // The full image remains in library metadata, but the loader only
     // needs to compare instruction bytes for emitted switch cases.

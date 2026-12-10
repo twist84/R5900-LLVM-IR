@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_vu1.h"
+#include "ee_vu1_region_plan.h"
 
 #include <string>
 #include <bitset>
@@ -36,7 +37,13 @@ struct s_ee_vu1_cfg_admission
     uint32_t m_states = 0u, m_fixed_stalls = 0u;
     bool m_straight = false, m_graph_bounded = true, m_has_q = false, m_has_p = false,
         m_ready_admitted = false, m_state_cap = false;
+    // Diagnostic plan and the subset selected by the internal SSA pilot.
+    s_vu1_region_plan m_region_plan{};
+    t_vu1_region_bits m_region_barriers{}, m_region_forwarded{};
 };
+
+// Internal isolated experimental mode; not exposed by the production CLI.
+inline constexpr uint32_t k_vu1_region_ssa_pilot = 8192u;
 
 s_ee_vu1_ir_program vu1_lift_straight_line_ir(
     const std::array<uint8_t, c_ee_vu1::k_memory_size>& code,

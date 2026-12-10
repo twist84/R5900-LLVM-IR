@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <cstdio>
 #include <type_traits>
@@ -1129,6 +1130,40 @@ int main()
         );
         write_le32(&micro_state.m_micro_memory[0xff8], 0xaabbccddu);
         write_le32(&micro_state.m_micro_memory[0xffc], 0x40000000u);
+        micro_state.m_micro_pc = 0x20u;
+        const ee::s_ee_vu0_state* read_only = &micro_state;
+        const uint32_t complete = static_cast<uint32_t>(
+            ee::e_ee_vu0_sync_result::COMPLETE);
+        const uint32_t invalid = static_cast<uint32_t>(
+            ee::e_ee_vu0_sync_result::INVALID_ARGUMENT);
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0x1ff8u,
+                  &instruction) == complete &&
+              instruction.m_pc == 0xff8u &&
+              instruction.m_lower == 0xaabbccddu &&
+              instruction.m_upper == 0x40000000u &&
+              instruction.m_flags == ee::EE_VU0_MICRO_FLAG_E &&
+              micro_state.m_micro_pc == 0x20u,
+              "VU0 peek wraps explicit PC without advancing engine");
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0xff9u,
+                  &instruction) == invalid &&
+              instruction.m_pc == 0xff8u &&
+              instruction.m_lower == 0xaabbccddu &&
+              instruction.m_upper == 0x40000000u &&
+              instruction.m_flags == ee::EE_VU0_MICRO_FLAG_E &&
+              micro_state.m_micro_pc == 0x20u,
+              "invalid VU0 peek leaves output and engine PC unchanged");
+        check(ee::ee_vu0_peek_micro_instruction(nullptr, 0,
+                  &instruction) == invalid &&
+              ee::ee_vu0_peek_micro_instruction(read_only, 0,
+                  nullptr) == invalid,
+              "VU0 peek rejects missing state or output");
+        write_le32(&micro_state.m_micro_memory[0xff8], 0x11223344u);
+        check(ee::ee_vu0_peek_micro_instruction(read_only, 0xff8u,
+                  &instruction) == complete &&
+              instruction.m_lower == 0x11223344u &&
+              micro_state.m_micro_pc == 0x20u,
+              "VU0 peek observes current micro-memory bytes");
+        write_le32(&micro_state.m_micro_memory[0xff8], 0xaabbccddu);
         micro_state.m_micro_pc = 0xff8u;
         check(
             ee::ee_vu0_fetch_micro_instruction(&micro_state, &instruction) ==
@@ -1169,6 +1204,325 @@ int main()
                 static_cast<uint32_t>(ee::e_ee_vu0_sync_result::INVALID_ARGUMENT),
             "VU0 micro fetch rejects missing output"
         );
+    }
+
+    // Coverage profiling observes the same entry state as native admission
+    // and delegates exactly once to the original interpreter.
+    {
+        ee::s_ee_vu0_ialu_profile profile{};
+        ee::s_ee_vu0_ialu_engine engine{};
+        ee::s_ee_vu0_state initial;
+        std::memset(&initial, 0, sizeof(initial));
+        initial.m_vpu_status = 1u;
+        initial.m_running = 1u;
+        initial.m_micro_pc = 0xff8u;
+        initial.m_tpc = 511u;
+        initial.m_cycle = 12u;
+        initial.m_vi[1] = 0x1234ffffu;
+        const uint32_t nop = make_vu0_upper_nop();
+        install_vu0_pair(&initial, 511u, make_vu0_iaddi(1u, 1u, 1), nop);
+        install_vu0_pair(&initial, 0u, make_vu0_iaddi(2u, 1u, -1), nop);
+        install_vu0_pair(&initial, 1u, make_vu0_iaddi(0u, 0u, 0),
+            make_vu0_upper_nop(0x40000000u));
+        install_vu0_pair(&initial, 2u, make_vu0_iaddi(0u, 0u, 0), nop);
+
+        constexpr uint32_t exact = ee::EE_VU0_EXECUTE_STOP_AT_E |
+            ee::EE_VU0_EXECUTE_EXACT_CYCLES;
+        constexpr uint32_t wait = ee::EE_VU0_EXECUTE_STOP_AT_E;
+        const auto compare_slice = [&](const ee::s_ee_vu0_state& start,
+            uint64_t budget, uint32_t flags, ee::s_ee_vu0_ialu_profile* counters)
+        {
+            ee::s_ee_vu0_state actual, expected;
+            ee::s_ee_cpu_state actual_cpu, expected_cpu;
+            std::memcpy(&actual, &start, sizeof(actual));
+            std::memcpy(&expected, &start, sizeof(expected));
+            std::memset(&actual_cpu, 0, sizeof(actual_cpu));
+            std::memset(&expected_cpu, 0, sizeof(expected_cpu));
+            const auto reference = ee::ee_vu0_execute_ialu_callback(
+                &engine, &expected_cpu, &expected, budget, flags, 0u);
+            const auto result = ee::ee_vu0_execute_ialu_profiled_slice(
+                &engine, &actual_cpu, &actual, budget, flags, 0u, counters);
+            check(result == reference &&
+                  std::memcmp(&actual, &expected, sizeof(actual)) == 0 &&
+                  std::memcmp(&actual_cpu, &expected_cpu, sizeof(actual_cpu)) == 0,
+                  "profiled VU0 slice matches original interpreter");
+        };
+
+        compare_slice(initial, 2u, exact, &profile);
+        compare_slice(initial, 1u, exact, &profile);
+        compare_slice(initial, 0x7fffffffu, wait, &profile);
+        compare_slice(initial, 0u, exact, &profile);
+        compare_slice(initial, 2u, exact | 0x80000000u, &profile);
+        ee::s_ee_vu0_state modified;
+        std::memcpy(&modified, &initial, sizeof(modified));
+        modified.m_m_bit = 1u;
+        compare_slice(modified, 2u, exact, &profile);
+        modified.m_m_bit = 0u;
+        modified.m_vpu_status = 0u;
+        compare_slice(modified, 2u, exact, &profile);
+
+        engine.m_max_instructions_per_call = 1u;
+        compare_slice(initial, 2u, exact, &profile);
+        engine.m_max_instructions_per_call = 65536u;
+        compare_slice(initial, 2u, exact, nullptr);
+        check(profile.m_calls == 8u && profile.m_invalid_calls == 1u &&
+              profile.m_inactive_calls == 1u && profile.m_zero_budget_calls == 1u &&
+              profile.m_exact_calls == 6u && profile.m_nonexact_calls == 1u,
+              "VU0 profile categorizes calls without changing execution");
+        check(profile.m_full_slice_calls == 2u && profile.m_partial_prefix_calls == 2u &&
+              profile.m_no_prefix_calls == 1u && profile.m_state_rejections == 1u &&
+              profile.m_budget_exceeds_revolution == 1u &&
+              profile.m_budget_exceeds_instruction_limit == 2u &&
+              profile.m_eligible_prefix_pairs == 6u &&
+              profile.m_full_slice_pairs == 3u,
+              "VU0 profile separates full-slice candidates from partial prefixes");
+        check(profile.m_prefix_lengths[0] == 1u && profile.m_prefix_lengths[1] == 2u &&
+              profile.m_prefix_lengths[2] == 2u &&
+              profile.m_full_slice_lengths[1] == 1u &&
+              profile.m_full_slice_lengths[2] == 1u &&
+              profile.m_full_slice_entry_slots[511] == 2u,
+              "VU0 profile retains prefix length and entry-slot histograms");
+        check(profile.m_complete_calls == 6u && profile.m_noncomplete_calls == 2u &&
+              profile.m_complete_cycles == 9u && profile.m_noncomplete_cycles == 1u,
+              "VU0 profile records actual complete and failed slice cycles");
+        profile.m_calls = UINT64_MAX;
+        profile.m_full_slice_pairs = UINT64_MAX - 1u;
+        compare_slice(initial, 2u, exact, &profile);
+        check(profile.m_calls == UINT64_MAX && profile.m_full_slice_pairs == UINT64_MAX,
+              "VU0 profile saturates counters without wrapping");
+    }
+
+    // The native identity guard must recheck the live code, not just opcode
+    // eligibility. A different legal IALU instruction is still a cache miss.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 12u;
+        const uint32_t nop = make_vu0_upper_nop();
+        const uint32_t first = make_vu0_iaddi(1u, 1u, -16);
+        const uint32_t second = make_vu0_iaddiu(2u, 1u, 0x7fffu);
+        install_vu0_pair(&state, 511u, first, nop);
+        install_vu0_pair(&state, 0u, second, nop);
+        install_vu0_pair(&state, 1u, 0xffffffffu, nop);
+        ee::s_ee_vu0_ialu_identity identity{};
+        const auto valid = [&](uint64_t cycles = 2u, uint32_t pairs = 2u)
+        {
+            return ee::ee_vu0_validate_ialu_identity(&state, &identity,
+                cycles, pairs) == 1u;
+        };
+        check(ee::ee_vu0_capture_ialu_identity(&state, 2u, &identity) == 1u &&
+              identity.m_start_pc == 0xff8u && identity.m_pair_count == 2u &&
+              identity.m_words[0][0] == first && identity.m_words[0][1] == nop &&
+              identity.m_words[1][0] == second && identity.m_words[1][1] == nop &&
+              valid(), "VU0 IALU identity captures exact wrapped pair sequence");
+        check(!valid(1u, 2u) && !valid(2u, 1u) && !valid(0u, 0u),
+              "VU0 IALU identity checks remaining budgets");
+        const auto previous = identity;
+        check(ee::ee_vu0_capture_ialu_identity(&state, 3u, &identity) == 0u &&
+              identity.m_start_pc == previous.m_start_pc &&
+              identity.m_pair_count == previous.m_pair_count &&
+              identity.m_words[1][0] == previous.m_words[1][0],
+              "failed VU0 IALU identity capture leaves identity unchanged");
+        state.m_vi[1] = 0xfeed1234u;
+        state.m_cycle = 99u;
+        install_vu0_pair(&state, 1u, make_vu0_iaddi(3u, 2u, 1), nop);
+        check(valid() && state.m_micro_pc == 0xff8u &&
+              state.m_vi[1] == 0xfeed1234u && state.m_cycle == 99u,
+              "VU0 IALU identity permits dynamic inputs and unrelated code edits");
+        install_vu0_pair(&state, 511u, make_vu0_iaddi(1u, 1u, -15), nop);
+        check(!valid(), "VU0 IALU identity rejects changed legal first lower word");
+        install_vu0_pair(&state, 511u, first, nop);
+        install_vu0_pair(&state, 0u, make_vu0_iaddiu(2u, 1u, 0x7ffeu), nop);
+        check(!valid(), "VU0 IALU identity rejects changed legal final lower word");
+        install_vu0_pair(&state, 0u, second, make_vu0_upper_nop(0x20000000u));
+        check(!valid(), "VU0 IALU identity rejects changed upper word");
+        install_vu0_pair(&state, 0u, second, nop);
+        check(valid(), "VU0 IALU identity accepts restored code");
+        state.m_micro_pc = 0u;
+        check(!valid(), "VU0 IALU identity rejects another entry PC");
+        state.m_micro_pc = 0xff8u;
+        state.m_q_pending = 2u;
+        check(!valid(), "VU0 IALU identity rejects new pending Q");
+        state.m_q_pending = 0u;
+        state.m_vi_backup_cycles = 2u;
+        check(!valid(), "VU0 IALU identity rejects new VI backup");
+        state.m_vi_backup_cycles = 0u;
+        state.m_cycle = UINT64_MAX - 1u;
+        check(!valid(), "VU0 IALU identity rejects cycle overflow");
+        state.m_cycle = 99u;
+        state.m_running = 0u;
+        check(!valid(), "VU0 IALU identity rejects inactive engine");
+        state.m_running = 1u;
+        identity.m_pair_count = 513u;
+        check(!valid(1000u, 1000u), "VU0 IALU identity rejects oversized descriptor");
+        identity = previous;
+        install_vu0_pair(&state, 511u, 0xffffffffu, nop);
+        identity.m_words[0][0] = 0xffffffffu;
+        check(!valid(), "VU0 IALU identity rejects matching but ineligible forged code");
+        check(ee::ee_vu0_capture_ialu_identity(nullptr, 2u, &identity) == 0u &&
+              ee::ee_vu0_capture_ialu_identity(&state, 2u, nullptr) == 0u &&
+              ee::ee_vu0_capture_ialu_identity(&state, 0u, &identity) == 0u &&
+              ee::ee_vu0_validate_ialu_identity(nullptr, &identity, 2u, 2u) == 0u &&
+              ee::ee_vu0_validate_ialu_identity(&state, nullptr, 2u, 2u) == 0u,
+              "VU0 IALU identity rejects invalid arguments");
+    }
+
+    // Match the one-pass raw identity guard against the decoded preflight
+    // for every primary/secondary selector, excluded-bit positions,
+    // mixed operand payloads and upper flag variants.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 10u;
+        ee::s_ee_vu0_ialu_identity identity{};
+        identity.m_start_pc = state.m_micro_pc;
+        identity.m_pair_count = 1u;
+        const uint32_t nop = make_vu0_upper_nop();
+        constexpr uint32_t payloads[] = {
+            0u, 0x00000400u, 0x00008000u, 0x00100000u,
+            0x00200000u, 0x00400000u, 0x00800000u, 0x01000000u,
+            0x000f7bc0u, 0x01ffffc0u
+        };
+        const uint32_t uppers[] = {
+            nop, nop | 0x80000000u, nop | 0x40000000u,
+            nop | 0x20000000u, nop | 0x10000000u,
+            nop | 0x08000000u, nop ^ 1u
+        };
+        uint32_t comparisons = 0u;
+        uint32_t admissions = 0u;
+        uint32_t mismatches = 0u;
+        for (uint32_t primary = 0u; primary < 128u; ++primary)
+        {
+            for (uint32_t secondary = 0u; secondary < 64u; ++secondary)
+            {
+                for (const uint32_t payload : payloads)
+                {
+                    const uint32_t lower = (primary << 25u) | payload | secondary;
+                    for (const uint32_t upper : uppers)
+                    {
+                        install_vu0_pair(&state, 511u, lower, upper);
+                        identity.m_words[0][0] = lower;
+                        identity.m_words[0][1] = upper;
+                        const uint32_t expected =
+                            ee::ee_vu0_preflight_ialu_prefix(&state, 1u, 1u);
+                        const uint32_t actual = ee::ee_vu0_validate_ialu_identity(
+                            &state, &identity, 1u, 1u);
+                        ++comparisons;
+                        admissions += expected;
+                        mismatches += actual != expected ? 1u : 0u;
+                    }
+                }
+            }
+        }
+        check(comparisons == 573440u && admissions != 0u && mismatches == 0u,
+              "VU0 one-pass identity guard matches decoded preflight selector matrix");
+        check(state.m_micro_pc == 0xff8u && state.m_cycle == 10u,
+              "VU0 guard matrix leaves execution position unchanged");
+
+        // Same exact bytes must not admit unaligned or overflowed entry state.
+        identity.m_words[0][0] = make_vu0_iaddi(1u, 1u, 1);
+        identity.m_words[0][1] = nop;
+        install_vu0_pair(&state, 511u, identity.m_words[0][0], nop);
+        state.m_micro_pc = 0xff9u;
+        identity.m_start_pc = state.m_micro_pc;
+        check(ee::ee_vu0_validate_ialu_identity(&state, &identity, 1u, 1u) == 0u,
+              "VU0 one-pass identity guard rejects unaligned matching entry");
+        state.m_micro_pc = 0xff8u;
+        identity.m_start_pc = state.m_micro_pc;
+        state.m_cycle = UINT64_MAX;
+        check(ee::ee_vu0_validate_ialu_identity(&state, &identity, 1u, 1u) == 0u,
+              "VU0 one-pass identity guard rejects exhausted cycle headroom");
+    }
+
+    // Read-only admission inventory: this is not native execution.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 12u;
+        const uint32_t nop = make_vu0_upper_nop();
+        install_vu0_pair(&state, 511u, make_vu0_ialu_3r(0x30u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 0u, make_vu0_ialu_3r(0x31u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 1u, make_vu0_ialu_3r(0x34u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 2u, make_vu0_ialu_3r(0x35u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 3u, make_vu0_iaddi(2u, 1u, -16), nop);
+        install_vu0_pair(&state, 4u, make_vu0_iaddiu(2u, 1u, 0x7fffu), nop);
+        install_vu0_pair(&state, 5u, make_vu0_isubiu(2u, 1u, 0x7fffu), nop);
+        install_vu0_pair(&state, 6u, make_vu0_iaddi(2u, 1u, 1),
+            make_vu0_upper_nop(0x40000000u));
+        const auto preflight = [&](uint64_t cycles, uint32_t pairs)
+        {
+            return ee::ee_vu0_preflight_ialu_prefix(&state, cycles, pairs);
+        };
+        check(preflight(20u, 20u) == 7u &&
+              state.m_micro_pc == 0xff8u && state.m_cycle == 12u &&
+              state.m_vi[3] == 0u && state.m_vi_backup_cycles == 0u,
+              "VU0 IALU prefix admits seven operations across wrap without effects");
+        check(preflight(2u, 20u) == 2u && preflight(20u, 3u) == 3u &&
+              preflight(0u, 20u) == 0u && preflight(20u, 0u) == 0u,
+              "VU0 IALU prefix obeys both budgets");
+        state.m_cycle = UINT64_MAX - 1u;
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before cycle overflow");
+        state.m_cycle = 12u;
+        state.m_q_pending = 2u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending Q");
+        state.m_q_pending = 0u;
+        state.m_branch = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending branch");
+        state.m_branch = 0u;
+        state.m_vi_backup_cycles = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects active VI backup");
+        state.m_vi_backup_cycles = 0u;
+        state.m_ialu_count = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending IALU");
+        state.m_ialu_count = 0u;
+        state.m_clip_issues[0].m_ready_cycle = 12u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unretired CLIP");
+        state.m_clip_issues[0].m_ready_cycle = 0u;
+        state.m_upper_fmac_issues[0].m_ready_cycle = 13u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unretired FMAC");
+        state.m_upper_fmac_issues[0].m_ready_cycle = 0u;
+        state.m_vf_memory_issues[0].m_ready_cycle = 13u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending VF memory");
+        state.m_vf_memory_issues[0].m_ready_cycle = 0u;
+        state.m_e_bit = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending E");
+        state.m_e_bit = 0u;
+        state.m_m_bit = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects M boundary");
+        state.m_m_bit = 0u;
+        install_vu0_pair(&state, 0u, make_vu0_ialu_3r(0x30u, 18u, 1u, 3u), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix rejects register alias");
+        install_vu0_pair(&state, 0u, make_vu0_branch(0x20u, 0u, 0u, 1u), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before branch");
+        install_vu0_pair(&state, 0u, make_vu0_memory(0u, 15u, 1u, 2u, 0), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before memory");
+        install_vu0_pair(&state, 0u, 0xffffffffu, nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before unknown opcode");
+        for (const uint32_t flag : {0x80000000u, 0x40000000u, 0x20000000u,
+                                    0x10000000u, 0x08000000u})
+        {
+            install_vu0_pair(&state, 0u, make_vu0_iaddi(2u, 1u, 1),
+                make_vu0_upper_nop(flag));
+            check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before flagged pair");
+        }
+        for (uint32_t slot = 0u; slot < 512u; ++slot)
+        {
+            install_vu0_pair(&state, slot, make_vu0_iaddi(0u, 0u, 0), nop);
+        }
+        check(preflight(1000u, 1000u) == 512u, "VU0 IALU prefix scans at most one revolution");
+        state.m_micro_pc = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unaligned PC");
+        state.m_micro_pc = 0u;
+        state.m_running = 0u;
+        check(preflight(20u, 20u) == 0u &&
+              ee::ee_vu0_preflight_ialu_prefix(nullptr, 20u, 20u) == 0u,
+              "VU0 IALU prefix rejects inactive or absent state");
     }
 
     check(

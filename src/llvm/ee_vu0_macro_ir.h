@@ -1,6 +1,7 @@
 #pragma once
 #include "ee_runtime.h"
 #include "ee_native_conversion_ir.h"
+#include "ee_vu_simd_compare_ir.h"
 #include <cstddef>
 #include <cctype>
 #include <cstdio>
@@ -110,12 +111,63 @@ define internal i32 @ee_vu0_ir_pack_mask(<4 x i1> %lanes) alwaysinline {
   ret i32 %bits
 }
 
-define internal <4 x i32> @ee_vu0_ir_order(<4 x i32> %x) alwaysinline {
-  %negative = icmp slt <4 x i32> %x, zeroinitializer
-  %neg = xor <4 x i32> %x, <i32 -1, i32 -1, i32 -1, i32 -1>
-  %pos = xor <4 x i32> %x, <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>
-  %key = select <4 x i1> %negative, <4 x i32> %neg, <4 x i32> %pos
-  ret <4 x i32> %key
+
+; VU0-specific live MAC reduction: preserve selected outer-product W,
+; clear inactive MAC groups, and keep the independent ACC overflow latch.
+define internal { i32, i32, i32 } @ee_vu0_ir_reduce_flags(<4 x i32> %bits, <4 x i1> %underflow, <4 x i1> %overflow, <4 x i32> %product_sticky, <4 x i1> %active, i32 %mac_old, i32 %latch_old, i1 %preserve_w, i1 %to_acc) alwaysinline {
+  %exp = and <4 x i32> %bits, <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>
+  %zero = icmp eq <4 x i32> %exp, zeroinitializer
+  %sign = icmp slt <4 x i32> %bits, zeroinitializer
+  %z_active = and <4 x i1> %zero, %active
+  %s_active = and <4 x i1> %sign, %active
+  %u_active = and <4 x i1> %underflow, %active
+  %o_active = and <4 x i1> %overflow, %active
+  ; Pack Z/S/U/O lane predicates into one architectural MAC word.
+  %zs = shufflevector <4 x i1> %z_active, <4 x i1> %s_active, <8 x i32> <i32 3, i32 2, i32 1, i32 0, i32 7, i32 6, i32 5, i32 4>
+  %uo = shufflevector <4 x i1> %u_active, <4 x i1> %o_active, <8 x i32> <i32 3, i32 2, i32 1, i32 0, i32 7, i32 6, i32 5, i32 4>
+  %groups = shufflevector <8 x i1> %zs, <8 x i1> %uo, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>
+  %packed = bitcast <16 x i1> %groups to i16
+  %lane_flags = zext i16 %packed to i32
+  ; Only newly calculated overflow bits may update the ACC latch.
+  %o_bits = lshr i32 %lane_flags, 12
+  %keep = select i1 %preserve_w, i32 -61167, i32 -65536
+  %cleared = and i32 %mac_old, %keep
+  %new_mac = or i32 %cleared, %lane_flags
+  %active_mask = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %active)
+  %not_active = xor i32 %active_mask, -1
+  %latch_clear = and i32 %latch_old, %not_active
+  %updated_latch = or i32 %latch_clear, %o_bits
+  %new_latch = select i1 %to_acc, i32 %updated_latch, i32 %latch_old
+  %sticky_active = select <4 x i1> %active, <4 x i32> %product_sticky, <4 x i32> zeroinitializer
+  %sticky0 = extractelement <4 x i32> %sticky_active, i32 0
+  %sticky1 = extractelement <4 x i32> %sticky_active, i32 1
+  %sticky2 = extractelement <4 x i32> %sticky_active, i32 2
+  %sticky3 = extractelement <4 x i32> %sticky_active, i32 3
+  %sticky01 = or i32 %sticky0, %sticky1
+  %sticky23 = or i32 %sticky2, %sticky3
+  %new_sticky = or i32 %sticky01, %sticky23
+  %r0 = insertvalue { i32, i32, i32 } zeroinitializer, i32 %new_mac, 0
+  %r1 = insertvalue { i32, i32, i32 } %r0, i32 %new_latch, 1
+  %r2 = insertvalue { i32, i32, i32 } %r1, i32 %new_sticky, 2
+  ret { i32, i32, i32 } %r2
+}
+
+; Reduce the merged MAC, not merely new lanes: preserved W is observable.
+define internal i32 @ee_vu0_ir_status_flags(i32 %mac_next, i32 %old_status, i32 %sticky_next) alwaysinline {
+  %shift1 = lshr i32 %mac_next, 1
+  %fold1 = or i32 %mac_next, %shift1
+  %shift2 = lshr i32 %fold1, 2
+  %fold2 = or i32 %fold1, %shift2
+  %nibbles = and i32 %fold2, 4369
+  %spread = mul i32 %nibbles, 4680
+  %shifted = lshr i32 %spread, 12
+  %current = and i32 %shifted, 15
+  %current_sticky = shl i32 %current, 6
+  %f = or i32 %current, %current_sticky
+  %preserved = and i32 %old_status, 4080
+  %with_flags = or i32 %preserved, %f
+  %new_status = or i32 %with_flags, %sticky_next
+  ret i32 %new_status
 }
 
 ; kind: ADD SUB MUL MADD MSUB MAX MINI = 0..6
@@ -177,12 +229,7 @@ prepare:
   %active = and <4 x i1> %selected, %eligible
   br i1 %flags, label %arithmetic, label %minmax
 minmax:
-  %ak = call <4 x i32> @ee_vu0_ir_order(<4 x i32> %av)
-  %bk = call <4 x i32> @ee_vu0_ir_order(<4 x i32> %rhs)
-  %ge = icmp uge <4 x i32> %ak, %bk
-  %le = icmp ule <4 x i32> %ak, %bk
-  %pick = select i1 %max, <4 x i1> %ge, <4 x i1> %le
-  %extreme = select <4 x i1> %pick, <4 x i32> %av, <4 x i32> %rhs
+  %extreme = call <4 x i32> @vu_extreme4(<4 x i32> %av, <4 x i32> %rhs, i1 %max)
   %extreme_out = select <4 x i1> %active, <4 x i32> %extreme, <4 x i32> %dest_old
   br label %commit
 arithmetic:
@@ -198,41 +245,12 @@ arithmetic:
   %overflow = extractvalue { <4 x i32>, <4 x i1>, <4 x i1>, <4 x i32> } %tuple, 1
   %underflow = extractvalue { <4 x i32>, <4 x i1>, <4 x i1>, <4 x i32> } %tuple, 2
   %product_sticky = extractvalue { <4 x i32>, <4 x i1>, <4 x i1>, <4 x i32> } %tuple, 3
-  %exp = and <4 x i32> %bits, <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>
-  %zero = icmp eq <4 x i32> %exp, zeroinitializer
-  %sign = icmp slt <4 x i32> %bits, zeroinitializer
-  %z_active = and <4 x i1> %zero, %active
-  %s_active = and <4 x i1> %sign, %active
-  %u_active = and <4 x i1> %underflow, %active
-  %o_active = and <4 x i1> %overflow, %active
-  %z = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %z_active)
-  %s_bits = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %s_active)
-  %u_bits = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %u_active)
-  %o_bits = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %o_active)
-  %s = shl i32 %s_bits, 4
-  %u = shl i32 %u_bits, 8
-  %o = shl i32 %o_bits, 12
-  %zs = or i32 %z, %s
-  %uo = or i32 %u, %o
-  %lane_flags = or i32 %zs, %uo
   %selected_w = extractelement <4 x i1> %selected, i32 3
   %preserve_w = and i1 %outer, %selected_w
-  %keep = select i1 %preserve_w, i32 -61167, i32 -65536
-  %cleared = and i32 %mac_old, %keep
-  %new_mac = or i32 %cleared, %lane_flags
-  %active_mask = call i32 @ee_vu0_ir_pack_mask(<4 x i1> %active)
-  %not_active = xor i32 %active_mask, -1
-  %latch_clear = and i32 %latch_old, %not_active
-  %updated_latch = or i32 %latch_clear, %o_bits
-  %new_latch = select i1 %to_acc, i32 %updated_latch, i32 %latch_old
-  %sticky_active = select <4 x i1> %active, <4 x i32> %product_sticky, <4 x i32> zeroinitializer
-  %sticky0 = extractelement <4 x i32> %sticky_active, i32 0
-  %sticky1 = extractelement <4 x i32> %sticky_active, i32 1
-  %sticky2 = extractelement <4 x i32> %sticky_active, i32 2
-  %sticky3 = extractelement <4 x i32> %sticky_active, i32 3
-  %sticky01 = or i32 %sticky0, %sticky1
-  %sticky23 = or i32 %sticky2, %sticky3
-  %new_sticky = or i32 %sticky01, %sticky23
+  %reduced = call { i32, i32, i32 } @ee_vu0_ir_reduce_flags(<4 x i32> %bits, <4 x i1> %underflow, <4 x i1> %overflow, <4 x i32> %product_sticky, <4 x i1> %active, i32 %mac_old, i32 %latch_old, i1 %preserve_w, i1 %to_acc)
+  %new_mac = extractvalue { i32, i32, i32 } %reduced, 0
+  %new_latch = extractvalue { i32, i32, i32 } %reduced, 1
+  %new_sticky = extractvalue { i32, i32, i32 } %reduced, 2
   %new_out = select <4 x i1> %active, <4 x i32> %bits, <4 x i32> %dest_old
   br label %commit
 commit:
@@ -259,26 +277,9 @@ status:
   store i32 %mac_next, ptr %mac_ptr
   %vi17 = getelementptr i8, ptr %vu, i64 OFF_VI17
   store i32 %mac_next, ptr %vi17
-  %gz = and i32 %mac_next, 15
-  %gs = and i32 %mac_next, 240
-  %gu = and i32 %mac_next, 3840
-  %go = and i32 %mac_next, 61440
-  %hz = icmp ne i32 %gz, 0
-  %hs = icmp ne i32 %gs, 0
-  %hu = icmp ne i32 %gu, 0
-  %ho = icmp ne i32 %go, 0
-  %fz = select i1 %hz, i32 65, i32 0
-  %fs_flag = select i1 %hs, i32 130, i32 0
-  %fu = select i1 %hu, i32 260, i32 0
-  %fo = select i1 %ho, i32 520, i32 0
-  %fzs = or i32 %fz, %fs_flag
-  %fuo = or i32 %fu, %fo
-  %f = or i32 %fzs, %fuo
   %status_ptr = getelementptr i8, ptr %vu, i64 OFF_STATUS
   %old_status = load i32, ptr %status_ptr
-  %preserved = and i32 %old_status, 4080
-  %with_flags = or i32 %preserved, %f
-  %new_status = or i32 %with_flags, %sticky_next
+  %new_status = call i32 @ee_vu0_ir_status_flags(i32 %mac_next, i32 %old_status, i32 %sticky_next)
   store i32 %new_status, ptr %status_ptr
   %vi16 = getelementptr i8, ptr %vu, i64 OFF_VI16
   store i32 %new_status, ptr %vi16
@@ -450,35 +451,12 @@ prepare:
   br i1 %clip, label %clip_prepare, label %vector_prepare
 clip_prepare:
   %w = extractelement <4 x i32> %old, i32 3
-  %abs_w = and i32 %w, 2147483647
-  %limit = call i32 @vu_key(i32 %abs_w)
   %clip_ptr = getelementptr i8, ptr %vu, i64 OFF_CLIP
   %old_clip = load i32, ptr %clip_ptr
   %shifted = shl i32 %old_clip, 6
   %history = and i32 %shifted, 16777215
-  ; Match scalar vu_key: flush exponent-zero operands, then compare
-  ; signed magnitude, including exponent-255 payloads.
-  %clip_exp = and <4 x i32> %source, <i32 2139095040, i32 2139095040, i32 2139095040, i32 2139095040>
-  %clip_zero = icmp eq <4 x i32> %clip_exp, zeroinitializer
-  %clip_mag_raw = and <4 x i32> %source, <i32 2147483647, i32 2147483647, i32 2147483647, i32 2147483647>
-  %clip_mag = select <4 x i1> %clip_zero, <4 x i32> zeroinitializer, <4 x i32> %clip_mag_raw
-  %clip_sign = icmp slt <4 x i32> %source, zeroinitializer
-  %clip_neg = sub <4 x i32> zeroinitializer, %clip_mag
-  %clip_value = select <4 x i1> %clip_sign, <4 x i32> %clip_neg, <4 x i32> %clip_mag
-  %limit0 = insertelement <4 x i32> poison, i32 %limit, i32 0
-  %limits = shufflevector <4 x i32> %limit0, <4 x i32> poison, <4 x i32> zeroinitializer
-  %neg_limits = sub <4 x i32> zeroinitializer, %limits
-  %above = icmp sgt <4 x i32> %clip_value, %limits
-  %below = icmp slt <4 x i32> %clip_value, %neg_limits
-  %positive = select <4 x i1> %above, <4 x i32> <i32 1, i32 4, i32 16, i32 0>, <4 x i32> zeroinitializer
-  %negative = select <4 x i1> %below, <4 x i32> <i32 2, i32 8, i32 32, i32 0>, <4 x i32> zeroinitializer
-  %judges = or <4 x i32> %positive, %negative
-  %judge_x = extractelement <4 x i32> %judges, i32 0
-  %judge_y = extractelement <4 x i32> %judges, i32 1
-  %judge_z = extractelement <4 x i32> %judges, i32 2
-  %xy = or i32 %judge_x, %judge_y
-  %xyz = or i32 %xy, %judge_z
-  %new_clip = or i32 %history, %xyz
+  %judgements = call i32 @vu_clip6_simd(<4 x i32> %source, i32 %w)
+  %new_clip = or i32 %history, %judgements
   store i32 %new_clip, ptr %clip_ptr
   %vi18 = getelementptr i8, ptr %vu, i64 OFF_VI18
   store i32 %new_clip, ptr %vi18
@@ -586,6 +564,7 @@ fail:
     ir.replace(inactive_pos, inactive.size(), normal);
     append_selected_native_conversion_ir(ir);
 #endif
+    ir += k_vu_simd_compare_ir;
     return ir;
 }
 

@@ -121,7 +121,18 @@ def run_opt_level(fixture_exe, temp_dir, opt_level, byte_shift, half_shift):
     ir_path = temp_dir / f"mmi1_o{opt_level}_b{byte_shift}_h{half_shift}.ll"
     subprocess.run([str(fixture_exe), str(ir_path), str(opt_level)], check=True)
 
-    module = llvm.parse_assembly(ir_path.read_text(encoding="utf-8"))
+    ir = ir_path.read_text(encoding="utf-8")
+    # The fixture includes repeated uses of both overloads; each declaration
+    # must be emitted exactly once, including in mixed-instruction modules.
+    for suffix, vector in (("v4i32", "<4 x i32>"), ("v8i16", "<8 x i16>")):
+        for intrinsic in ("abs", "umin"):
+            declaration = f"declare {vector} @llvm.{intrinsic}.{suffix}("
+            require(ir.count(declaration) == 1,
+                    f"O{opt_level}: missing or duplicate {declaration}")
+    require(ir.count("declare i128 @llvm.fshr.i128(") == 1 and
+            ir.count("call i128 @llvm.fshr.i128(") == 2,
+            f"O{opt_level}: QFSRV intrinsic calls/declaration differ")
+    module = llvm.parse_assembly(ir)
     module.verify()
     module.triple = llvm.get_default_triple()
 

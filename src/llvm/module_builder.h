@@ -74,6 +74,11 @@ private:
     std::string emit_effective_address(const ee::s_ee_instruction& ins);
     std::string emit_scalar_access(const std::string& address, uint32_t width,
                                    const std::string& write_value = {});
+    std::string emit_scalar_fastmem_gate(const std::string& address, uint32_t width,
+        const std::string& prefix, const std::string& suffix, const std::string& slow);
+    std::string emit_unaligned_access(const ee::s_ee_instruction& ins,
+        const std::string& address, const std::string& value, uint32_t width,
+        bool left, bool write, const char* name);
     void emit_guest_store_trace(const ee::s_ee_instruction& ins,
                                 const std::string& effective_address,
                                 const std::string& affected_address,
@@ -94,6 +99,18 @@ private:
                              const std::string& new_value);
     void begin_function(const char* func_name);
     void end_function();
+    // Terminal VU0 failures are recorded before any text optimisation.
+    // Keep single-site functions identical; coalesce repeated sites only.
+    struct s_vu0_failure_edge
+    {
+        std::string m_label;
+        uint32_t m_pc;
+        std::string::size_type m_begin;
+        std::string::size_type m_end;
+    };
+    std::vector<s_vu0_failure_edge> m_vu0_failure_edges;
+    void emit_vu0_failure_exit(const std::string& label, uint32_t pc);
+    void coalesce_vu0_failure_exits();
 
     std::string gptr_lo(uint8_t reg);
     std::string gptr_hi(uint8_t reg);
@@ -150,6 +167,13 @@ private:
     void emit_counted_alu_run(const std::vector<ee::s_ee_instruction>& block,
                               size_t first, size_t end);
     void emit_mmi_insn(const ee::s_ee_instruction& ins);
+    void emit_vu0_register_transfer(const ee::s_ee_instruction& ins, uint32_t sync_mode);
+    std::string emit_vu0_transfer_sync(const ee::s_ee_instruction& ins, uint32_t sync_mode,
+        const std::string& prefix, const std::string& suffix);
+    void emit_vu0_indexed_memory(const ee::s_ee_instruction& ins, uint32_t secondary);
+    // Return the low 32-bit quotient and remainder, in that order.
+    std::pair<std::string, std::string> emit_divrem32(const std::string& lhs,
+        const std::string& rhs, bool is_unsigned);
 
     // IR text optimisation passes (Phase 7). Operates on the emitted LLVM IR
     // text before it is written to disk.

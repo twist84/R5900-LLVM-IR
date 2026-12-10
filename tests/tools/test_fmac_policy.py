@@ -16,12 +16,20 @@ def main():
                                capture_output=True, text=True)
         assert query.stdout.strip() == expected, query.stdout
         assert not query.stderr, query.stderr
-    abi = 20 if expected == "strict-booth-v1" else 0x80000018
+    abi = {"strict-booth-v1": 20,
+           "full-significand-native-root-conversion-add-mac-v5": 0x80000018,
+           "native-direct-mul-v6": 0x80000019,
+           "native-mixed-add-v7": 0x8000001a,
+           "native-estimate-x86-64-v8r1": 0x8000001d,
+           "native-efu-x86-64-v9r1": 0x8000001e}[expected]
     for tool in (vu, *runners):
         query = subprocess.run([tool, "--vu1-aot-abi"], check=True,
                                capture_output=True, text=True)
         assert query.stdout.strip() == str(abi) and not query.stderr, query
     for runner in runners:
+        host_fma = subprocess.run([runner, "--host-fma"], check=True,
+                                  capture_output=True, text=True)
+        assert host_fma.stdout.strip() in ("0", "1") and not host_fma.stderr, host_fma
         opposite = ("strict-booth-v1" if expected != "strict-booth-v1"
                     else "full-significand-native-root-conversion-add-mac-v5")
         env = dict(os.environ, PS2_EE_ARITHMETIC_POLICY=opposite)

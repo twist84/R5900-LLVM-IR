@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -15,10 +16,73 @@ permissions:
   contents: read
 
 jobs:
+  select:
+    name: Select qualification tier
+    if: ${{ !startsWith(github.event.pull_request.title || '', 'DOCS:') && !startsWith(github.event.pull_request.title || '', '[DOCS]') && !startsWith(github.event.head_commit.message || '', 'DOCS:') && !startsWith(github.event.head_commit.message || '', '[DOCS]') }}
+    runs-on: ubuntu-latest
+    outputs:
+      baseline: ${{ steps.tier.outputs.baseline }}
+      arithmetic: ${{ steps.tier.outputs.arithmetic }}
+      experiments: ${{ steps.tier.outputs.experiments }}
+      elf_os: ${{ steps.tier.outputs.elf_os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Select exact-head qualification
+        id: tier
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          def tags(subject):
+              result = set()
+              while match := re.match(r"^(?:\[([A-Z0-9]+)\]|([A-Z0-9]+):)\s*", subject):
+                  result.add(match.group(1) or match.group(2))
+                  subject = subject[match.end():]
+              return result
+
+          def selection(title, subject, manual):
+              selected = tags(title) | tags(subject)
+              baseline = "DOCS" not in selected and not any(
+                  s.upper().startswith(("DOCS:", "[DOCS]")) for s in (title, subject))
+              full = baseline and (manual or "ALL" in selected)
+              experiments = baseline and (full or "EXPERIMENTS" in selected)
+              arithmetic = baseline and (full or experiments or "ARITHMETIC" in selected)
+              windows = baseline and (full or "WINDOWS" in selected)
+              return baseline, arithmetic, experiments, windows
+
+          assert selection("", "RUNTIME: Fix", False) == (True, False, False, False)
+          assert selection("", "ARITHMETIC: Qualify", False) == (True, True, False, False)
+          assert selection("", "[EXPERIMENTS] Qualify", False) == (True, True, True, False)
+          assert selection("[WINDOWS] Build", "", False) == (True, False, False, True)
+          assert selection("", "[ALL] Accept", False) == (True, True, True, True)
+          assert selection("", "Fix", True) == (True, True, True, True)
+          assert selection("[ALL] Accept", "DOCS: Notes", True) == (False, False, False, False)
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          subject = subprocess.check_output(["git", "log", "-1", "--format=%s"], text=True).strip()
+          baseline, arithmetic, experiments, windows = selection(
+              event.get("pull_request", {}).get("title", ""), subject,
+              os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+          elf_os = ["ubuntu-latest"] + (["windows-latest"] if windows else [])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              for name, value in (("baseline", baseline), ("arithmetic", arithmetic), ("experiments", experiments)):
+                  print(f"{name}={str(value).lower()}", file=output)
+              print(f"elf_os={json.dumps(elf_os)}", file=output)
+          PY
+
   build:
+    needs: select
+    if: needs.select.outputs.baseline == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
@@ -62,24 +126,193 @@ jobs:
           cmake -S . -B build -DBUILD_TESTING=ON
           cmake --build build --target ee_cop0_write_test ee_ram_tlb_test ee_orc_training_export_test ee_fmac_approximation_test ee_vu1_aot_fixture ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
           ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_cop0_write|ee_ram_tlb|ee_fmac_approximation|ee_orc_training_export)$'
+      - name: Verify exact production MMI absolute values and packed MAC
+        run: |
+          cmake --build build --target ee_mmi1_ir_fixture ee_mmi_word_ir_fixture --parallel 2 -- -k 0
+          python3 -m venv .mmi-test-venv
+          .mmi-test-venv/bin/python -m pip install llvmlite
+          .mmi-test-venv/bin/python tests/smoke/test_mmi1_ir_runtime.py build/ee_mmi1_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_halfword_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_word_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_mac_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture psravw
+          .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
+      - name: Verify accepted MMI packing and partial writes
+        run: |
+          cmake --build build --target ee_mmi_hilo_ir_fixture ee_mmi0_extended_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_hilo_ir_runtime.py build/ee_mmi_hilo_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi0_extended_ir_runtime.py build/ee_mmi0_extended_ir_fixture
+      - name: Verify native QFSRV and COP1 equality reductions
+        id: native-qfsrv-compare
+        run: |
+          cmake --build build --target ee_fpu_compare_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_native_qfsrv_compare.py --mmi build/ee_mmi1_ir_fixture --cop1 build/ee_fpu_compare_ir_fixture --output qfsrv-compare-production
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-qfsrv-compare.outcome == 'success' || steps.native-qfsrv-compare.outcome == 'failure') }}
+        with:
+          name: qfsrv-compare-production
+          path: qfsrv-compare-production/
+          if-no-files-found: error
+      - name: Verify exact production VU0 SIMD comparisons
+        id: native-vu0-compare
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_compare.py --fixture build/ee_vu0_transfer_ir_fixture --output vu0-compare-production
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-vu0-compare.outcome == 'success' || steps.native-vu0-compare.outcome == 'failure') }}
+        with:
+          name: vu0-compare-production
+          path: vu0-compare-production/
+          if-no-files-found: error
+      - name: Verify exact production VU0 MAC and STATUS reduction
+        id: native-vu0-flags
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_flags.py --fixture build/ee_vu0_transfer_ir_fixture --output vu0-flags-production
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-vu0-flags.outcome == 'success' || steps.native-vu0-flags.outcome == 'failure') }}
+        with:
+          name: vu0-flags-production
+          path: vu0-flags-production/
+          if-no-files-found: error
+      - name: Verify exact native integer division
+        id: native-divrem
+        run: |
+          cmake --build build --target ee_div1_ir_fixture ee_mmi_word_ir_fixture --parallel 2 -- -k 0
+          .mmi-test-venv/bin/python tests/smoke/test_div1_ir_runtime.py build/ee_div1_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_divbw_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_native_divrem.py --scalar build/ee_div1_ir_fixture --packed build/ee_mmi_word_ir_fixture --output native-divrem-production
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-divrem.outcome == 'success' || steps.native-divrem.outcome == 'failure') }}
+        with:
+          name: native-divrem-production
+          path: native-divrem-production/
+          if-no-files-found: warn
+      - name: Verify native COP1 conversion reductions
+        id: native-cop1-conversions
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_cop1_conversion.py --fixture build/ee_fpu_compare_ir_fixture --output native-cop1-conversion
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-cop1-conversions.outcome == 'success' || steps.native-cop1-conversions.outcome == 'failure') }}
+        with:
+          name: native-cop1-conversion
+          path: native-cop1-conversion/
+          if-no-files-found: warn
+      - name: Verify guarded native unaligned memory merges
+        id: native-unaligned-memory
+        run: |
+          cmake --build build --target ee_unaligned_memory_test --parallel 2 -- -k 0
+          build/ee_unaligned_memory_test
+          .mmi-test-venv/bin/python tests/smoke/test_native_unaligned_memory.py --fixture build/ee_unaligned_memory_test --output native-unaligned-memory
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-unaligned-memory.outcome == 'success' || steps.native-unaligned-memory.outcome == 'failure') }}
+        with:
+          name: native-unaligned-memory
+          path: native-unaligned-memory/
+          if-no-files-found: warn
+      - name: Verify native COP2 register transfers
+        id: native-cop2-transfer
+        run: |
+          cmake --build build --target ee_vu0_jit_helpers ee_vu0_transfer_ir_fixture --parallel 2 -- -k 0
+          build/ee_vu0_transfer_ir_fixture --qualify-sync-regions
+          .mmi-test-venv/bin/python tests/smoke/test_native_cop2_transfer.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-cop2-transfer
+          .mmi-test-venv/bin/python tests/smoke/test_vu0_transfer_ir_runtime.py build/ee_vu0_transfer_ir_fixture build/libee_vu0_jit_helpers.so
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-cop2-transfer.outcome == 'success' || steps.native-cop2-transfer.outcome == 'failure') }}
+        with:
+          name: native-cop2-transfer
+          path: native-cop2-transfer/
+          if-no-files-found: warn
+      - name: Verify native VU0 indexed memory
+        id: native-vu0-indexed
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_vu0_indexed.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-indexed
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-vu0-indexed.outcome == 'success' || steps.native-vu0-indexed.outcome == 'failure') }}
+        with:
+          name: native-vu0-indexed
+          path: native-vu0-indexed/
+          if-no-files-found: warn
+      - name: Verify shared VU0 cold failure exits
+        id: native-vu0-cold-exit
+        run: |
+          .mmi-test-venv/bin/python tests/smoke/test_native_vu0_cold_exit.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit
+          .mmi-test-venv/bin/python tests/smoke/test_native_vu0_sync_region.py --fixture build/ee_vu0_transfer_ir_fixture --library build/libee_vu0_jit_helpers.so --output native-vu0-cold-exit/sync-regions
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-vu0-cold-exit.outcome == 'success' || steps.native-vu0-cold-exit.outcome == 'failure') }}
+        with:
+          name: native-vu0-cold-exit
+          path: native-vu0-cold-exit/
+          if-no-files-found: warn
+      - name: Verify repeated quadword fallback outlining
+        id: native-quadword-outline
+        run: .mmi-test-venv/bin/python tests/smoke/test_native_quadword_outline.py --fixture build/ee_vu0_transfer_ir_fixture --output native-quadword-outline
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && (steps.native-quadword-outline.outcome == 'success' || steps.native-quadword-outline.outcome == 'failure') }}
+        with:
+          name: native-quadword-outline
+          path: native-quadword-outline/
+          if-no-files-found: warn
       - name: Verify strict compiled VU1 library admission
-        run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20
+        run: python3 tests/tools/test_vu1_policy_library.py build/vu1_recomp build/ee_vu1_aot_fixture 20 --retain vu1-policy-strict
       - name: Verify strict VU runtime and pipeline regression
         run: ctest --test-dir build --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile strict combined production arithmetic modules
         run: python3 tests/tools/test_combined_arithmetic.py --strict --ee build/ee_vu0_transfer_ir_fixture --vu build/ee_vu1_ir_fixture --output strict-combined-arithmetic
+      - name: Verify strict P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture --pipeline-policy strict --output strict-combined-arithmetic/pipeline-results.json
+      - name: Regress accepted and retained VU1 pilots without timing matrices
+        run: .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal-sticky-status lane-liveness-dead-lanes lane-window-lane-window region-wrap-region-ssa region-loop-region-ssa normal-status-chain
+      - name: Qualify existing VU1 register residency pilot
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_residency.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/residency
+      - name: Qualify emitted VU1 MAC liveness
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_mac_liveness.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/mac-liveness
+      - name: Qualify VU1 MAC liveness AOT timing and kick rollback
+        if: needs.select.outputs.experiments == 'true'
+        run: python3 tests/tools/qualify_vu1_mac_kick.py --fixture build/ee_vu1_aot_fixture --output strict-combined-arithmetic/mac-kick
+      - name: Qualify projected VU1 STATUS sticky reduction
+        if: needs.select.outputs.experiments == 'true'
+        run: python3 tests/tools/qualify_vu1_status_projection.py --output strict-combined-arithmetic/status-projection
+      - name: Qualify straight-line VU1 sticky STATUS lowering
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_sticky_status.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/sticky-status
+      - name: Qualify adjacent VU1 upper lane liveness
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_dead_lanes.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/dead-lanes
+      - name: Qualify bounded VU1 lane liveness lookahead
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_lane_window.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/lane-window
+      - name: Qualify bounded VU1 region SSA
+        if: needs.select.outputs.experiments == 'true'
+        run: .pipeline-test-venv/bin/python tests/tools/qualify_vu1_regions.py --fixture build/ee_vu1_ir_fixture --output strict-combined-arithmetic/region-ssa
+      - name: Qualify restricted native VU0 IALU lowering prototype
+        if: needs.select.outputs.experiments == 'true'
+        run: |
+          cmake --build build --target ee_vu0_ialu_ir_fixture --parallel 2 -- -k 0
+          python3 tests/tools/qualify_vu0_ialu_ir.py --fixture build/ee_vu0_ialu_ir_fixture --output strict-combined-arithmetic/vu0-ialu
       - name: Retain strict combined module evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: strict-combined-arithmetic
           path: strict-combined-arithmetic/
           if-no-files-found: warn
+      - name: Retain matching strict combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-strict/combined
+          cp strict-combined-arithmetic/combined-ee.ll strict-combined-arithmetic/vu1-{conversions,acc,q,p}.ll strict-combined-arithmetic/pipeline-results.json vu1-policy-strict/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-strict
+          path: vu1-policy-strict/
+          if-no-files-found: error
 
   fmac-approximate:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Set up CMake 4.5.1
         uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
         with:
@@ -92,7 +325,7 @@ jobs:
         run: |
           python3 tests/tools/test_fmac_policy.py build-approx/ee_recomp build-approx/vu1_recomp full-significand-native-root-conversion-add-mac-v5 build-approx/ee_game_runner
       - name: Verify approximate compiled VU1 library admission
-        run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018
+        run: python3 tests/tools/test_vu1_policy_library.py build-approx/vu1_recomp build-approx/ee_vu1_aot_fixture 0x80000018 --retain vu1-policy-v5
       - name: Verify approximation selection and product bounds
         run: ctest --test-dir build-approx --verbose --output-on-failure --no-tests=error -R '^(ee_orc_training_export|ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
 
@@ -113,53 +346,325 @@ jobs:
       - name: Compare native FMAC helper code generation
         id: fmac-codegen
         run: python3 tests/tools/compare_fmac_codegen.py --output fmac-codegen
+      - name: Compare aggressive native multiplication candidates
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_mul.py --codegen fmac-codegen --output native-mul
       - name: Compile combined production EE/VU0 and VU1 arithmetic modules
         if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/test_combined_arithmetic.py --ee build-approx/ee_vu0_transfer_ir_fixture --vu build-approx/ee_vu1_ir_fixture --codegen fmac-codegen --output combined-arithmetic
       - name: Qualify compiled FMAC and measure matched throughput
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/qualify_fmac_native.py --codegen fmac-codegen --output fmac-native
       - name: Compare guarded native ADD/SUB pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_add.py --codegen fmac-codegen --output native-add
+      - name: Compare mixed-lane native ADD/SUB
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_mixed_add.py --codegen fmac-codegen --output mixed-add
       - name: Compare native SQRT, RSQRT and DIV pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_root.py --codegen fmac-codegen --output native-root
+      - name: Compare guarded reciprocal and reciprocal-root estimates
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_estimate_div.py --codegen fmac-codegen --output estimate-div
       - name: Compare guarded native FMA pilot
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_fma.py --codegen fmac-codegen --output native-fma
+      - name: Compare fused MAC with pre-product cancellation guard
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_fused_mac_guard.py --codegen fmac-codegen --output fused-mac-guard
+      - name: Build strict EFU reference probe
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: cmake --build build-approx --target ee_vu1_efu_probe --parallel 2 -- -k 0
+      - name: Compare native simple EFU arithmetic
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_efu.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu
+      - name: Compare native EFU polynomial arithmetic
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_efu_poly.py --probe build-approx/ee_vu1_efu_probe --codegen fmac-codegen --output native-efu-poly
+      - name: Compare exact SIMD MAX MINI and CLIP
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_vu_simd.py --codegen fmac-codegen --output vu-simd --fixture build-approx/ee_vu1_ir_fixture
+      - name: Build production MMI codegen fixtures
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: cmake --build build-approx --target ee_mmi1_ir_fixture ee_mmi_word_ir_fixture --parallel 2 -- -k 0
+      - name: Compare exact narrow MMI ABS and MIN
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_native_mmi.py --codegen fmac-codegen --output native-mmi --fixture build-approx/ee_mmi1_ir_fixture
+      - name: Compare exact packed MMI halfword MAC
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_mmi_half_mac.py --codegen fmac-codegen --output native-mmi-half-mac --fixture build-approx/ee_mmi_word_ir_fixture
+      - name: Compare exact packed MMI word MAC
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_mmi_word_mac.py --codegen fmac-codegen --output native-mmi-word-mac --fixture build-approx/ee_mmi_word_ir_fixture
+      - name: Compare exact live and dead MAC flag reduction
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        run: python3 tests/tools/compare_vu_flag_reduce.py --codegen fmac-codegen --output vu-flag-reduce --fixture build-approx/ee_vu1_ir_fixture
       - name: Compare native VU fixed-point conversions
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
         run: python3 tests/tools/compare_native_conversion.py --codegen fmac-codegen --output native-conversion
       - name: Measure native arithmetic candidates
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/time_native_arithmetic.py --codegen fmac-codegen --add native-add --root native-root --fma native-fma --conversion native-conversion --output native-timing
       - name: Audit guarded MAC entry and fallback assembly
+        if: needs.select.outputs.experiments == 'true'
         run: python3 tests/tools/audit_native_mac.py --fma native-fma --timing native-timing --output native-mac-audit
+      - name: Verify v5 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-approx/ee_vu1_ir_fixture --pipeline-policy v5 --output combined-arithmetic/pipeline-results.json
       - name: Retain native FMAC comparison
-        if: ${{ !cancelled() && steps.fmac-codegen.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && needs.select.outputs.experiments == 'true' && steps.fmac-codegen.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fmac-codegen
           path: |
             fmac-codegen/
             fmac-native/
             native-add/
+            mixed-add/
+            native-mul/
             native-root/
+            estimate-div/
+            native-efu/
+            native-efu-poly/
+            vu-simd/
+            native-mmi/
+            native-mmi-half-mac/
+            native-mmi-word-mac/
+            vu-flag-reduce/
             native-fma/
+            fused-mac-guard/
             native-timing/
             native-mac-audit/
             native-conversion/
             combined-arithmetic/
           if-no-files-found: error
+      - name: Retain matching v5 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v5/combined
+          cp combined-arithmetic/combined-ee.ll combined-arithmetic/vu1-{conversions,acc,q,p}.ll combined-arithmetic/pipeline-results.json vu1-policy-v5/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-v5
+          path: vu1-policy-v5/
+          if-no-files-found: error
+
+  fmac-aggressive:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure aggressive build
+        run: cmake -S . -B build-aggressive -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_ARITHMETIC_POLICY=aggressive
+      - name: Build aggressive production targets and fixtures
+        run: cmake --build build-aggressive --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+      - name: Verify aggressive identity and ABI
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-aggressive/ee_recomp build-aggressive/vu1_recomp native-direct-mul-v6 build-aggressive/ee_game_runner
+          python3 tests/tools/test_vu1_policy_library.py build-aggressive/vu1_recomp build-aggressive/ee_vu1_aot_fixture 0x80000019 --retain vu1-policy-v6
+      - name: Run existing VU and policy regressions
+        run: ctest --test-dir build-aggressive --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile combined aggressive EE and VU1 modules
+        run: python3 tests/tools/test_combined_arithmetic.py --aggressive --ee build-aggressive/ee_vu0_transfer_ir_fixture --vu build-aggressive/ee_vu1_ir_fixture --output aggressive-combined
+      - name: Verify v6 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-aggressive/ee_vu1_ir_fixture --pipeline-policy v6 --output aggressive-combined/pipeline-results.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aggressive-combined
+          path: aggressive-combined/
+          if-no-files-found: error
+      - name: Retain matching v6 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v6/combined
+          cp aggressive-combined/combined-ee.ll aggressive-combined/vu1-{conversions,acc,q,p}.ll aggressive-combined/pipeline-results.json vu1-policy-v6/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-v6
+          path: vu1-policy-v6/
+          if-no-files-found: error
+
+  fmac-mixed-add:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure mixed-add build
+        run: cmake -S . -B build-mixed-add -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_ARITHMETIC_POLICY=mixed-add
+      - name: Build mixed-add production targets and fixtures
+        run: cmake --build build-mixed-add --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+      - name: Verify mixed-add identity and ABI
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-mixed-add/ee_recomp build-mixed-add/vu1_recomp native-mixed-add-v7 build-mixed-add/ee_game_runner
+          python3 tests/tools/test_vu1_policy_library.py build-mixed-add/vu1_recomp build-mixed-add/ee_vu1_aot_fixture 0x8000001a --retain vu1-policy-v7
+      - name: Run existing VU and policy regressions
+        run: ctest --test-dir build-mixed-add --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile combined mixed-add EE and VU1 modules
+        run: python3 tests/tools/test_combined_arithmetic.py --mixed-add --ee build-mixed-add/ee_vu0_transfer_ir_fixture --vu build-mixed-add/ee_vu1_ir_fixture --output mixed-add-combined
+      - name: Qualify fused MAC against production V7 modules
+        run: python3 tests/tools/qualify_fused_production.py --combined mixed-add-combined --output fused-production
+      - name: Verify v7 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-mixed-add/ee_vu1_ir_fixture --pipeline-policy v7 --output mixed-add-combined/pipeline-results.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mixed-add-combined
+          path: |
+            mixed-add-combined/
+            fused-production/
+          if-no-files-found: error
+      - name: Retain matching v7 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v7/combined
+          cp mixed-add-combined/combined-ee.ll mixed-add-combined/vu1-{conversions,acc,q,p}.ll mixed-add-combined/pipeline-results.json vu1-policy-v7/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-v7
+          path: vu1-policy-v7/
+          if-no-files-found: error
+
+  fmac-estimate:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure estimate build
+        run: cmake -S . -B build-estimate -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_ARITHMETIC_POLICY=estimate-x86-64
+      - name: Build estimate production targets and fixtures
+        run: cmake --build build-estimate --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test --parallel 2 -- -k 0
+      - name: Verify estimate identity and ABI
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-estimate/ee_recomp build-estimate/vu1_recomp native-estimate-x86-64-v8r1 build-estimate/ee_game_runner
+          python3 tests/tools/test_vu1_policy_library.py build-estimate/vu1_recomp build-estimate/ee_vu1_aot_fixture 0x8000001d --retain vu1-policy-v8
+      - name: Run existing VU and policy regressions
+        run: ctest --test-dir build-estimate --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile combined estimate EE and VU1 modules
+        run: python3 tests/tools/test_combined_arithmetic.py --estimate --ee build-estimate/ee_vu0_transfer_ir_fixture --vu build-estimate/ee_vu1_ir_fixture --output estimate-combined
+      - name: Qualify actual emitted estimate helpers
+        run: python3 tests/tools/qualify_estimate_production.py --combined estimate-combined --output estimate-production
+      - name: Verify v8 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-estimate/ee_vu1_ir_fixture --pipeline-policy v8 --output estimate-combined/pipeline-results.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: estimate-combined
+          path: |
+            estimate-combined/
+            estimate-production/
+          if-no-files-found: error
+      - name: Retain matching v8 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v8/combined
+          cp estimate-combined/combined-ee.ll estimate-combined/vu1-{conversions,acc,q,p}.ll estimate-combined/pipeline-results.json vu1-policy-v8/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-v8
+          path: vu1-policy-v8/
+          if-no-files-found: error
+
+  fmac-native-efu:
+    needs: select
+    if: needs.select.outputs.arithmetic == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Set up CMake 4.5.1
+        uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3
+        with:
+          cmake-version: '4.5.1'
+      - name: Configure EFU build
+        run: cmake -S . -B build-native-efu -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DEE_ARITHMETIC_POLICY=native-efu
+      - name: Build EFU production targets and fixtures
+        run: cmake --build build-native-efu --target ee_recomp vu1_recomp ee_game_runner ee_fmac_approximation_test ee_vu1_ir_fixture ee_vu0_transfer_ir_fixture ee_vu1_aot_fixture ee_vu0_runtime_test ee_vu0_macro_fmac_test ee_vu0_indexed_macro_test ee_vu1_pipeline_test ee_vu1_worker_test ee_vu1_efu_probe --parallel 2 -- -k 0
+      - name: Verify EFU identity and ABI
+        run: |
+          python3 tests/tools/test_fmac_policy.py build-native-efu/ee_recomp build-native-efu/vu1_recomp native-efu-x86-64-v9r1 build-native-efu/ee_game_runner
+          python3 tests/tools/test_vu1_policy_library.py build-native-efu/vu1_recomp build-native-efu/ee_vu1_aot_fixture 0x8000001e --retain vu1-policy-v9
+      - name: Run existing VU and policy regressions
+        run: ctest --test-dir build-native-efu --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
+      - name: Compile combined EFU EE and VU1 modules
+        run: python3 tests/tools/test_combined_arithmetic.py --estimate --ee build-native-efu/ee_vu0_transfer_ir_fixture --vu build-native-efu/ee_vu1_ir_fixture --output efu-combined
+      - name: Qualify packed MAC zero-mask equivalence
+        run: python3 tests/tools/qualify_mac_zero_mask.py --module efu-combined/combined-ee.ll --output efu-combined/mac-zero-mask
+      - name: Qualify actual emitted EFU dispatch and callback
+        run: python3 tests/tools/qualify_efu_production.py --fixture build-native-efu/ee_vu1_ir_fixture --probe build-native-efu/ee_vu1_efu_probe --output efu-production
+      - name: Verify v9 P/Q scheduling and same-policy execution
+        run: |
+          python3 -m venv .pipeline-test-venv
+          .pipeline-test-venv/bin/python -m pip install llvmlite
+          .pipeline-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build-native-efu/ee_vu1_ir_fixture --pipeline-policy v9 --output efu-combined/pipeline-results.json
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: efu-combined
+          path: |
+            efu-combined/
+            efu-production/
+          if-no-files-found: error
+      - name: Retain matching v9 combined IR and pipeline evidence
+        run: |
+          mkdir -p vu1-policy-v9/combined
+          cp efu-combined/combined-ee.ll efu-combined/vu1-{conversions,acc,q,p}.ll efu-combined/pipeline-results.json vu1-policy-v9/combined/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-policy-v9
+          path: vu1-policy-v9/
+          if-no-files-found: error
+
+  vu1-cross-policy:
+    needs: [select, build, fmac-approximate, fmac-aggressive, fmac-mixed-add, fmac-estimate, fmac-native-efu]
+    if: needs.select.outputs.arithmetic == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: vu1-policy-*
+          path: policy-artifacts
+      - name: Verify independently compiled cross-policy VU1 admission
+        run: python3 tests/tools/test_vu1_cross_policy.py --artifacts policy-artifacts --output cross-policy-results.json
+      - name: Measure matching production modules and consolidate acceptance
+        run: python3 tests/tools/qualify_combined_acceptance.py --artifacts policy-artifacts --admission cross-policy-results.json --output combined-acceptance
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: vu1-cross-policy-results
+          path: |
+            cross-policy-results.json
+            combined-acceptance/
+          if-no-files-found: error
 
   elf-symbol-strides:
+    needs: select
+    if: needs.select.outputs.baseline == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.select.outputs.elf_os) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Configure focused loader test
         run: cmake -S tests/elf -B build-elf -DCMAKE_BUILD_TYPE=Release
       - name: Build focused loader test

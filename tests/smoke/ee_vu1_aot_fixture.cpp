@@ -1,4 +1,5 @@
 #include "ee_vu1_aot.h"
+#include "ee_vu1_ir.h"
 #include "ee_vu1_worker.h"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 namespace
 {
@@ -206,6 +208,171 @@ bool same(const s_outcome& a, const s_outcome& b)
         i.m_kick_reject == j.m_kick_reject && a.m_data == b.m_data &&
         a.m_path1 == b.m_path1;
 }
+
+ee::t_vu1_code mac_kick_program()
+{
+    ee::t_vu1_code code{};
+    uint32_t pc = k_start;
+    const auto append = [&](uint32_t lo, uint32_t hi = 0x000002ffu)
+    {
+        pair(code, pc, lo, hi);
+        pc = (pc + 8u) & 0x3fffu;
+    };
+    // Stage an EOP tag to qword 4, then two real kicks. Both
+    // callbacks occur before the paired upper result retires.
+    append((1u << 25u) | (15u << 21u) | (6u << 11u) | 4u,
+        upper(0x28u, 7u, 2u, 3u, 15u));
+    for (uint32_t i = 0u; i < 12u; ++i)
+    {
+        append(k_lower_nop, upper(i % 2u == 0u ? 0x2au : 0x28u,
+            7u, 2u, 3u, 15u));
+    }
+    append(0x800006fcu | (1u << 11u), upper(0x28u, 7u, 2u, 3u, 15u));
+    for (uint32_t i = 0u; i < 12u; ++i)
+    {
+        append(k_lower_nop, upper(0x29u, 8u, 2u, 3u, 15u));
+    }
+    append(0x800006fcu | (2u << 11u), upper(0x2cu, 9u, 2u, 3u, 15u));
+    append(k_lower_nop, upper(0x28u, 10u, 2u, 3u, 15u) | 0x40000000u);
+    append(k_lower_nop, upper(0x2au, 11u, 2u, 3u, 15u));
+    return code;
+}
+
+s_outcome mac_kick_input(bool malformed)
+{
+    s_outcome result{};
+    auto& state = result.m_state;
+    state.m_initialized = true;
+    state.m_vf[0][3] = 0x3f800000u;
+    state.m_vf[2] = {0x3f800000u, 0x80000001u, 0x7fffffffu, 0xbf800000u};
+    state.m_vf[3] = {0x40000000u, 0x80000000u, 0x7f7fffffu, 0x3f800000u};
+    state.m_vf[6] = {0x8000u, 0u, 0u, 0u};
+    state.m_vi[1] = 4u;
+    state.m_vi[2] = 8u;
+    state.m_acc = {0x3f800000u, 0xbf800000u, 0u, 0x7fffffffu};
+    state.m_acc_overflow_mask = 1u;
+    state.m_mac = 0x1234u;
+    state.m_status = 0x30u;
+    result.m_data.fill(0xa5u);
+    // A zero-loop EOP tag is valid; the second malformed tag has
+    // excessive payload length and is rejected after the first kick.
+    for (uint32_t i = 0u; i < 16u; ++i)
+    {
+        result.m_data[8u * 16u + i] = malformed ? uint8_t{0xffu} : uint8_t{0u};
+    }
+    if (!malformed)
+    {
+        result.m_data[8u * 16u + 1u] = 0x80u;
+    }
+    result.m_path1.resize(16u, 0x5au);
+    result.m_path1.reserve(48u);
+    return result;
+}
+
+bool mac_kick_invoke(ee::c_ee_vu1_aot& backend, const ee::t_vu1_code& code,
+    s_outcome& result, std::vector<uint32_t>* kicks = nullptr)
+{
+    result.m_ok = backend.try_run(result.m_state, code, result.m_data,
+        k_start, 123u, 456u, result.m_path1, result.m_issue, 0u, kicks);
+    return result.m_ok;
+}
+
+int mac_kick_qualify(const char* baseline_path, const char* candidate_path)
+{
+    const auto code = mac_kick_program();
+    auto expected = mac_kick_input(false);
+    expected.m_ok = ee::c_ee_vu1::run(expected.m_state, code, expected.m_data,
+        k_start, 123u, 456u, expected.m_path1, &expected.m_issue);
+    if (!expected.m_ok || expected.m_path1.size() != 48u)
+    {
+        return 1;
+    }
+    ee::c_ee_vu1_aot backends[2];
+    const char* paths[]{baseline_path, candidate_path};
+    for (uint32_t pilot = 0u; pilot < 2u; ++pilot)
+    {
+        auto& backend = backends[pilot];
+        std::string error;
+        if (!backend.open(paths[pilot], &error) || backend.program_count() != 1u)
+        {
+            std::fprintf(stderr, "MAC kick library: %s\\n", error.c_str());
+            return 1;
+        }
+        auto accepted = mac_kick_input(false);
+        std::vector<uint32_t> kicks;
+        if (!mac_kick_invoke(backend, code, accepted, &kicks) ||
+            !same(accepted, expected) || kicks != std::vector<uint32_t>{4u, 8u})
+        {
+            return 1;
+        }
+        auto refused = mac_kick_input(true);
+        const auto original = refused;
+        if (mac_kick_invoke(backend, code, refused, &kicks) ||
+            kicks != std::vector<uint32_t>{4u, 8u} ||
+            !ee::c_vu1_replay_codec::same_state(refused.m_state, original.m_state) ||
+            refused.m_data != original.m_data || refused.m_path1 != original.m_path1 ||
+            refused.m_issue.m_steps != 0u || backend.native_runs() != 1u ||
+            backend.fallback_count(ee::e_vu1_aot_fallback::native_rejected) != 1u)
+        {
+            return 1;
+        }
+    }
+
+    // The benchmark times only the real AOT dispatch/transaction,
+    // including code admission, staging and kick processing. Prepare
+    // identical fresh inputs outside each timed window and verify
+    // every output afterwards. Alternate pilot order across repeats.
+    constexpr uint32_t k_batch = 32u, k_batches = 16u, k_repeats = 7u;
+    using t_clock = std::chrono::steady_clock;
+    std::printf("{\"checks\":4,\"invocations_per_sample\":%u,\"samples\":[",
+        k_batch * k_batches);
+    for (uint32_t repeat = 0u; repeat < k_repeats; ++repeat)
+    {
+        for (uint32_t order = 0u; order < 2u; ++order)
+        {
+            const uint32_t pilot = (repeat + order) & 1u;
+            auto& backend = backends[pilot];
+            uint64_t elapsed_ns = 0u;
+            for (uint32_t batch = 0u; batch < k_batches; ++batch)
+            {
+                std::vector<s_outcome> inputs;
+                inputs.reserve(k_batch);
+                for (uint32_t i = 0u; i < k_batch; ++i)
+                {
+                    inputs.push_back(mac_kick_input(false));
+                }
+                const auto begin = t_clock::now();
+                for (auto& input : inputs)
+                {
+                    mac_kick_invoke(backend, code, input);
+                }
+                elapsed_ns += static_cast<uint64_t>(std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(t_clock::now() - begin).count());
+                for (const auto& input : inputs)
+                {
+                    if (!same(input, expected))
+                    {
+                        return 1;
+                    }
+                }
+            }
+            std::printf("%s{\"repeat\":%u,\"pilot\":%u,\"elapsed_ns\":%llu}",
+                repeat == 0u && order == 0u ? "" : ",", repeat, pilot,
+                static_cast<unsigned long long>(elapsed_ns));
+        }
+    }
+    for (const auto& backend : backends)
+    {
+        if (backend.native_runs() != 1u + k_batch * k_batches * k_repeats ||
+            backend.fallbacks() != 1u)
+        {
+            return 1;
+        }
+    }
+    std::puts("]}");
+    return 0;
+}
+
 ee::t_vu1_code shortcut_program(bool add = false)
 {
     ee::t_vu1_code code{};
@@ -500,6 +667,29 @@ bool replay_codec_fixture(const ee::t_vu1_code& code, ee::c_ee_vu1_aot& backend,
 
 int main(int argc, char** argv)
 {
+    if (argc == 4 && std::strcmp(argv[1], "mac-kick-emit") == 0)
+    {
+        const bool pilot = std::strcmp(argv[3], "on") == 0;
+        if (!pilot && std::strcmp(argv[3], "off") != 0)
+        {
+            return 2;
+        }
+        const auto ir = ee::vu1_aot_module_ir(mac_kick_program(), k_start,
+            false, false, pilot ? 256u : 0u);
+        if (ir.empty() ||
+            (ir.find("; p5q dead MAC packing") != std::string::npos) != pilot)
+        {
+            return 1;
+        }
+        std::ofstream output(argv[2], std::ios::binary);
+        output << ir;
+        output.close();
+        return output ? 0 : 1;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "mac-kick-qualify") == 0)
+    {
+        return mac_kick_qualify(argv[2], argv[3]);
+    }
     if (argc >= 4 && std::strcmp(argv[1], "policy-admission") == 0)
     {
         ee::c_ee_vu1_aot backend;

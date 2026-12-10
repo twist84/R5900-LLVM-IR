@@ -17,3 +17,28 @@ Run a shard locally after building:
 python3 tools/ci/ctest_shard.py --build-dir build --shard fast-0
 python3 tools/ci/ctest_shard.py --build-dir build --shard game-0
 ```
+
+## Standalone qualification tiers
+
+Ordinary commits run the strict Linux production build, targeted native
+regressions, strict P/Q and native-library admission, retained VU1 pilot
+differentials without timing matrices, and Linux ELF symbol strides.
+The synthetic graph/decoded region tests remain part of the pipeline test.
+
+- `ARITHMETIC:` or `[ARITHMETIC]`: add all five non-strict policy
+  producers, matched combined modules and cross-policy admission.
+- `EXPERIMENTS:` or `[EXPERIMENTS]`: add historical candidate
+  comparisons and isolated pilot timing/object qualification, including
+  rejected candidates; also enables arithmetic.
+- `WINDOWS:` or `[WINDOWS]`: add Windows ELF symbol-stride validation.
+- `ALL:` or `[ALL]`, or manual dispatch: all previous standalone jobs
+  and experimental measurements.
+- `DOCS:` or `[DOCS]`: skip baseline and optional validation; never
+  publish a mixed code queue under this prefix.
+
+Both PR title and exact head commit subject are considered. The published
+A6 measurements remain tied to their original revisions; do not interpret
+skipped suites as qualification of the new revision. Select ARITHMETIC
+for changes to arithmetic or policy identity, EXPERIMENTS for new pilot
+measurements, and ALL before full acceptance. All earlier qualification
+commands are retained for explicit reproduction.

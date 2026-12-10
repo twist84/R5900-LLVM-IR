@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ee_cop1_rsqrt_ir.h"
+#include "ee_estimate_div_ir.h"
+#include "ee_fmac_approx_ir.h"
 
 #include <string>
 #include <string_view>
@@ -123,7 +125,20 @@ define internal i32 @ee_cop1_rsqrt_bits(i32 %a, i32 %b) alwaysinline {
         // EE's common module preamble already declares sqrt; VU1 starts
         // with an empty module. Preserve exactly one declaration in either.
         constexpr std::string_view declaration = "declare float @llvm.sqrt.f32(float)";
+#ifdef EE_NATIVE_ESTIMATE_X86_64
+        // This explicitly selected policy emits x86-64-only IR.
+        // Retain the complete prior native quotient/root for refusal.
+        auto selected = approximate_fmac_product(k_ee_native_root_ir,
+            "%result = call i32 @native_quotient(i32 %a, i32 %b)",
+            "%result = call i32 @estimate_div_bits(i32 %a, i32 %b, i1 true)");
+        selected = approximate_fmac_product(selected,
+            "%result = call i32 @native_rsqrt(i32 %a, i32 %b)",
+            "%result = call i32 @estimate_rsqrt_bits(i32 %a, i32 %b, i1 true)");
+        selected += k_ee_estimate_div_ir;
+        const std::string_view body(selected);
+#else
         const std::string_view body(k_ee_native_root_ir);
+#endif
         const auto start = body.find(declaration);
         if (output.find(declaration) != std::string::npos)
         {

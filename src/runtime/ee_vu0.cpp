@@ -227,8 +227,9 @@ uint32_t ee_vu0_scheduler_sync_callback(
     return static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE);
 }
 
-extern "C" uint32_t ee_vu0_fetch_micro_instruction(
-    s_ee_vu0_state* vu0,
+extern "C" uint32_t ee_vu0_peek_micro_instruction(
+    const s_ee_vu0_state* vu0,
+    uint32_t byte_pc,
     s_ee_vu0_micro_instruction* out
 )
 {
@@ -237,7 +238,7 @@ extern "C" uint32_t ee_vu0_fetch_micro_instruction(
         return static_cast<uint32_t>(e_ee_vu0_sync_result::INVALID_ARGUMENT);
     }
 
-    const uint32_t pc = vu0->m_micro_pc & EE_VU0_MICRO_MEMORY_MASK;
+    const uint32_t pc = byte_pc & EE_VU0_MICRO_MEMORY_MASK;
     if ((pc & 7u) != 0)
     {
         return static_cast<uint32_t>(e_ee_vu0_sync_result::INVALID_ARGUMENT);
@@ -262,8 +263,21 @@ extern "C" uint32_t ee_vu0_fetch_micro_instruction(
     *out = {
         pc, lower, upper, flags, lower_fields, upper_fields
     };
-    vu0->m_micro_pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
     return static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE);
+}
+
+extern "C" uint32_t ee_vu0_fetch_micro_instruction(
+    s_ee_vu0_state* vu0,
+    s_ee_vu0_micro_instruction* out
+)
+{
+    const uint32_t result = ee_vu0_peek_micro_instruction(
+        vu0, vu0 ? vu0->m_micro_pc : 0u, out);
+    if (result == static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE))
+    {
+        vu0->m_micro_pc = (out->m_pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return result;
 }
 
 namespace
@@ -1621,6 +1635,333 @@ bool vu0_execute_lower_ialu(
     return true;
 }
 } // namespace
+
+namespace
+{
+bool vu0_ialu_prefix_state_ready(const s_ee_vu0_state* vu0)
+{
+    if (!vu0 || (vu0->m_vpu_status & 1u) == 0u ||
+        vu0->m_running != 1u || vu0->m_e_bit != 0u ||
+        vu0->m_m_bit != 0u || vu0->m_branch != 0u ||
+        vu0->m_take_delay_branch != 0u || vu0->m_vi_backup_cycles != 0u ||
+        vu0->m_ialu_count != 0u || vu0->m_ialu_read_pos >= 4u ||
+        vu0->m_ialu_write_pos >= 4u || vu0->m_q_pending != 0u ||
+        vu0->m_vf_memory_ready_cycle > vu0->m_cycle)
+    {
+        return false;
+    }
+
+    for (const auto& issue : vu0->m_vf_memory_issues)
+    {
+        if (issue.m_ready_cycle > vu0->m_cycle)
+        {
+            return false;
+        }
+    }
+    for (const auto& issue : vu0->m_clip_issues)
+    {
+        if (issue.m_ready_cycle != 0u)
+        {
+            return false;
+        }
+    }
+    for (const auto& issue : vu0->m_upper_fmac_issues)
+    {
+        if (issue.m_ready_cycle != 0u)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The original decoded preflight remains the independent admission oracle.
+// Validate only the exact seven canonical lower integer encodings here.
+bool vu0_ialu_prefix_word_eligible(uint32_t lower, uint32_t upper)
+{
+    constexpr uint32_t k_upper_nop = (11u << 6u) | 0x3fu;
+    if (upper != k_upper_nop)
+    {
+        return false;
+    }
+
+    switch (lower >> 25u)
+    {
+    case 0x08u:
+    case 0x09u:
+        return (lower & 0x00108000u) == 0u;
+    case 0x40u:
+        switch (lower & 0x3fu)
+        {
+        case 0x30u:
+        case 0x31u:
+        case 0x34u:
+        case 0x35u:
+            return (lower & 0x01f08400u) == 0u;
+        case 0x32u:
+            return (lower & 0x01f08000u) == 0u;
+        default:
+            return false;
+        }
+    default:
+        return false;
+    }
+}
+} // namespace
+
+uint32_t ee_vu0_preflight_ialu_prefix(
+    const s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+)
+{
+    if (!vu0_ialu_prefix_state_ready(vu0))
+    {
+        return 0u;
+    }
+
+    constexpr uint32_t k_upper_nop = (11u << 6u) | 0x3fu;
+    constexpr uint32_t k_pair_count = EE_VU0_MICRO_MEMORY_SIZE / 8u;
+    uint32_t pc = vu0->m_micro_pc;
+    uint32_t count = 0u;
+    for (; count < max_pairs && count < k_pair_count &&
+         count < max_cycles && count < UINT64_MAX - vu0->m_cycle; ++count)
+    {
+        s_ee_vu0_micro_instruction instruction{};
+        if (ee_vu0_peek_micro_instruction(vu0, pc, &instruction) !=
+                static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE) ||
+            instruction.m_upper != k_upper_nop ||
+            !vu0_is_supported_lower_ialu(instruction))
+        {
+            break;
+        }
+
+        // Deliberately exclude noncanonical register aliases and unused
+        // fields. Immediate payload bits are not register aliases.
+        using op = e_ee_vu0_micro_opcode;
+        uint32_t excluded_bits = 0x01f08400u;
+        switch (instruction.m_lower_fields.m_operation)
+        {
+        case op::IADDI:
+            excluded_bits = 0x01f08000u;
+            break;
+        case op::IADDIU:
+        case op::ISUBIU:
+            excluded_bits = 0x00108000u;
+            break;
+        default:
+            break;
+        }
+        if ((instruction.m_lower & excluded_bits) != 0u)
+        {
+            break;
+        }
+        pc = (instruction.m_pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return count;
+}
+
+uint32_t ee_vu0_capture_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    uint32_t pair_count,
+    s_ee_vu0_ialu_identity* out
+)
+{
+    if (!vu0 || !out || pair_count == 0u ||
+        pair_count > EE_VU0_MICRO_MEMORY_SIZE / 8u ||
+        ee_vu0_preflight_ialu_prefix(vu0, pair_count, pair_count) != pair_count)
+    {
+        return 0u;
+    }
+
+    s_ee_vu0_ialu_identity captured{};
+    captured.m_start_pc = vu0->m_micro_pc;
+    captured.m_pair_count = pair_count;
+    uint32_t pc = captured.m_start_pc & EE_VU0_MICRO_MEMORY_MASK;
+    for (uint32_t i = 0u; i < pair_count; ++i)
+    {
+        const auto* bytes = &vu0->m_micro_memory[pc];
+        captured.m_words[i][0] = read_le32(bytes);
+        captured.m_words[i][1] = read_le32(bytes + 4u);
+        pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    *out = captured;
+    return 1u;
+}
+
+uint32_t ee_vu0_validate_ialu_identity(
+    const s_ee_vu0_state* vu0,
+    const s_ee_vu0_ialu_identity* identity,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+)
+{
+    if (!vu0 || !identity || identity->m_pair_count == 0u ||
+        identity->m_pair_count > EE_VU0_MICRO_MEMORY_SIZE / 8u ||
+        vu0->m_micro_pc != identity->m_start_pc ||
+        identity->m_pair_count > max_cycles ||
+        identity->m_pair_count > max_pairs ||
+        !vu0_ialu_prefix_state_ready(vu0) ||
+        (identity->m_start_pc & 7u) != 0u ||
+        identity->m_pair_count > UINT64_MAX - vu0->m_cycle)
+    {
+        return 0u;
+    }
+
+    uint32_t pc = identity->m_start_pc & EE_VU0_MICRO_MEMORY_MASK;
+    for (uint32_t i = 0u; i < identity->m_pair_count; ++i)
+    {
+        const auto* bytes = &vu0->m_micro_memory[pc];
+        const uint32_t lower = read_le32(bytes);
+        const uint32_t upper = read_le32(bytes + 4u);
+        if (lower != identity->m_words[i][0] ||
+            upper != identity->m_words[i][1] ||
+            !vu0_ialu_prefix_word_eligible(lower, upper))
+        {
+            return 0u;
+        }
+        pc = (pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return 1u;
+}
+
+namespace
+{
+void vu0_profile_add(uint64_t& counter, uint64_t value = 1u)
+{
+    counter += value <= UINT64_MAX - counter ? value : UINT64_MAX - counter;
+}
+} // namespace
+
+uint32_t ee_vu0_execute_ialu_profiled_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    s_ee_vu0_ialu_profile* profile
+)
+{
+    if (!profile)
+    {
+        return ee_vu0_execute_ialu_callback(engine, cpu, vu0, max_cycles, flags, pc);
+    }
+
+    constexpr uint32_t k_supported_flags = EE_VU0_EXECUTE_STOP_AT_E |
+        EE_VU0_EXECUTE_STOP_AT_M | EE_VU0_EXECUTE_EXACT_CYCLES;
+    constexpr uint32_t k_pair_count = EE_VU0_MICRO_MEMORY_SIZE / 8u;
+    const bool valid = engine && cpu && vu0 && (flags & ~k_supported_flags) == 0u;
+    const uint64_t before = valid ? vu0->m_cycle : 0u;
+    vu0_profile_add(profile->m_calls);
+    if (!valid)
+    {
+        vu0_profile_add(profile->m_invalid_calls);
+    }
+    else
+    {
+        vu0_profile_add((flags & EE_VU0_EXECUTE_EXACT_CYCLES) != 0u
+            ? profile->m_exact_calls : profile->m_nonexact_calls);
+        if ((vu0->m_vpu_status & 1u) == 0u)
+        {
+            vu0_profile_add(profile->m_inactive_calls);
+        }
+        else if (max_cycles == 0u)
+        {
+            vu0_profile_add(profile->m_zero_budget_calls);
+        }
+        else
+        {
+            const uint32_t limit = engine->m_max_instructions_per_call != 0u
+                ? engine->m_max_instructions_per_call : 65536u;
+            if (max_cycles > k_pair_count)
+            {
+                vu0_profile_add(profile->m_budget_exceeds_revolution);
+            }
+            if (max_cycles > limit)
+            {
+                vu0_profile_add(profile->m_budget_exceeds_instruction_limit);
+            }
+
+            uint32_t prefix = 0u;
+            if (vu0_ialu_prefix_state_ready(vu0))
+            {
+                prefix = ee_vu0_preflight_ialu_prefix(vu0, max_cycles, limit);
+            }
+            else
+            {
+                vu0_profile_add(profile->m_state_rejections);
+            }
+            vu0_profile_add(profile->m_prefix_lengths[prefix]);
+            vu0_profile_add(profile->m_eligible_prefix_pairs, prefix);
+            if (prefix == 0u)
+            {
+                vu0_profile_add(profile->m_no_prefix_calls);
+            }
+            else if (prefix == max_cycles)
+            {
+                vu0_profile_add(profile->m_full_slice_calls);
+                vu0_profile_add(profile->m_full_slice_pairs, prefix);
+                vu0_profile_add(profile->m_full_slice_lengths[prefix]);
+                vu0_profile_add(profile->m_full_slice_entry_slots[
+                    (vu0->m_micro_pc & EE_VU0_MICRO_MEMORY_MASK) >> 3u]);
+            }
+            else
+            {
+                vu0_profile_add(profile->m_partial_prefix_calls);
+            }
+        }
+    }
+
+    const uint32_t result =
+        ee_vu0_execute_ialu_callback(engine, cpu, vu0, max_cycles, flags, pc);
+    const uint64_t elapsed = valid && vu0->m_cycle >= before ? vu0->m_cycle - before : 0u;
+    if (result == static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE))
+    {
+        vu0_profile_add(profile->m_complete_calls);
+        vu0_profile_add(profile->m_complete_cycles, elapsed);
+    }
+    else
+    {
+        vu0_profile_add(profile->m_noncomplete_calls);
+        vu0_profile_add(profile->m_noncomplete_cycles, elapsed);
+    }
+    return result;
+}
+
+uint32_t ee_vu0_execute_ialu_native_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    const s_ee_vu0_ialu_identity* identity,
+    t_ee_vu0_ialu_native_entry entry
+)
+{
+    constexpr uint32_t k_supported_flags = EE_VU0_EXECUTE_STOP_AT_E |
+        EE_VU0_EXECUTE_STOP_AT_M | EE_VU0_EXECUTE_EXACT_CYCLES;
+    const uint32_t limit = engine && engine->m_max_instructions_per_call != 0u
+        ? engine->m_max_instructions_per_call : 65536u;
+
+    if (engine && cpu && vu0 && identity && entry &&
+        (flags & ~k_supported_flags) == 0u &&
+        max_cycles == identity->m_pair_count &&
+        ee_vu0_validate_ialu_identity(vu0, identity, max_cycles, limit) == 1u)
+    {
+        // All admitted pairs consume exactly one cycle and cannot stop at
+        // E/M or branch. The entire requested slice fits, with no remaining
+        // interpreter work or intermediate scheduler publication required.
+        const uint32_t expected = identity->m_pair_count;
+        const uint32_t executed = entry(vu0);
+        return static_cast<uint32_t>(executed == expected
+            ? e_ee_vu0_sync_result::COMPLETE : e_ee_vu0_sync_result::FAILED);
+    }
+
+    return ee_vu0_execute_ialu_callback(engine, cpu, vu0, max_cycles, flags, pc);
+}
 
 uint32_t ee_vu0_execute_ialu_callback(
     void* user,

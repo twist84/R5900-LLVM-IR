@@ -3,11 +3,17 @@
 #include "function_analyzer.h"
 #include "llvm_context.h"
 #include "module_builder.h"
+#include "ee_vu0_sync_region.h"
+#include "vu0_sync_admission_fixture.h"
+
+#include <initializer_list>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -153,6 +159,27 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         return true;
     }
 
+    if (mode.rfind("quad_cold_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 16u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 16u + static_cast<size_t>(consumed) ||
+            (count != 1u && count != 2u && count != 4u && count != 8u && count != 16u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            // SQ r8, offset(r9); alternate with aligned SQC2 VF6.
+            const uint32_t opcode = (i & 1u) != 0u ? 0x3eu : 0x1fu;
+            const uint32_t source = (i & 1u) != 0u ? 6u : 8u;
+            words.push_back((opcode << 26u) | (9u << 21u) | (source << 16u) |
+                            (i * 16u));
+        }
+        return true;
+    }
+
     // The same real LLVM builder emits quadword VU0 memory transfers.
     // Use them to check alignment faults and immutable VF00 end-to-end.
     if (mode.rfind("lqc2_vf", 0u) == 0u ||
@@ -210,6 +237,21 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
     {
         return vu_macro(0x3cu | (op & 3u), mask, fs, ft, op >> 2u);
     };
+    // Exact comparison fixture: encode a single raw COP2 macro word.
+    // The decoder and production emitter still validate the instruction.
+    if (mode.rfind("ir_vcmp_", 0u) == 0u)
+    {
+        unsigned int word = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 8u, "%8x%n", &word, &consumed) != 1 ||
+            consumed != 8 || mode.size() != 16u ||
+            (word >> 25u) != (0x4au >> 1u))
+        {
+            return false;
+        }
+        words = {static_cast<uint32_t>(word)};
+        return true;
+    }
     if (mode == "ir_arithmetic_combined")
     {
         const auto cop1 = [](uint32_t op, uint32_t fd)
@@ -259,6 +301,84 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
         {
             words = {vu_special(mode == "ir_vdiv_wait" ? 0x38u : 0x39u, 0u, 1u, 2u),
                      vu_special(0x3bu, 0u, 0u, 0u)};
+        }
+        return true;
+    }
+
+    // Raw transfer encoding: the real decoder still validates every word.
+    if (mode.rfind("transfer_", 0u) == 0u)
+    {
+        unsigned int word = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 9u, "%8x%n", &word, &consumed) != 1 ||
+            consumed != 8 || mode.size() != 17u || (word >> 26u) != 0x12u)
+        {
+            return false;
+        }
+        const uint32_t rs = (word >> 21u) & 31u;
+        if (rs != 1u && rs != 2u && rs != 5u && rs != 6u)
+        {
+            return false;
+        }
+        words = {static_cast<uint32_t>(word)};
+        return true;
+    }
+
+    if (mode.rfind("sync_fmac_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0u;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 16u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 16u + static_cast<std::size_t>(consumed) ||
+            (count != 2u && count != 4u && count != 8u && count != 16u && count != 32u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            switch (i % 8u)
+            {
+            case 0u: words.push_back(vu_macro(0x28u, 15u, 1u, 2u, 3u)); break;
+            case 1u: words.push_back(vu_special(0x2au, 10u, 3u, 2u)); break;
+            case 2u: words.push_back(vu_macro(0x09u, 15u, 3u, 2u, 3u)); break;
+            case 3u: words.push_back(vu_macro(0x2du, 8u, 3u, 1u, 4u)); break;
+            case 4u: words.push_back(vu_macro(0x2au, 0u, 4u, 2u, 0u)); break;
+            case 5u: words.push_back(vu_macro(0x2cu, 5u, 4u, 3u, 1u)); break;
+            case 6u: words.push_back(vu_special(0x28u, 15u, 1u, 4u)); break;
+            default: words.push_back(vu_macro(0x18u, 15u, 1u, 4u, 2u)); break;
+            }
+        }
+        return true;
+    }
+
+    if (mode == "cold_vu0_mixed")
+    {
+        // Include two failure edges at one indexed instruction PC and
+        // the existing generic control-register helper failure edge.
+        words = {make_cop2(1u, 8u, 6u),
+                 vu_special(0x34u, 15u, 1u, 3u),
+                 make_cop2(6u, 9u, 16u)};
+        return true;
+    }
+    if (mode.rfind("cold_vu0_chain_", 0u) == 0u)
+    {
+        unsigned int count = 0;
+        int consumed = 0;
+        if (std::sscanf(mode.c_str() + 15u, "%u%n", &count, &consumed) != 1 ||
+            mode.size() != 15u + static_cast<size_t>(consumed) ||
+            (count != 1u && count != 2u && count != 4u && count != 8u && count != 16u))
+        {
+            return false;
+        }
+        for (uint32_t i = 0u; i < count; ++i)
+        {
+            switch (i % 4u)
+            {
+            case 0u: words.push_back(make_cop2(1u, 8u, 6u) | (i & 1u)); break;
+            case 1u: words.push_back(make_cop2(5u, 8u, 7u) | (i & 1u)); break;
+            case 2u: words.push_back(make_cop2(2u, 9u, 6u) | (i & 1u)); break;
+            default: words.push_back(make_cop2(6u, 9u, 7u) | (i & 1u)); break;
+            }
         }
         return true;
     }
@@ -334,10 +454,285 @@ bool build_words(const std::string& mode, std::vector<uint32_t>& words)
 
     return false;
 }
+bool qualify_sync_region_candidates()
+{
+    using llvm::find_vu0_sync_region_candidates;
+    using llvm::is_vu0_sync_region_instruction;
+    const auto macro = [](uint32_t code)
+    {
+        return (0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+            (3u << 11u) | (4u << 6u) | code;
+    };
+    const auto check = [](const std::vector<ee::s_ee_instruction>& block,
+        std::initializer_list<llvm::s_vu0_sync_region_candidate> expected)
+    {
+        const auto actual = find_vu0_sync_region_candidates(block);
+        if (actual.size() != expected.size())
+        {
+            return false;
+        }
+        std::size_t i = 0u;
+        for (const auto& region : expected)
+        {
+            if (actual[i].m_begin != region.m_begin ||
+                actual[i].m_end != region.m_end)
+            {
+                return false;
+            }
+            ++i;
+        }
+        return true;
+    };
+    const auto decode_words = [](std::initializer_list<uint32_t> words)
+    {
+        std::vector<ee::s_ee_instruction> block;
+        for (const uint32_t word : words)
+        {
+            block.push_back(ee::decode(ENTRY_PC +
+                static_cast<uint32_t>(block.size() * 4u), word));
+        }
+        return block;
+    };
+    const uint32_t add = macro(0x28u);
+    const uint32_t mul = macro(0x2au);
+    const uint32_t madd_bc = macro(0x08u);
+    const uint32_t add_q = macro(0x20u);
+    const uint32_t ctc = make_cop2(6u, 8u, 31u);
+    const uint32_t launch = macro(0x38u);
+    const uint32_t load = (0x36u << 26u) | (8u << 21u) | (2u << 16u);
+    const uint32_t branch = make_beq(8u, 9u, 1);
+    bool ok = check({}, {}) &&
+        check(decode_words({add}), {}) &&
+        check(decode_words({add, mul, madd_bc}), {{0u, 3u}}) &&
+        check(decode_words({add, mul, add_q, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, ctc, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, launch, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, load, add, mul}), {{0u, 2u}, {3u, 5u}}) &&
+        check(decode_words({add, mul, branch, add}), {{0u, 2u}}) &&
+        check(decode_words({add, branch, mul}), {}) &&
+        check(decode_words({add, make_jr(31u), mul}), {}) &&
+        check(decode_words({add, 0u, mul}), {});
+    auto gap = decode_words({add, mul});
+    gap[1].pc += 4u;
+    ok = ok && check(gap, {});
+    gap[1].pc = gap[0].pc;
+    ok = ok && check(gap, {});
+    gap[0].pc = 0xfffffffcu;
+    gap[1].pc = 0u;
+    ok = ok && check(gap, {});
+    auto invalid = decode_words({add, mul, add});
+    invalid[1].valid = ee::e_ee_valid::UNSUPPORTED;
+    ok = ok && check(invalid, {});
+    invalid = decode_words({add, mul});
+    invalid[1].rs = 0u;
+    ok = ok && check(invalid, {});
+    invalid = decode_words({add, mul});
+    invalid[1].annulled = true;
+    ok = ok && check(invalid, {});
+    // Each separately entered block starts without a predecessor fact.
+    ok = ok && check(decode_words({add}), {}) &&
+        check(decode_words({mul}), {});
+    // Independently enumerate the selected ordinary and secondary FMAC
+    // encoding classes. Use the actual decoder validity as an additional
+    // prerequisite, not a replacement for the independent opcode set.
+    std::size_t checked = 0u;
+    std::size_t admitted = 0u;
+    for (uint32_t special = 0u; special < 2u; ++special)
+    {
+        const uint32_t limit = special != 0u ? 128u : 60u;
+        for (uint32_t code = 0u; code < limit; ++code)
+        {
+            const uint32_t word = special != 0u
+                ? ((0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+                   (3u << 11u) | ((code & 0x7cu) << 4u) |
+                   0x3cu | (code & 3u))
+                : macro(code);
+            const auto ins = ee::decode(ENTRY_PC, word);
+            const bool selected = code < 0x10u ||
+                (code >= 0x18u && code <= 0x1bu) ||
+                code == 0x28u || code == 0x29u || code == 0x2au ||
+                code == 0x2cu || code == 0x2du;
+            const bool expected = selected &&
+                ins.valid == ee::e_ee_valid::VALID &&
+                ins.flow == ee::e_ee_flow::FLOW_NONE;
+            const bool actual = is_vu0_sync_region_instruction(ins);
+            ok = ok && (actual == expected);
+            ++checked;
+            admitted += actual ? 1u : 0u;
+        }
+    }
+    std::printf("COP2 region discovery: %zu encodings checked, %zu candidates; %s\n",
+        checked, admitted, ok ? "passed" : "failed");
+    return ok && admitted != 0u;
+}
+
+bool qualify_sync_region_cfg()
+{
+    using t_region = std::pair<uint32_t, uint32_t>;
+    const auto macro = [](uint32_t code)
+    {
+        return (0x12u << 26u) | (31u << 21u) | (2u << 16u) |
+            (3u << 11u) | (4u << 6u) | code;
+    };
+    const uint32_t add = macro(0x28u);
+    const uint32_t mul = macro(0x2au);
+    const uint32_t madd = macro(0x08u);
+    const uint32_t ret = make_jr(31u);
+    const auto qualify = [](const char* name,
+        std::initializer_list<uint32_t> words,
+        std::initializer_list<t_region> expected_indices)
+    {
+        std::map<uint32_t, ee::s_ee_instruction> insn_map;
+        uint32_t pc = ENTRY_PC;
+        for (const uint32_t word : words)
+        {
+            const auto ins = ee::decode(pc, word);
+            if (ins.valid != ee::e_ee_valid::VALID)
+            {
+                std::fprintf(stderr, "%s: invalid instruction at %08x\n", name, pc);
+                return false;
+            }
+            insn_map.emplace(pc, ins);
+            pc += 4u;
+        }
+        ee::function_analyzer analyzer;
+        const auto functions = analyzer.analyze(insn_map, {ENTRY_PC});
+        if (functions.size() != 1u || functions[0].blocks.empty())
+        {
+            return false;
+        }
+        const auto& fn = functions[0];
+        std::set<t_region> expected;
+        for (const auto& indices : expected_indices)
+        {
+            expected.emplace(ENTRY_PC + indices.first * 4u,
+                             ENTRY_PC + indices.second * 4u);
+        }
+        std::set<t_region> actual;
+        for (const auto& bb : fn.blocks)
+        {
+            // Match the production CFG builder's actual instruction span,
+            // not a manually guessed block split or linear image scan.
+            std::vector<ee::s_ee_instruction> block;
+            for (uint32_t at = bb.start_pc; at < bb.end_pc; at += 4u)
+            {
+                const auto it = insn_map.find(at);
+                if (it != insn_map.end())
+                {
+                    block.push_back(it->second);
+                }
+            }
+            for (const auto& region : llvm::find_vu0_sync_region_candidates(block))
+            {
+                if (region.m_begin >= region.m_end ||
+                    region.m_end > block.size() ||
+                    !actual.emplace(block[region.m_begin].pc,
+                                    block[region.m_end - 1u].pc).second)
+                {
+                    return false;
+                }
+            }
+        }
+        if (actual != expected)
+        {
+            std::fprintf(stderr, "%s: CFG candidate ranges differ\n", name);
+            for (const auto& range : actual)
+            {
+                std::fprintf(stderr, "  actual %08x..%08x\n",
+                             range.first, range.second);
+            }
+            return false;
+        }
+
+        // Raw production IR: every basic block has a host resume switch
+        // entry. All selected instructions still call the normal FMAC
+        // helper, and every emitted specialization retains its sync.
+        llvm::llvm_context context("vu0_sync_cfg");
+        llvm::module_builder builder(context);
+        builder.emit_function_cfg(fn, insn_map, "guest_vu0_sync_cfg");
+        const std::string& ir = context.ir();
+        const std::size_t switch_at = ir.find("label %dispatch_unknown [");
+        const std::size_t switch_end = ir.find("  ]", switch_at);
+        if (switch_at == std::string::npos || switch_end == std::string::npos)
+        {
+            return false;
+        }
+        const std::string entries = ir.substr(switch_at, switch_end - switch_at);
+        for (const auto& bb : fn.blocks)
+        {
+            if (entries.find("i32 " + std::to_string(bb.start_pc) + ", label %") ==
+                std::string::npos)
+            {
+                std::fprintf(stderr, "%s: missing resume entry\n", name);
+                return false;
+            }
+        }
+        const std::string call = "call i32 @ee_vu0_ir_fmac_s";
+        for (const auto& region : actual)
+        {
+            for (uint32_t at = region.first; at <= region.second; at += 4u)
+            {
+                const std::string args = "(ptr %cpu, ptr %rt, i32 " +
+                    std::to_string(at) + ", i32 ";
+                bool found = false;
+                for (std::size_t pos = ir.find(call); pos != std::string::npos;
+                     pos = ir.find(call, pos + call.size()))
+                {
+                    const auto end = ir.find('\n', pos);
+                    if (ir.substr(pos, end - pos).find(args) != std::string::npos)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    std::fprintf(stderr, "%s: missing FMAC call at %08x\n", name, at);
+                    return false;
+                }
+            }
+        }
+        const std::string definition = "define internal i32 @ee_vu0_ir_fmac_s";
+        std::size_t helpers = 0u;
+        for (std::size_t pos = ir.find(definition); pos != std::string::npos;
+             pos = ir.find(definition, pos + definition.size()))
+        {
+            const auto end = ir.find("\n}\n", pos);
+            if (end == std::string::npos ||
+                ir.substr(pos, end - pos).find(
+                    "call ptr @ee_vu0_ir_sync(ptr %cpu, ptr %rt, i32 %pc)") ==
+                    std::string::npos)
+            {
+                return false;
+            }
+            ++helpers;
+        }
+        std::printf("COP2 CFG %s: %zu blocks, %zu regions, %zu synchronized helpers\n",
+                    name, fn.blocks.size(), actual.size(), helpers);
+        return helpers != 0u;
+    };
+
+    const uint32_t likely = (0x14u << 26u) | (8u << 21u) |
+        (9u << 16u) | 2u;
+    return qualify("straight", {add, mul, madd, ret, 0u}, {{0u, 2u}}) &&
+        qualify("likely_slot", {add, mul, likely, add, mul, add, mul, ret, 0u},
+                {{0u, 1u}, {5u, 6u}}) &&
+        qualify("backedge", {add, mul, make_beq(8u, 9u, -2), add, ret, 0u}, {}) &&
+        qualify("join", {make_beq(8u, 9u, 3), add, add, mul, add, mul, ret, 0u},
+                {{2u, 3u}, {4u, 5u}});
+}
+
 }
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--qualify-sync-regions") == 0)
+    {
+        const bool regions = qualify_sync_region_candidates();
+        const bool cfg = qualify_sync_region_cfg();
+        const bool admission = qualify_vu0_sync_admission();
+        return regions && cfg && admission ? 0 : 1;
+    }
     if (argc != 3)
     {
         std::fprintf(stderr,

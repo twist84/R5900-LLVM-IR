@@ -100,14 +100,14 @@ entry:
   %admit = and i1 %all, %unblocked
   br i1 %admit, label %multiply, label %reject
 multiply:
-  %accsign = and <4 x i32> %acc, <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>
-  %accbits = select <4 x i1> %acczero, <4 x i32> %accsign, <4 x i32> %acc
+  %accmask = select <4 x i1> %acczero, <4 x i32> <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>, <4 x i32> <i32 -1, i32 -1, i32 -1, i32 -1>
+  %accbits = and <4 x i32> %acc, %accmask
   %accfp = bitcast <4 x i32> %accbits to <4 x float>
-  %asign = and <4 x i32> %a, <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>
-  %abits = select <4 x i1> %azero, <4 x i32> %asign, <4 x i32> %a
+  %amask = select <4 x i1> %azero, <4 x i32> <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>, <4 x i32> <i32 -1, i32 -1, i32 -1, i32 -1>
+  %abits = and <4 x i32> %a, %amask
   %afp = bitcast <4 x i32> %abits to <4 x float>
-  %bsign = and <4 x i32> %b, <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>
-  %bbits = select <4 x i1> %bzero, <4 x i32> %bsign, <4 x i32> %b
+  %bmask = select <4 x i1> %bzero, <4 x i32> <i32 -2147483648, i32 -2147483648, i32 -2147483648, i32 -2147483648>, <4 x i32> <i32 -1, i32 -1, i32 -1, i32 -1>
+  %bbits = and <4 x i32> %b, %bmask
   %bfp = bitcast <4 x i32> %bbits to <4 x float>
   %product = fmul <4 x float> %afp, %bfp
   %pb = bitcast <4 x float> %product to <4 x i32>
