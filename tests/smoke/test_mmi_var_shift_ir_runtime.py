@@ -172,6 +172,19 @@ def main():
          make_source(0xffffffff, 0xffffffe0),
          make_source(0xdeadbeef, 0x80000001)),
     ]
+    # Exercise every pair of independent five-bit counts, including
+    # noncanonical upper count bits and distinct ignored source words.
+    for low_count in range(32):
+        for high_count in range(32):
+            rs_value = make_source(
+                low_count | 0xffffffe0, high_count | 0x80000020,
+                0x12345678, 0x87654321)
+            rt_value = make_source(
+                0x80000001 ^ (low_count << 16),
+                0xffffffff ^ (high_count << 20),
+                0xa5a55a5a, 0x5a5aa5a5)
+            patterns.append((0x0123456789abcdef, MASK64, 0,
+                             0xfedcba9876543210, rs_value, rt_value))
     patterns.extend((
         rng.getrandbits(64), rng.getrandbits(64),
         rng.getrandbits(64), rng.getrandbits(64),

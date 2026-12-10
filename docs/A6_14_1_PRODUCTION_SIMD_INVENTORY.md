@@ -81,3 +81,20 @@ Isolated compiled LLVM comparison (Clang 17.0.0, Swift LLVM 10999b6d034fe318f3d5
 Select transition as target-neutral production candidate, reject packed CTLZ (generic and v3 expansion too large). Preserve low-only GPR setter, aliases, GPR0, HI/LO, observer behavior and other instructions. Existing eager operand acquisition remains untouched; no new residency, target requirement, ABI, FP policy or scheduler change. Isolated static counts do not prove full production benefit.
 
 Add production matched state and codegen qualification in tests/tools/qualify_plzcw.py, reusing existing extended MMI fixture and independent reference assertions. 380 patterns, four destination cases, two emitter opt levels = 3,040 planned candidate/baseline exposed-state byte comparisons; eight matched actual native objects for ordinary destination across generic/v3 O0/O3. Reuse the pinned baseline worktree and existing native-pmfhl artifact; no second baseline core build. Hosted qualification and profitability pending; no full production compilation performed locally. Reject if production O3 evidence does not support candidate. Next assess independent packed integer family or close A6.14 on measured evidence; no repeated SLW or packed CTLZ experiments without new evidence.
+
+## A6.14.6 — Variable word shifts: retain scalar lowering
+
+Measured isolated scalar and packed candidates for PSLLVW, PSRLVW and PSRAVW using Clang 17.0.0 (Swift LLVM 10999b6d034fe318f3d56c83bddb6572593a8bb0), GNU objdump, PIC objects. Inputs are four i64 source halves (two counts, two values), output two i64 lanes. Baseline truncates each source/count to i32, masks count with 31, shifts and sign-extends. Packed candidate builds two <2 x i64> vectors, truncates to <2 x i32>, masks count lanes, applies vector shift and sign-extends to <2 x i64>. No new target-specific intrinsic. All 24 configurations executed 2,900 cases each: 900 directed cross-products of counts {0,1,31,32,63,0xffffffff} and words {0,1,0x80000000,0x7fffffff,0xffffffff} per lane, plus 2,000 deterministic random quadruples. Nonzero ignored upper words included. Independent Python bitwise reference compared both i64 results; 69,600/69,600 passed.
+
+| Operation / variant | x86-64 O0 insns/bytes | x86-64 O3 | x86-64-v3 O0 | x86-64-v3 O3 |
+| --- | ---: | ---: | ---: | ---: |
+| PSLLVW scalar | 15/42 | 10/25 | 15/42 | 7/23 |
+| PSLLVW packed | 27/108 | 21/95 | 14/57 | 10/49 |
+| PSRLVW scalar | 15/42 | 10/25 | 15/42 | 7/23 |
+| PSRLVW packed | 23/87 | 18/77 | 14/57 | 10/49 |
+| PSRAVW scalar | 15/42 | 10/25 | 15/42 | 7/23 |
+| PSRAVW packed | 23/87 | 18/77 | 14/57 | 10/49 |
+
+Retain scalar production for all three. Both targets regress O3 instruction count and executable symbol size with packed operations. These isolated measurements include the scalar/vector ABI bridge and do not establish guest-function timing or prove that a future packed-resident chain would behave identically. No residency experiment or target-specific dispatch justified.
+
+Extend the existing independent production regression to cover all 1,024 masked count pairs with noncanonical high count bits, distinct signed values and ignored upper words. Total 1,048 patterns × 30 existing modes × two emitter optimisation levels = 62,880 planned native executions, including alias, zero, repeated and cross-block variants. Wire both existing variable-shift test invocations into the standalone build using its already-built word fixture and existing Python environment; no additional core build. No production code, arithmetic policy, scheduler, parent, cache or ABI change. Full production execution pending hosted CI. Next review PCPYH and pixel conversion for distinct opportunities, or close A6.14 when the actual matched artifacts are available.

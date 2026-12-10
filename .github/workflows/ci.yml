@@ -71,6 +71,8 @@ jobs:
           .mmi-test-venv/bin/python tests/smoke/test_mmi_halfword_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_word_ir_runtime.py build/ee_mmi_word_ir_fixture
           .mmi-test-venv/bin/python tests/smoke/test_mmi_mac_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture
+          .mmi-test-venv/bin/python tests/smoke/test_mmi_var_shift_ir_runtime.py build/ee_mmi_word_ir_fixture psravw
           .mmi-test-venv/bin/python tests/smoke/test_vu1_integer_ir_runtime.py build/ee_vu1_ir_fixture normal normal-cache flags branches-dead-mac branches-defer-mac
       - name: Qualify PMFHL packed narrowing against baseline
         id: native-pmfhl
