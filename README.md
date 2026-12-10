@@ -1461,3 +1461,11 @@ native preflight without selecting native execution. VU1 arithmetic helpers
 may be reusable, but its 16 KiB addressing, whole-program ABI and private
 pipeline contract cannot be substituted for the 4 KiB VU0 bounded scheduler.
 See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
+
+### A6.13j.2 — Restricted VU0 IALU preflight
+
+Read-only prefix inventory for seven canonical lower integer ALU operations
+with unflagged upper NOP, bounded by cycle/pair budgets and one revolution.
+Reject live pipeline/control state and unsupported encodings before effects.
+No native execution enabled. Directed runtime tests added, pending CI.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).

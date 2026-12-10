@@ -596,6 +596,16 @@ uint32_t ee_vu0_fetch_micro_instruction(
     s_ee_vu0_micro_instruction* out
 );
 
+// Read-only restricted IALU prefix inventory at the current running PC.
+// Returns zero when no pair is eligible. Bounded by max_cycles, max_pairs,
+// one micro-memory revolution and cycle overflow. No execution or cached
+// code identity; callers must not treat a nonzero count as native admission.
+uint32_t ee_vu0_preflight_ialu_prefix(
+    const s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+);
+
 // Conservative VU0 interpreter slice: lower integer ALU/control-flow and
 // ordinary data-memory ILW/ISW, LQ/SQ, and indexed LQI/SQI/LQD/SQD
 // operations paired with upper NOP only.

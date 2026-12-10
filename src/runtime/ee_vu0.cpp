@@ -1636,6 +1636,86 @@ bool vu0_execute_lower_ialu(
 }
 } // namespace
 
+uint32_t ee_vu0_preflight_ialu_prefix(
+    const s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t max_pairs
+)
+{
+    if (!vu0 || (vu0->m_vpu_status & 1u) == 0u ||
+        vu0->m_running != 1u || vu0->m_e_bit != 0u ||
+        vu0->m_m_bit != 0u || vu0->m_branch != 0u ||
+        vu0->m_take_delay_branch != 0u || vu0->m_vi_backup_cycles != 0u ||
+        vu0->m_ialu_count != 0u || vu0->m_ialu_read_pos >= 4u ||
+        vu0->m_ialu_write_pos >= 4u || vu0->m_q_pending != 0u ||
+        vu0->m_vf_memory_ready_cycle > vu0->m_cycle)
+    {
+        return 0u;
+    }
+
+    for (const auto& issue : vu0->m_vf_memory_issues)
+    {
+        if (issue.m_ready_cycle > vu0->m_cycle)
+        {
+            return 0u;
+        }
+    }
+    for (const auto& issue : vu0->m_clip_issues)
+    {
+        if (issue.m_ready_cycle != 0u)
+        {
+            return 0u;
+        }
+    }
+    for (const auto& issue : vu0->m_upper_fmac_issues)
+    {
+        if (issue.m_ready_cycle != 0u)
+        {
+            return 0u;
+        }
+    }
+
+    constexpr uint32_t k_upper_nop = (11u << 6u) | 0x3fu;
+    constexpr uint32_t k_pair_count = EE_VU0_MICRO_MEMORY_SIZE / 8u;
+    uint32_t pc = vu0->m_micro_pc;
+    uint32_t count = 0u;
+    for (; count < max_pairs && count < k_pair_count &&
+         count < max_cycles && count < UINT64_MAX - vu0->m_cycle; ++count)
+    {
+        s_ee_vu0_micro_instruction instruction{};
+        if (ee_vu0_peek_micro_instruction(vu0, pc, &instruction) !=
+                static_cast<uint32_t>(e_ee_vu0_sync_result::COMPLETE) ||
+            instruction.m_upper != k_upper_nop ||
+            !vu0_is_supported_lower_ialu(instruction))
+        {
+            break;
+        }
+
+        // Deliberately exclude noncanonical register aliases and unused
+        // fields. Immediate payload bits are not register aliases.
+        using op = e_ee_vu0_micro_opcode;
+        uint32_t excluded_bits = 0x01f08400u;
+        switch (instruction.m_lower_fields.m_operation)
+        {
+        case op::IADDI:
+            excluded_bits = 0x01f08000u;
+            break;
+        case op::IADDIU:
+        case op::ISUBIU:
+            excluded_bits = 0x00108000u;
+            break;
+        default:
+            break;
+        }
+        if ((instruction.m_lower & excluded_bits) != 0u)
+        {
+            break;
+        }
+        pc = (instruction.m_pc + 8u) & EE_VU0_MICRO_MEMORY_MASK;
+    }
+    return count;
+}
+
 uint32_t ee_vu0_execute_ialu_callback(
     void* user,
     s_ee_cpu_state* cpu,

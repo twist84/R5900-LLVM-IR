@@ -1205,6 +1205,93 @@ int main()
         );
     }
 
+    // Read-only admission inventory: this is not native execution.
+    {
+        ee::s_ee_vu0_state state{};
+        state.m_vpu_status = 1u;
+        state.m_running = 1u;
+        state.m_micro_pc = 0xff8u;
+        state.m_cycle = 12u;
+        const uint32_t nop = make_vu0_upper_nop();
+        install_vu0_pair(&state, 511u, make_vu0_ialu_3r(0x30u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 0u, make_vu0_ialu_3r(0x31u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 1u, make_vu0_ialu_3r(0x34u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 2u, make_vu0_ialu_3r(0x35u, 2u, 1u, 3u), nop);
+        install_vu0_pair(&state, 3u, make_vu0_iaddi(2u, 1u, -16), nop);
+        install_vu0_pair(&state, 4u, make_vu0_iaddiu(2u, 1u, 0x7fffu), nop);
+        install_vu0_pair(&state, 5u, make_vu0_isubiu(2u, 1u, 0x7fffu), nop);
+        install_vu0_pair(&state, 6u, make_vu0_iaddi(2u, 1u, 1),
+            make_vu0_upper_nop(0x40000000u));
+        const auto preflight = [&](uint64_t cycles, uint32_t pairs)
+        {
+            return ee::ee_vu0_preflight_ialu_prefix(&state, cycles, pairs);
+        };
+        check(preflight(20u, 20u) == 7u &&
+              state.m_micro_pc == 0xff8u && state.m_cycle == 12u &&
+              state.m_vi[3] == 0u && state.m_vi_backup_cycles == 0u,
+              "VU0 IALU prefix admits seven operations across wrap without effects");
+        check(preflight(2u, 20u) == 2u && preflight(20u, 3u) == 3u &&
+              preflight(0u, 20u) == 0u && preflight(20u, 0u) == 0u,
+              "VU0 IALU prefix obeys both budgets");
+        state.m_cycle = UINT64_MAX - 1u;
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before cycle overflow");
+        state.m_cycle = 12u;
+        state.m_q_pending = 2u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending Q");
+        state.m_q_pending = 0u;
+        state.m_branch = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending branch");
+        state.m_branch = 0u;
+        state.m_vi_backup_cycles = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects active VI backup");
+        state.m_vi_backup_cycles = 0u;
+        state.m_ialu_count = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending IALU");
+        state.m_ialu_count = 0u;
+        state.m_clip_issues[0].m_ready_cycle = 12u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unretired CLIP");
+        state.m_clip_issues[0].m_ready_cycle = 0u;
+        state.m_upper_fmac_issues[0].m_ready_cycle = 13u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unretired FMAC");
+        state.m_upper_fmac_issues[0].m_ready_cycle = 0u;
+        state.m_vf_memory_issues[0].m_ready_cycle = 13u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending VF memory");
+        state.m_vf_memory_issues[0].m_ready_cycle = 0u;
+        state.m_e_bit = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects pending E");
+        state.m_e_bit = 0u;
+        state.m_m_bit = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects M boundary");
+        state.m_m_bit = 0u;
+        install_vu0_pair(&state, 0u, make_vu0_ialu_3r(0x30u, 18u, 1u, 3u), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix rejects register alias");
+        install_vu0_pair(&state, 0u, make_vu0_branch(0x20u, 0u, 0u, 1u), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before branch");
+        install_vu0_pair(&state, 0u, make_vu0_memory(0u, 15u, 1u, 2u, 0), nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before memory");
+        install_vu0_pair(&state, 0u, 0xffffffffu, nop);
+        check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before unknown opcode");
+        for (const uint32_t flag : {0x80000000u, 0x40000000u, 0x20000000u,
+                                    0x10000000u, 0x08000000u})
+        {
+            install_vu0_pair(&state, 0u, make_vu0_iaddi(2u, 1u, 1),
+                make_vu0_upper_nop(flag));
+            check(preflight(20u, 20u) == 1u, "VU0 IALU prefix stops before flagged pair");
+        }
+        for (uint32_t slot = 0u; slot < 512u; ++slot)
+        {
+            install_vu0_pair(&state, slot, make_vu0_iaddi(0u, 0u, 0), nop);
+        }
+        check(preflight(1000u, 1000u) == 512u, "VU0 IALU prefix scans at most one revolution");
+        state.m_micro_pc = 1u;
+        check(preflight(20u, 20u) == 0u, "VU0 IALU prefix rejects unaligned PC");
+        state.m_micro_pc = 0u;
+        state.m_running = 0u;
+        check(preflight(20u, 20u) == 0u &&
+              ee::ee_vu0_preflight_ialu_prefix(nullptr, 20u, 20u) == 0u,
+              "VU0 IALU prefix rejects inactive or absent state");
+    }
+
     check(
         ee::ee_vu0_transfer_sync_mode(
             e_ee_vu0_transfer_direction::FROM_VU0, false
