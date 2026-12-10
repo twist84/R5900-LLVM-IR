@@ -26,7 +26,7 @@ PACKED = [
     "paddsw", "psubsw", "pextlw", "ppacw",
     "paddsh", "psubsh", "pextlh", "ppach",
     "paddsb", "psubsb", "pextlb", "ppacb",
-    "pext5", "ppac5", "plzcw",
+    "pext5", "ppac5", "plzcw", "pcpyh",
 ]
 SHIFTS = [
     f"{operation}_s{amount}"
@@ -79,6 +79,10 @@ def reference(mode, source_a, source_b, original_dest):
         ]
         low64 = counts[0] | (counts[1] << 32)
         return (original_dest & (MASK128 ^ MASK64)) | low64
+
+    if mode == "pcpyh":
+        words = lanes(source_b, 16)
+        return flatten([words[0]] * 4 + [words[4]] * 4, 16)
 
     if mode.endswith("5"):
         words = lanes(source_b, 32)

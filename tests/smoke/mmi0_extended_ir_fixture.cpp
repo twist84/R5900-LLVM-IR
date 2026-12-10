@@ -91,6 +91,11 @@ bool parse_mode(std::string mode, uint32_t& word)
         word = make_mmi(4, 0, rd, 0, 0x04u);
         return true;
     }
+    if (mode == "pcpyh")
+    {
+        word = make_mmi(0, 5, rd, 0x1bu, 0x29u);
+        return true;
+    }
     if (shift_index != std::string::npos)
     {
         return false;
