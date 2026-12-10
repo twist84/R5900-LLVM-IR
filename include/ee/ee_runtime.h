@@ -660,6 +660,49 @@ uint32_t ee_vu0_execute_ialu_callback(
     uint32_t pc
 );
 
+// Caller-owned, opt-in coverage counters for the restricted native IALU
+// policy. All counters saturate. Histograms index prefix lengths (including
+// zero) and wrapped entry slots, not unique code identities. Clear by
+// value-initializing a new profile. Single-owner use only.
+struct s_ee_vu0_ialu_profile
+{
+    uint64_t m_calls = 0;
+    uint64_t m_invalid_calls = 0;
+    uint64_t m_inactive_calls = 0;
+    uint64_t m_zero_budget_calls = 0;
+    uint64_t m_exact_calls = 0;
+    uint64_t m_nonexact_calls = 0;
+    uint64_t m_budget_exceeds_revolution = 0;
+    uint64_t m_budget_exceeds_instruction_limit = 0;
+    uint64_t m_state_rejections = 0;
+    uint64_t m_no_prefix_calls = 0;
+    uint64_t m_partial_prefix_calls = 0;
+    uint64_t m_full_slice_calls = 0;
+    uint64_t m_eligible_prefix_pairs = 0;
+    uint64_t m_full_slice_pairs = 0;
+    uint64_t m_complete_calls = 0;
+    uint64_t m_noncomplete_calls = 0;
+    uint64_t m_complete_cycles = 0;
+    uint64_t m_noncomplete_cycles = 0;
+    uint64_t m_prefix_lengths[EE_VU0_MICRO_MEMORY_SIZE / 8u + 1u]{};
+    uint64_t m_full_slice_lengths[EE_VU0_MICRO_MEMORY_SIZE / 8u + 1u]{};
+    uint64_t m_full_slice_entry_slots[EE_VU0_MICRO_MEMORY_SIZE / 8u]{};
+};
+
+// Profile prospective admission at the actual slice boundary, then execute
+// the original interpreter exactly once. Null profile delegates directly.
+// Profile must not alias architectural state or the engine. Does not
+// compile, cache or invoke native code; launch calls are not instrumented.
+uint32_t ee_vu0_execute_ialu_profiled_slice(
+    s_ee_vu0_ialu_engine* engine,
+    s_ee_cpu_state* cpu,
+    s_ee_vu0_state* vu0,
+    uint64_t max_cycles,
+    uint32_t flags,
+    uint32_t pc,
+    s_ee_vu0_ialu_profile* profile
+);
+
 // Explicit opt-in full-slice adapter. The caller supplies a trusted native
 // entry compiled for this exact immutable identity, ABI and host target,
 // and owns its lifetime and exclusive CPU/VU0 state through the call.

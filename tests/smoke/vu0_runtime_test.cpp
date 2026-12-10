@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <cstdio>
 #include <type_traits>
@@ -1203,6 +1204,92 @@ int main()
                 static_cast<uint32_t>(ee::e_ee_vu0_sync_result::INVALID_ARGUMENT),
             "VU0 micro fetch rejects missing output"
         );
+    }
+
+    // Coverage profiling observes the same entry state as native admission
+    // and delegates exactly once to the original interpreter.
+    {
+        ee::s_ee_vu0_ialu_profile profile{};
+        ee::s_ee_vu0_ialu_engine engine{};
+        ee::s_ee_vu0_state initial;
+        std::memset(&initial, 0, sizeof(initial));
+        initial.m_vpu_status = 1u;
+        initial.m_running = 1u;
+        initial.m_micro_pc = 0xff8u;
+        initial.m_tpc = 511u;
+        initial.m_cycle = 12u;
+        initial.m_vi[1] = 0x1234ffffu;
+        const uint32_t nop = make_vu0_upper_nop();
+        install_vu0_pair(&initial, 511u, make_vu0_iaddi(1u, 1u, 1), nop);
+        install_vu0_pair(&initial, 0u, make_vu0_iaddi(2u, 1u, -1), nop);
+        install_vu0_pair(&initial, 1u, make_vu0_iaddi(0u, 0u, 0),
+            make_vu0_upper_nop(0x40000000u));
+        install_vu0_pair(&initial, 2u, make_vu0_iaddi(0u, 0u, 0), nop);
+
+        constexpr uint32_t exact = ee::EE_VU0_EXECUTE_STOP_AT_E |
+            ee::EE_VU0_EXECUTE_EXACT_CYCLES;
+        constexpr uint32_t wait = ee::EE_VU0_EXECUTE_STOP_AT_E;
+        const auto compare_slice = [&](const ee::s_ee_vu0_state& start,
+            uint64_t budget, uint32_t flags, ee::s_ee_vu0_ialu_profile* counters)
+        {
+            ee::s_ee_vu0_state actual, expected;
+            ee::s_ee_cpu_state actual_cpu, expected_cpu;
+            std::memcpy(&actual, &start, sizeof(actual));
+            std::memcpy(&expected, &start, sizeof(expected));
+            std::memset(&actual_cpu, 0, sizeof(actual_cpu));
+            std::memset(&expected_cpu, 0, sizeof(expected_cpu));
+            const auto reference = ee::ee_vu0_execute_ialu_callback(
+                &engine, &expected_cpu, &expected, budget, flags, 0u);
+            const auto result = ee::ee_vu0_execute_ialu_profiled_slice(
+                &engine, &actual_cpu, &actual, budget, flags, 0u, counters);
+            check(result == reference &&
+                  std::memcmp(&actual, &expected, sizeof(actual)) == 0 &&
+                  std::memcmp(&actual_cpu, &expected_cpu, sizeof(actual_cpu)) == 0,
+                  "profiled VU0 slice matches original interpreter");
+        };
+
+        compare_slice(initial, 2u, exact, &profile);
+        compare_slice(initial, 1u, exact, &profile);
+        compare_slice(initial, 0x7fffffffu, wait, &profile);
+        compare_slice(initial, 0u, exact, &profile);
+        compare_slice(initial, 2u, exact | 0x80000000u, &profile);
+        ee::s_ee_vu0_state modified;
+        std::memcpy(&modified, &initial, sizeof(modified));
+        modified.m_m_bit = 1u;
+        compare_slice(modified, 2u, exact, &profile);
+        modified.m_m_bit = 0u;
+        modified.m_vpu_status = 0u;
+        compare_slice(modified, 2u, exact, &profile);
+
+        engine.m_max_instructions_per_call = 1u;
+        compare_slice(initial, 2u, exact, &profile);
+        engine.m_max_instructions_per_call = 65536u;
+        compare_slice(initial, 2u, exact, nullptr);
+        check(profile.m_calls == 8u && profile.m_invalid_calls == 1u &&
+              profile.m_inactive_calls == 1u && profile.m_zero_budget_calls == 1u &&
+              profile.m_exact_calls == 6u && profile.m_nonexact_calls == 1u,
+              "VU0 profile categorizes calls without changing execution");
+        check(profile.m_full_slice_calls == 2u && profile.m_partial_prefix_calls == 2u &&
+              profile.m_no_prefix_calls == 1u && profile.m_state_rejections == 1u &&
+              profile.m_budget_exceeds_revolution == 1u &&
+              profile.m_budget_exceeds_instruction_limit == 2u &&
+              profile.m_eligible_prefix_pairs == 6u &&
+              profile.m_full_slice_pairs == 3u,
+              "VU0 profile separates full-slice candidates from partial prefixes");
+        check(profile.m_prefix_lengths[0] == 1u && profile.m_prefix_lengths[1] == 2u &&
+              profile.m_prefix_lengths[2] == 2u &&
+              profile.m_full_slice_lengths[1] == 1u &&
+              profile.m_full_slice_lengths[2] == 1u &&
+              profile.m_full_slice_entry_slots[511] == 2u,
+              "VU0 profile retains prefix length and entry-slot histograms");
+        check(profile.m_complete_calls == 6u && profile.m_noncomplete_calls == 2u &&
+              profile.m_complete_cycles == 9u && profile.m_noncomplete_cycles == 1u,
+              "VU0 profile records actual complete and failed slice cycles");
+        profile.m_calls = UINT64_MAX;
+        profile.m_full_slice_pairs = UINT64_MAX - 1u;
+        compare_slice(initial, 2u, exact, &profile);
+        check(profile.m_calls == UINT64_MAX && profile.m_full_slice_pairs == UINT64_MAX,
+              "VU0 profile saturates counters without wrapping");
     }
 
     // The native identity guard must recheck the live code, not just opcode

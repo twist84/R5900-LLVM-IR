@@ -1516,3 +1516,11 @@ interpreter slices. Add a separate opt-in full-slice adapter for a trusted
 caller-provided compiled entry and exact identity, with interpreter fallback
 before effects on admission miss. Existing scheduler/default unchanged;
 new adapter timing and fallback differential cases await CI.
+
+### A6.13j.8a — Restricted VU0 workload coverage
+
+Add caller-owned opt-in slice profiling of full/partial eligible prefixes,
+entry slots, budgets, rejection counts and actual interpreter cycles.
+The original interpreter executes exactly once; no native dispatch or
+cache is enabled. Runtime regression and retail host wiring remain pending.
+See [VU0 microprogram feasibility](docs/A6_13J_VU0_MICROPROGRAM.md).
