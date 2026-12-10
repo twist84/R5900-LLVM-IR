@@ -518,105 +518,85 @@ void module_builder::emit_mmi_insn(const ee::s_ee_instruction& ins)
         const std::string lhs_vec = build8i16(a.first, a.second);
         const std::string rhs_vec = build8i16(b.first, b.second);
         const uint32_t field_indices[4] = {2u, 1u, 4u, 3u};
-        std::string even_results[4];
+        const std::string lhs_wide = newtemp();
+        const std::string rhs_wide = newtemp();
+        const std::string products = newtemp();
+        m_out += "  " + lhs_wide + " = sext <8 x i16> " +
+                 lhs_vec + " to <8 x i32>\n";
+        m_out += "  " + rhs_wide + " = sext <8 x i16> " +
+                 rhs_vec + " to <8 x i32>\n";
+        m_out += "  " + products + " = mul <8 x i32> " +
+                 lhs_wide + ", " + rhs_wide + "\n";
 
-        for (uint32_t bank = 0u; bank < 4u; ++bank)
+        std::string result = products;
+        if (sa == 0x10 || sa == 0x14) // PMADDH / PMSUBH
         {
-            std::string products[2];
-            for (uint32_t half = 0u; half < 2u; ++half)
-            {
-                const uint32_t index = bank * 2u + half;
-                const std::string lhs16 = newtemp();
-                const std::string rhs16 = newtemp();
-                const std::string lhs32 = newtemp();
-                const std::string rhs32 = newtemp();
-                const std::string product = newtemp();
-
-                m_out += "  " + lhs16 + " = extractelement <8 x i16> " +
-                         lhs_vec + ", i32 " + std::to_string(index) + "\n";
-                m_out += "  " + rhs16 + " = extractelement <8 x i16> " +
-                         rhs_vec + ", i32 " + std::to_string(index) + "\n";
-                m_out += "  " + lhs32 + " = sext i16 " + lhs16 + " to i32\n";
-                m_out += "  " + rhs32 + " = sext i16 " + rhs16 + " to i32\n";
-                m_out += "  " + product + " = mul i32 " + lhs32 +
-                         ", " + rhs32 + "\n";
-                products[half] = product;
-            }
-
-            std::string lower_word;
-            std::string upper_word;
-            if (sa == 0x10 || sa == 0x14) // PMADDH / PMSUBH
+            // Load every prior bank before publishing any updated bank.
+            std::string prior_banks = "poison";
+            for (uint32_t bank = 0u; bank < 4u; ++bank)
             {
                 const std::string prior = newtemp();
-                const std::string prior_upper_shifted = newtemp();
-                const std::string prior_lower = newtemp();
-                const std::string prior_upper = newtemp();
-                lower_word = newtemp();
-                upper_word = newtemp();
+                const std::string next = newtemp();
                 m_out += "  " + prior + " = load i64, ptr " +
                          state_field(field_indices[bank]) + "\n";
-                m_out += "  " + prior_lower + " = trunc i64 " +
-                         prior + " to i32\n";
-                m_out += "  " + prior_upper_shifted + " = lshr i64 " +
-                         prior + ", 32\n";
-                m_out += "  " + prior_upper + " = trunc i64 " +
-                         prior_upper_shifted + " to i32\n";
-                const char* arithmetic = sa == 0x10 ? "add" : "sub";
-                m_out += "  " + lower_word + " = " + arithmetic +
-                         " i32 " + prior_lower + ", " + products[0] + "\n";
-                m_out += "  " + upper_word + " = " + arithmetic +
-                         " i32 " + prior_upper + ", " + products[1] + "\n";
+                m_out += "  " + next + " = insertelement <4 x i64> " +
+                         prior_banks + ", i64 " + prior +
+                         ", i32 " + std::to_string(bank) + "\n";
+                prior_banks = next;
             }
-            else if (sa == 0x11) // PHMADH
-            {
-                lower_word = newtemp();
-                m_out += "  " + lower_word + " = add i32 " + products[0] +
-                         ", " + products[1] + "\n";
-                upper_word = products[1];
-            }
-            else if (sa == 0x15) // PHMSBH
-            {
-                lower_word = newtemp();
-                upper_word = newtemp();
-                m_out += "  " + lower_word + " = sub i32 " + products[1] +
-                         ", " + products[0] + "\n";
-                m_out += "  " + upper_word + " = xor i32 " + products[1] +
-                         ", -1\n";
-            }
-            else // PMULTH
-            {
-                lower_word = products[0];
-                upper_word = products[1];
-            }
-
-            const std::string lower_bits = newtemp();
-            const std::string upper_bits = newtemp();
-            const std::string upper_shifted = newtemp();
-            const std::string combined = newtemp();
-            m_out += "  " + lower_bits + " = zext i32 " + lower_word +
-                     " to i64\n";
-            m_out += "  " + upper_bits + " = zext i32 " + upper_word +
-                     " to i64\n";
-            m_out += "  " + upper_shifted + " = shl i64 " + upper_bits +
-                     ", 32\n";
-            m_out += "  " + combined + " = or i64 " + upper_shifted +
-                     ", " + lower_bits + "\n";
-            m_out += "  store i64 " + combined + ", ptr " +
-                     state_field(field_indices[bank]) + "\n";
-            even_results[bank] = lower_word;
+            // Same little-endian lane packing as build8i16/store_vec4i32.
+            const std::string prior_words = newtemp();
+            m_out += "  " + prior_words + " = bitcast <4 x i64> " +
+                     prior_banks + " to <8 x i32>\n";
+            result = newtemp();
+            m_out += "  " + result + " = " + (sa == 0x10 ? "add" : "sub") +
+                     " <8 x i32> " + prior_words + ", " + products + "\n";
         }
-
-        // GPR rd contains only the even accumulator words, interleaved
-        // LO0[0], HI0[0], LO1[0], HI1[0] in four packed 32-bit lanes.
-        std::string destination = "undef";
-        for (uint32_t word = 0u; word < 4u; ++word)
+        else if (sa == 0x11 || sa == 0x15) // PHMADH / PHMSBH
         {
-            const std::string next = newtemp();
-            m_out += "  " + next + " = insertelement <4 x i32> " +
-                     destination + ", i32 " + even_results[word] +
-                     ", i32 " + std::to_string(word) + "\n";
-            destination = next;
+            const std::string even = newtemp();
+            const std::string odd = newtemp();
+            const std::string low = newtemp();
+            m_out += "  " + even + " = shufflevector <8 x i32> " +
+                     products + ", <8 x i32> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>\n";
+            m_out += "  " + odd + " = shufflevector <8 x i32> " +
+                     products + ", <8 x i32> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>\n";
+            std::string high = odd;
+            if (sa == 0x11)
+            {
+                m_out += "  " + low + " = add <4 x i32> " + even +
+                         ", " + odd + "\n";
+            }
+            else
+            {
+                m_out += "  " + low + " = sub <4 x i32> " + odd +
+                         ", " + even + "\n";
+                high = newtemp();
+                m_out += "  " + high + " = xor <4 x i32> " + odd +
+                         ", <i32 -1, i32 -1, i32 -1, i32 -1>\n";
+            }
+            result = newtemp();
+            m_out += "  " + result + " = shufflevector <4 x i32> " +
+                     low + ", <4 x i32> " + high +
+                     ", <8 x i32> <i32 0, i32 4, i32 1, i32 5, i32 2, i32 6, i32 3, i32 7>\n";
         }
+
+        const std::string banks = newtemp();
+        m_out += "  " + banks + " = bitcast <8 x i32> " +
+                 result + " to <4 x i64>\n";
+        for (uint32_t bank = 0u; bank < 4u; ++bank)
+        {
+            const std::string value = newtemp();
+            m_out += "  " + value + " = extractelement <4 x i64> " +
+                     banks + ", i32 " + std::to_string(bank) + "\n";
+            m_out += "  store i64 " + value + ", ptr " +
+                     state_field(field_indices[bank]) + "\n";
+        }
+        // GPR rd receives only the even words; zero still discards rd,
+        // not the architecturally visible accumulator updates.
+        const std::string destination = newtemp();
+        m_out += "  " + destination + " = shufflevector <8 x i32> " +
+                 result + ", <8 x i32> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>\n";
         store_vec4i32(destination);
         return;
     }
