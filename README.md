@@ -806,3 +806,20 @@ contraction, global fast math, scheduling or ABI change. Compare all
 five operations against the runtime EFU probe for exact model latency,
 admission, sign and zero, with a provisional 32-encoding-step ceiling.
 No production selection or performance claim pending compiled evidence.
+
+### A6.7a — Exact packed VU comparison candidates
+
+VU0 already emits packed MAX/MINI and CLIP. VU1 emits scalar lane
+comparisons; its multi-lane cross products already use packed shuffles.
+This batch adds standalone exact packed comparison candidates. Raw
+MAX/MINI maps each word to a signed integer ordering key, preserving
+signed zero, exponent-zero payloads and exponent 255. CLIP uses
+unsigned magnitude comparisons with exponent-zero suppression and
+interleaved positive/negative lane bits, ignoring source W. No host
+floating-point comparisons are used.
+
+The compiled comparison extracts the actual scalar VU1 helpers and
+recreates the existing lane staging/CLIP bit assembly. Require exact
+results, packed integer instruction emission, and retain assembly
+metrics. No production selection, register writes, flags, history or
+ABI changes. Cross product and conversion lowering are unchanged.
