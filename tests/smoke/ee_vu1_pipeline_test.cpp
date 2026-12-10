@@ -2,6 +2,7 @@
 #include "ee_graphics_batch.h"
 #include "ee_vu1_fp.h"
 #include "ee_vu1_dependency.h"
+#include "vu1_flag_liveness_fixture.h"
 
 #include <array>
 #include <bit>
@@ -149,6 +150,11 @@ bool run(ee::s_ee_vu1_state& state, const std::vector<s_pair>& pairs,
 
 int main()
 {
+    if (!vu1_flag_liveness_fixture::qualify())
+    {
+        return 1;
+    }
+
     std::array<uint8_t, ee::c_ee_vu1::k_memory_size> data{};
     ee::s_ee_vu1_issue issue{};
 

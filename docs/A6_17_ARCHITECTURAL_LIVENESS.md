@@ -1,0 +1,15 @@
+# A6.17 — Architectural and flag liveness
+
+## A6.17.1 — Audit and independent MAC liveness proof qualification
+
+Do not repeat the rejected A6.13i residency guards or A6.16 duplicated COP2 regions. Start with the existing VU1 opt-in dead MAC pilot (register_pilots bit 256), not a second flag implementation. At published 67e38147, src/runtime/ee_vu1_ir.cpp:42–87 classifies lower history readers and upper MAC producers; :2404–2410 records observers including FSSET and XGKICK; :2663–2672 requires complete CFG and excludes bit 16 deferred MAC; :1636–1669 reduces STATUS and sticky product events regardless of MAC liveness. src/runtime/ee_vu1_ready_plan.h:166–243 proves all paths reach overwrite (eight additional publications when history is present); end, unresolved paths, observer or unresolved non-overwriting loop prevent proof. Current pilot is not enabled by default. Existing strict CI uses branches-dead-mac and branches-defer-mac fixtures; the shared flag reduction helper already provides a status-only path. Do not claim a new lazy flag optimisation has been implemented here.
+
+Add independent forward path oracle in tests/smoke/vu1_flag_liveness_fixture.h, comparing existing backward fixed point for 12 linear lengths, six directed graph cases, and 256 deterministic sparse graphs with 1/8 publication requirements (548 graph/history checks). Path-state repetition is an unresolved infinite path; end and missing edges refuse until enough overwrites. Includes terminal overwrite, history depth, branch shortcut, observer, nonproducer loop, missing successor, unreached target, and producer loop. Inputs use aligned emitted byte PCs; this is a test of proof algorithm, not decoder classification or full flag runtime semantics. Invoke in existing ee_vu1_pipeline_test without extra build target/job. No production source changed; full hosted qualification pending.
+
+## Next steps
+
+A6.17.2 — audit actual producer/observer classification against supported upper/lower decode, history timing, end/branch-delay and XGKICK boundaries. Expand actual emitted IR fixture and compare pilot-off/on complete state at O0/O3, capture static live/dead MAC sites and native instruction/byte/stack metrics. Keep STATUS sticky/current effects, ACC overflow latch, CLIP history, pending Q and external observations distinct. No bit-256 default promotion without qualification.
+
+A6.17.3 — identify opportunities for field-specific STATUS current vs sticky reduction, VF/ACC lane liveness and overwritten architectural stores; do not discard earlier sticky events or ACC dependency. Require conservative all-path proof and actual emitted size/timing improvement before production changes. EE VU0 cannot assume purity across per-macro sync; COP1 FCSR observer and trace remain barriers.
+
+A6.17.4 — assess qualified gains on actual reached retail workload; preserve all PS2 tests, guest entry/resume, DMA/IRQ and GIF order, VU1 publication/cancellation and ABI. No parent write without explicit approval. Only then proceed to A6.18 outlining and A6.19 VU1 superblock/cache work.

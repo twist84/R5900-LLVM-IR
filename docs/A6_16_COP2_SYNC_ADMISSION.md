@@ -157,3 +157,17 @@ Run 48635242633, exact published head 448bbdeb3d10c7fc212ac9cba711a59e678c687a: 
 Direct O3 grows 19.05–68.77% relative to baseline; at lengths 2/8 it is smaller than indirect but at 32 it is larger. No timing.json in this artifact (timing batch not published). No profitability conclusion or production admission.
 
 The newly retrieved five raw chain modules exposed a census undercount: zero-mask VMUL is commented 'vmul', not 'vu0_macro', despite the same specialized synchronized FMAC helper. Correct the comment pattern to accept the mnemonic token without relaxing the independent exact call/PC/opcode class and success-path constraints. Re-ran all five chain inventories locally: each contains exactly one expected 2/4/8/16/32-site run. Prior three retained mixed-module controls also pass, for eight local assertions. Final tested script Git blob 99ab9f9be665487e97621c895a8a23227a23e5fe. Replaced the initial detached batch with the corrected tree before publication. Next publish queued timing/census/reducer batches only after authorization and verified green gate; inspect native timings, do not enable production.
+
+## A6.16 closure — no production lowering selected
+
+Run 48637363651 at 67e38147bc86cdf2c66ceb4d21b860fa9290cc98 passed 9/9. Retrieved native-vu0-cold-exit artifact 16452247708, 2383509 bytes, verified SHA256 9f15177f6bb173a2c33f3d556721ce89e2d97b00738a855652d3629ba1bac73b and ZIP CRC. Actual results: 6040 differential comparisons, 50 native callback-count checks, 350 timed samples, 36 measured native objects, 12 matched size rows, five correct census regions. Native host znver4. O3 median paired elapsed-time reduction (%), positive faster:
+
+| Length | Indirect admitted | Direct admitted | Direct refused |
+|---:|---:|---:|---:|
+| 2 | -0.32 | 0.70 | 0.15 |
+| 4 | -2.38 | -3.29 | -3.88 |
+| 8 | -3.62 | -0.84 | -3.20 |
+| 16 | 0.01 | 1.44 | -0.66 |
+| 32 | 0.61 | 1.60 | 0.21 |
+
+Best direct O3 admitted absolute paired median delta -11.756 ns per length-32 entry (7/7 faster rounds); length 16 -6.015 ns (5/7), length 2 -0.205 ns (4/7). Direct O3 executable text grows 19.05–68.77% across measured configurations. No actual parent grant computation or runtime scheduler in timing. Neither indirect nor direct cloning selected: small/inconsistent gain against significant text growth, admission complexity and missing measured retail frequency. Keep test-only evidence and candidate census; no production ABI, transport, policy or parent changes. Move to A6.17, revisit only with materially different low-growth lowering and real workload evidence.
