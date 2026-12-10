@@ -140,10 +140,13 @@ def main():
     parser.add_argument("--vu", type=pathlib.Path, required=True)
     parser.add_argument("--codegen", type=pathlib.Path)
     parser.add_argument("--aggressive", action="store_true")
+    parser.add_argument("--mixed-add", action="store_true")
     parser.add_argument("--strict", action="store_true",
                         help="compile the same real modules with strict-only emission")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
+    if args.mixed_add:
+        args.aggressive = True
     if args.strict and args.aggressive:
         parser.error("strict and aggressive are mutually exclusive")
     if (args.strict or args.aggressive) and args.codegen is None:
@@ -193,6 +196,9 @@ def main():
                             "call <4 x i32> @native_vu_from_fixed4(",
                             "call <4 x i32> @native_vu_to_fixed4(",
                             "@vu_fmac4_prior("))
+    packed_add = "call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_mixed_add4("
+    if (packed_add in text) != args.mixed_add:
+        raise RuntimeError("unexpected mixed ADD selection in EE")
     if args.aggressive:
         require_text(ee, ("@ee_v5_mul_bits(", "@vu_v5_mul4(", "%safe_a = select"))
     compile_module(clang, flags, ee)
@@ -200,11 +206,14 @@ def main():
         path = out / ("vu1-" + mode + ".ll")
         (out / ("vu1-" + mode + "-state.txt")).write_text(
             run([args.vu.resolve(), path, mode]))
-        require_text(path, ("@native_mac_try4(", "@vu_fmac4_prior("))
+        vu_text = require_text(path, ("@native_mac_try4(", "@vu_fmac4_prior("))
+        if (packed_add in vu_text) != args.mixed_add:
+            raise RuntimeError("unexpected mixed ADD selection in VU1")
         if args.aggressive:
             require_text(path, ("@ee_v5_mul_bits(", "@vu_v5_mul4(", "%safe_a = select"))
         compile_module(clang, flags, path)
     result = qualify_cop1(clang, flags, text, out)
+    result["mixed_packed_add"] = args.mixed_add
     (out / "results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, sort_keys=True))
 

@@ -4,6 +4,7 @@
 #include "ee_native_mac_ir.h"
 #include "ee_fmac_approx_ir.h"
 #include "ee_vu_fmac_ir.h"
+#include "ee_mixed_add_ir.h"
 
 namespace llvm
 {
@@ -110,7 +111,11 @@ fallback:
         return approximate_fmac_product(approximate_vu_fmac4_ir(),
 #endif
             "%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(",
+#ifdef EE_MIXED_NATIVE_ADD
+            "%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_mixed_add4(");
+#else
             "%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_native_add4(");
+#endif
     }
 
     inline void append_selected_vu_fmac_ir(std::string& output)
@@ -129,7 +134,11 @@ fallback:
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
         output += approximate_fmac_product(native_vu_plain_add4_ir(),
             "@vu_fmac4(", "@vu_fmac4_prior(");
+#ifdef EE_MIXED_NATIVE_ADD
+        output += k_vu_mixed_add4_ir;
+#else
         output += k_vu_native_add4_ir;
+#endif
         output += k_native_mac_packed_ir;
         output += k_native_vu_mac4_ir;
 #else

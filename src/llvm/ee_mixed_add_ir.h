@@ -5,7 +5,7 @@ namespace llvm
     // A6.4a candidate: keep normal ADD/SUB lanes independent of
     // exceptional lanes. Zero operands use the exact guest identity
     // rather than requiring host arithmetic or the integer fallback.
-    // No unsafe FP operands reach the host, and no policy is selected.
+    // No unsafe FP operands reach the host. V7 selects only the packed form.
     inline constexpr char k_ee_mixed_add_ir[] = R"IR(
 define internal { i32, i1, i1 } @ee_mixed_add_bits(i32 %lhs, i32 %rhs, i1 %subtract) alwaysinline {
 entry:

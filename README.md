@@ -727,6 +727,17 @@ Prior MAC fallback product calls also use the new product policy.
 The existing non-fused MAC admission remains unchanged.
 
 This is experimental production selection, not a measured speedup.
+
+Configure `-DEE_ARITHMETIC_POLICY=mixed-add` for the additional V7
+pilot (`native-mixed-add-v7`, VU1 ABI `0x8000001a`). It inherits V6
+multiplication and selects mixed-lane packed plain ADD/SUB only. Scalar
+ADD/SUB, MAC and scalar readiness retain their V6 paths. Normal lanes
+can use host arithmetic alongside exceptional lanes, while zero lanes
+use the qualified guest identity. Exceptional lanes retain the strict
+fallback; the mixed path may still execute the vector fallback when
+any lane requires it. Strict, V5 and V6 selections are unchanged.
+The mixed candidate grew in complete-object size; retail benefit is
+unestablished and the new policy is opt-in.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 

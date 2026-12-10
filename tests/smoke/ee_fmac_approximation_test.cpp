@@ -76,7 +76,11 @@ namespace
 
     void test_policy_admission()
     {
-#if defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
+#if defined(EE_MIXED_NATIVE_ADD)
+        require(ee::k_vu1_aot_abi == 0x8000001au, "mixed-add ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-mixed-add-v7", "mixed-add policy differs");
+#elif defined(EE_AGGRESSIVE_NATIVE_ARITHMETIC)
         require(ee::k_vu1_aot_abi == 0x80000019u, "aggressive ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
             "native-direct-mul-v6", "aggressive policy differs");
@@ -228,6 +232,14 @@ namespace
             selected_packed.find("%acc_sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_add4(") != selected_packed.npos &&
             vu0.find("%inactive_value = select i1 %plain_add") != vu0.npos,
             "native ADD/SUB selection or strict MAC differs");
+#ifdef EE_MIXED_NATIVE_ADD
+        require(selected_packed.find("%sum = call { <4 x i32>, <4 x i1>, <4 x i1> } @vu_mixed_add4(") != selected_packed.npos &&
+            selected_packed.find("@vu_native_add4(") == selected_packed.npos,
+            "mixed packed ADD/SUB selection differs");
+#else
+        require(selected_packed.find("@vu_mixed_add4(") == selected_packed.npos,
+            "mixed packed ADD/SUB unexpectedly selected");
+#endif
 #else
         require(std::string_view(llvm::selected_cop1_add_name()) == "ee_cop1_add_bits" &&
             selected == llvm::k_ee_cop1_add_ir && selected_scalar == llvm::k_vu_fmac_ir &&
