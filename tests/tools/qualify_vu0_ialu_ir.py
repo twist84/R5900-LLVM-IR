@@ -24,14 +24,16 @@ def main():
               "timing_batch": 128, "timing_repeats": 9,
               "timing_scope": "warm matched fixtures, reset and comparison excluded"}
     report_path = out / "results.json"
-    for scenario, count in itertools.product(range(2), (1, 2, 4, 8)):
+    for scenario, count in itertools.product(range(2), (1, 2, 4, 8, 16, 32, 64)):
         stem = out / f"case-{scenario}-{count}"
         run([fixture, stem, scenario, count, 0])
         ir = stem.with_suffix(".ll")
         samples = [(stem.with_suffix(".initial").read_bytes(),
                     stem.with_suffix(".expected").read_bytes())]
         with tempfile.TemporaryDirectory() as td:
-            for seed in range(1, 16):
+            # Keep the original sixteen seeds and add directed boundary seeds.
+            for seed in (*range(1, 16), 0xffff, 0x10000, 0x7fffffff,
+                         0x80000000, 0xfffffffe, 0xffffffff):
                 sample = pathlib.Path(td) / str(seed)
                 run([fixture, sample, scenario, count, seed])
                 if sample.with_suffix(".ll").read_bytes() != ir.read_bytes():
@@ -82,8 +84,8 @@ def main():
                                        ir_sha256=hashlib.sha256(ir.read_bytes()).hexdigest(),
                                        **object_metrics(asm, sections)))
             report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-    if (report["comparisons"] != 512 or len(report["rows"]) != 32 or
-            len(report["timings"]) != 16):
+    if (report["comparisons"] != 1232 or len(report["rows"]) != 56 or
+            len(report["timings"]) != 28):
         raise RuntimeError("incomplete prototype qualification")
     report["status"] = "passed"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

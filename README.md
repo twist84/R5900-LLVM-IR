@@ -1500,3 +1500,11 @@ Extend the strict development fixture with matched O3 timing of old/new
 guards, native-only, guarded-native and interpreter slices. Sixteen
 configurations, batch resets and full-state checks outside timed intervals;
 no timing acceptance threshold or scheduler dispatch. Results pending CI.
+
+### A6.13j.6b — Qualified VU0 bodies and extended prefix scaling
+
+Actual strict CI artifact: 512/512 full-state comparisons, 32 objects;
+eight-pair O3 bodies use 20 instructions/93 bytes (arithmetic) and
+14 instructions/80 bytes (VI backup). Extend matched qualification to
+64 pairs and 22 seeds: 56 objects, 1,232 planned comparisons and 28
+O3 timing configurations. Guard-inclusive timing and dispatch remain pending.

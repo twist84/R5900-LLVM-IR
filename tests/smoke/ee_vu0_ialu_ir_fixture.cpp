@@ -373,7 +373,7 @@ int main(int argc, char** argv)
 {
     uint32_t scenario = 0u, count = 0u, seed = 0u;
     if ((argc != 5 && argc != 6) || !parse(argv[2], scenario) || scenario > 1u ||
-        !parse(argv[3], count) || count == 0u || count > 8u ||
+        !parse(argv[3], count) || count == 0u || count > 64u ||
         !parse(argv[4], seed))
     {
         return 1;
@@ -409,9 +409,12 @@ int main(int argc, char** argv)
     state.m_micro_pc = scenario == 0u ? 0x80u : 0xff8u;
     state.m_tpc = state.m_micro_pc >> 3u;
     uint32_t pc = state.m_micro_pc;
-    for (const auto lower : scenario == 0u ? k_ops : k_backup_ops)
+    const auto& operations = scenario == 0u ? k_ops : k_backup_ops;
+    const uint32_t installed_pairs = count < operations.size()
+        ? static_cast<uint32_t>(operations.size()) : count;
+    for (uint32_t pair = 0u; pair < installed_pairs; ++pair)
     {
-        install(state, pc, lower);
+        install(state, pc, operations[pair % operations.size()]);
         pc = (pc + 8u) & ee::EE_VU0_MICRO_MEMORY_MASK;
     }
 
