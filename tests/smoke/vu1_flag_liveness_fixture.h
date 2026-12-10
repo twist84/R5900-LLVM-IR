@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ee_vu1_ready_plan.h"
+#include "ee_vu1_ir.h"
 
 #include <array>
 #include <bitset>
@@ -188,5 +189,168 @@ inline bool qualify()
     }
     std::printf("VU1 MAC liveness forward oracle: %u graph/history comparisons\n", checks);
     return pass && checks == 548u;
+}
+
+constexpr uint32_t k_lower_nop = 0x8000033cu;
+constexpr uint32_t k_upper_nop = 0x000002ffu;
+constexpr uint32_t k_end = 0x40000000u;
+constexpr uint32_t k_immediate = 0x80000000u;
+constexpr uint32_t k_status_reader = 0x14u << 25u;
+
+using t_code = std::array<uint8_t, ee::c_ee_vu1::k_memory_size>;
+
+inline uint32_t encode_upper(uint32_t op, uint32_t mask, bool special)
+{
+    const uint32_t function = special ?
+        ((op >> 2u) << 6u) | 0x3cu | (op & 3u) :
+        (4u << 6u) | op;
+    return (mask << 21u) | (3u << 16u) | (2u << 11u) | function;
+}
+
+inline void pair(t_code& code, uint32_t index, uint32_t lo, uint32_t hi)
+{
+    for (uint32_t byte = 0u; byte < 4u; ++byte)
+    {
+        code[index * 8u + byte] = static_cast<uint8_t>(lo >> (byte * 8u));
+        code[index * 8u + 4u + byte] = static_cast<uint8_t>(hi >> (byte * 8u));
+    }
+}
+
+// Exercise the public lifter, not a second copy of its private classifier.
+// STATUS reader forces the dynamic path without introducing MAC history.
+// A preceding full-mask FMAC is dead exactly when the next pair overwrites
+// MAC before any observer. The E delay slot remains architecturally live.
+inline bool decoded_case(const t_code& code, bool expected_first, uint32_t case_id,
+    uint32_t& checks, uint32_t pilots = 256u)
+{
+    ee::s_ee_vu1_cfg_admission admission{};
+    const auto lifted = ee::vu1_lift_program_ir(code, 0u, false, pilots, &admission);
+    ++checks;
+    const bool pass = !lifted.m_ir.empty() && !admission.m_straight &&
+        admission.m_reached.test(0u) && admission.m_dead_mac.test(0u) == expected_first &&
+        (lifted.m_ir.find("; p5q dead MAC packing") != std::string::npos || !expected_first);
+    if (!pass)
+    {
+        std::fprintf(stderr, "VU1 decoded MAC liveness case %u expected first=%u\\n",
+            case_id, static_cast<unsigned>(expected_first));
+    }
+    return pass;
+}
+
+inline bool qualify_decoded()
+{
+    // Explicit opcode inventories from the supported upper instruction
+    // families: ADD/SUB/MADD/MSUB broadcast; MUL broadcast/Q/I;
+    // ADD/MADD/SUB/MSUB Q/I/vector; MUL, SUB, MSUB and cross.
+    constexpr std::array<uint32_t, 36> producers{
+        0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u,
+        0x08u, 0x09u, 0x0au, 0x0bu, 0x0cu, 0x0du, 0x0eu, 0x0fu,
+        0x18u, 0x19u, 0x1au, 0x1bu, 0x1cu, 0x1eu,
+        0x20u, 0x21u, 0x22u, 0x23u, 0x24u, 0x25u, 0x26u, 0x27u,
+        0x28u, 0x29u, 0x2au, 0x2cu, 0x2du, 0x2eu};
+    constexpr std::array<uint32_t, 12> nonproducers{
+        0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u,
+        0x1du, 0x1fu, 0x2bu, 0x2fu};
+    const uint32_t producer = encode_upper(0x28u, 15u, false);
+    uint32_t checks = 0u;
+    bool pass = true;
+    const auto run = [&](const t_code& code, bool expected, uint32_t pilots = 256u)
+    {
+        const uint32_t id = checks;
+        pass = decoded_case(code, expected, id, checks, pilots) && pass;
+    };
+    const auto overwrite = [&](uint32_t upper, bool expected)
+    {
+        t_code code{};
+        pair(code, 0u, k_status_reader, producer);
+        pair(code, 1u, k_lower_nop, upper | k_end);
+        pair(code, 2u, k_lower_nop, k_upper_nop);
+        run(code, expected);
+    };
+    for (const bool special : {false, true})
+    {
+        for (const uint32_t op : producers)
+        {
+            overwrite(encode_upper(op, 15u, special), true);
+        }
+        for (const uint32_t op : nonproducers)
+        {
+            // Special 0x2b is not supported by the native emitter.
+            if (!special || op != 0x2bu)
+            {
+                overwrite(encode_upper(op, 15u, special), false);
+            }
+        }
+        for (const uint32_t mask : {0u, 1u, 3u})
+        {
+            overwrite(encode_upper(0x28u, mask, special), true);
+            overwrite(encode_upper(0x2eu, mask, special), true);
+        }
+    }
+
+    // Historical readers are barriers even if paired with a producer.
+    // FSSET republishes live MAC; XGKICK is an external boundary.
+    constexpr std::array<uint32_t, 5> observers{
+        0x18u << 25u, 0x1au << 25u, 0x1bu << 25u, 0x15u << 25u,
+        0x800006fcu};
+    for (const uint32_t lo : observers)
+    {
+        t_code code{};
+        pair(code, 0u, k_status_reader, producer);
+        pair(code, 1u, lo, producer | k_end);
+        pair(code, 2u, k_lower_nop, k_upper_nop);
+        run(code, false);
+        pair(code, 1u, lo, producer | k_end | k_immediate);
+        run(code, true); // I-bit makes the lower word literal data.
+    }
+    // Other flag readers and CLIP writes are not MAC observations.
+    for (const uint32_t major : {0x10u, 0x11u, 0x12u, 0x13u, 0x14u,
+                                  0x16u, 0x17u, 0x1cu})
+    {
+        t_code code{};
+        pair(code, 0u, k_status_reader, producer);
+        pair(code, 1u, major << 25u, producer | k_end);
+        pair(code, 2u, k_lower_nop, k_upper_nop);
+        run(code, true);
+    }
+    // Exactly seven/eight publications before a real FMOR.
+    for (const uint32_t count : {7u, 8u})
+    {
+        t_code code{};
+        pair(code, 0u, k_status_reader, producer);
+        for (uint32_t i = 1u; i <= count; ++i)
+        {
+            pair(code, i, k_lower_nop, producer);
+        }
+        pair(code, count + 1u, 0x1bu << 25u, k_upper_nop | k_end);
+        pair(code, count + 2u, k_lower_nop, k_upper_nop);
+        run(code, count == 8u);
+    }
+    // The E bit schedules one more pair; that terminal producer can
+    // overwrite the first. Bit 16 excludes the bit-256 proof.
+    t_code code{};
+    pair(code, 0u, k_status_reader, producer | k_end);
+    pair(code, 1u, k_lower_nop, producer);
+    run(code, true);
+    run(code, false, 0u);
+    run(code, false, 256u | 16u);
+    // Direct branch executes its delay slot before the taken target.
+    // B +1 targets pair 2; JR must disable the complete-graph proof.
+    code = {};
+    pair(code, 0u, (0x20u << 25u) | 1u, producer);
+    pair(code, 1u, k_lower_nop, producer);
+    pair(code, 2u, k_lower_nop, k_upper_nop | k_end);
+    pair(code, 3u, k_lower_nop, k_upper_nop);
+    run(code, true);
+    // BAL supplies a known continuation, but its JR successor is unknown.
+    code = {};
+    pair(code, 0u, (0x21u << 25u) | (1u << 16u) | 2u, producer);
+    pair(code, 1u, k_lower_nop, producer);
+    pair(code, 2u, k_lower_nop, k_upper_nop | k_end);
+    pair(code, 3u, 0x24u << 25u | (1u << 11u), k_upper_nop);
+    pair(code, 4u, k_lower_nop, k_upper_nop);
+    run(code, false);
+    std::printf("VU1 decoded MAC liveness: %u cases\\n", checks);
+    return pass && checks == 132u;
 }
 }
