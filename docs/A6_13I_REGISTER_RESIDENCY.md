@@ -122,3 +122,24 @@ O3 defined wrapper instructions / bytes (common synchronization callback exclude
 | empty mask | 22 / 57 | 22 / 57 | 22 / 57 | 22 / 57 |
 
 All O0 modeled wrappers shrink. Representative x86-64 O0 full-vector 120/542 -> 94/411, full-Q 128/589 -> 86/378, full-broadcast 126/584 -> 92/398. x86-64-v3 full-Q 127/592 -> 85/381. At O3, six of nine configurations have unchanged size and three broadcast configurations grow, so explicit pruning is not selected absent a measured compensating benefit. The modeled compiler already removes most unused acquisitions; these are static wrapper measurements, not evidence of actual production load counts or hot-path speed. No production emitter, arithmetic policy, runtime ABI, workflow or parent change. Full FMAC/flag/observer qualification and retail performance remain outside this probe. Next A6.13i.4: measure existing VU1 partial-vector residency and assess pair-boundary/local storage costs.
+
+## A6.13i.4 — VU1 local storage residency cost (model)
+
+Source audit: local_vectors() is true for dynamic execution regardless of pilot bit 1, or for static execution with bit 1. Dynamic done and fail both flush written vectors; failed staged state is discarded by the caller. Static finish flushes and initializes local vectors when bit 1 is set. Pair-entry SSA invalidation is retained. Do not confuse the dynamic comparison against direct backing accesses with a production pilot-off/on toggle: dynamic mode already uses local storage in both arms.
+
+Standalone probe: `python tools/probe_vu1_residency.py`. Compare direct backing writes with initialization of three local VF vectors and ACC followed by flushing all four at return. The eight-pair integer-vector model uses repeated source/destination chains, full/partial lane writes, lower-before-upper commit, fixed/alternate entry, budgets 0/1/3/8, and an optional callback using disjoint event storage with success/failure outcomes. The callback sees a scalar argument, not the backing VF buffer. The model does not implement actual VU1 instructions, arbitrary branch joins, ACC flags, Q/P readiness, VF0 reads in these workloads, kick/EFU ABI or cancellation. No new claim about production callback aliasing is made.
+
+Clang 17 C++23, warnings as errors, four compiled objects and shared libraries. 36,864 matched comparisons passed (73,728 wrapper calls), comparing modeled state bytes, callback count/hash and return values. The static-mode entry argument is ignored by design. Counts below are defined wrapper instructions / bytes / instructions mentioning rsp or rbp (not actual spills, stack-frame size or dynamic traffic). O0 may call out-of-line pair helpers; only wrapper symbols are counted, not total linked text.
+
+| Opt | Workload | x86-64 direct | local | x86-64-v3 direct | local |
+| --- | --- | ---: | ---: | ---: | ---: |
+| O0 | static full | 94/340/66 | 140/652/90 | 94/341/66 | 140/653/90 |
+| O0 | static partial | 94/340/66 | 140/652/90 | 94/341/66 | 140/653/90 |
+| O0 | alternate-entry full | 95/339/67 | 141/651/91 | 95/340/67 | 141/652/91 |
+| O0 | alternate-entry partial | 95/339/67 | 141/651/91 | 95/340/67 | 141/652/91 |
+| O3 | static full | 136/499/10 | 142/583/49 | 136/503/10 | 140/589/48 |
+| O3 | static partial | 220/914/11 | 233/1040/57 | 182/752/10 | 193/874/56 |
+| O3 | alternate-entry full | 273/997/8 | 309/1182/27 | 273/997/8 | 307/1183/26 |
+| O3 | alternate-entry partial | 347/1414/9 | 392/1595/28 | 310/1258/9 | 353/1441/27 |
+
+All four O3 model workloads grow in wrapper footprint and stack-reference instruction count. This does not measure production bit-1 partial-vector SSA reuse, actual backing traffic, or throughput. Do not expand local storage on this evidence, and do not disable existing dynamic storage or the opt-in pilot. Keep production unchanged. Production emitted pilot-on/off measurements and differential execution remain outstanding. Next A6.13i.5: qualification of actual emitted VU1 modules and aggregate residency evidence; avoid summing unrelated synthetic wrapper reductions.

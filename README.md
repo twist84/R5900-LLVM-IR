@@ -1433,3 +1433,13 @@ configurations are unchanged and three broadcast cases grow. Retain
 existing VU0 specialization; no production change or FMAC arithmetic
 qualification is claimed. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
 and `tools/probe_vu0_operand_acquisition.py`.
+
+### A6.13i.4 — VU1 local storage cost experiment
+
+Standalone C++23 direct versus local VF/ACC storage probe: 36,864
+matched comparisons passed. O3 wrapper sizes and stack-reference
+instruction counts increased in all four modeled workloads. Dynamic
+production execution already uses local storage independent of bit 1;
+this probe is not production pilot-on/off qualification. Retain existing
+implementation. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_vu1_residency.py`.
