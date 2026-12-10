@@ -40,7 +40,7 @@ def main():
         matches = list(pattern.finditer(text))
         assert len(matches) == 1 and int(matches[0].group(2)) == abi, matches
         variants = [abi] + [v for v in (20, 0x80000014, 0x80000015, 0x80000016,
-                                        0x80000017, 0x80000018, 0x80000019, 0x8000001a) if v != abi]
+                                        0x80000017, 0x80000018, 0x80000019, 0x8000001a, 0x8000001b) if v != abi]
         libraries = []
         for candidate in variants:
             source = root / f"abi-{candidate:08x}.ll"

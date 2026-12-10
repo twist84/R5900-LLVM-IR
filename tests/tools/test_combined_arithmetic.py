@@ -141,10 +141,13 @@ def main():
     parser.add_argument("--codegen", type=pathlib.Path)
     parser.add_argument("--aggressive", action="store_true")
     parser.add_argument("--mixed-add", action="store_true")
+    parser.add_argument("--estimate", action="store_true")
     parser.add_argument("--strict", action="store_true",
                         help="compile the same real modules with strict-only emission")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
+    if args.estimate:
+        args.mixed_add = True
     if args.mixed_add:
         args.aggressive = True
     if args.strict and args.aggressive:
@@ -176,7 +179,8 @@ def main():
         forbidden = ("@native_mac_try(", "@native_mac_try4(",
                      "@ee_native_add_bits(", "@vu_native_add4(",
                      "@native_vu_from_fixed", "@native_vu_to_fixed",
-                     "@ee_cop1_mac_bits_prior(", "@vu_fmac4_prior(")
+                     "@ee_cop1_mac_bits_prior(", "@vu_fmac4_prior(",
+                     "@estimate_div_bits(", "@estimate_rsqrt_bits(")
         for path in paths:
             module = require_text(path, ("@vu_fmac4(",))
             if any(marker in module for marker in forbidden):
@@ -201,12 +205,18 @@ def main():
         raise RuntimeError("unexpected mixed ADD selection in EE")
     if args.aggressive:
         require_text(ee, ("@ee_v5_mul_bits(", "@vu_v5_mul4(", "%safe_a = select"))
+    estimate_markers = ("call i32 @estimate_div_bits(i32 %a, i32 %b, i1 true)",
+                        "call i32 @estimate_rsqrt_bits(i32 %a, i32 %b, i1 true)")
+    if any((marker in text) != args.estimate for marker in estimate_markers):
+        raise RuntimeError("unexpected estimate policy in EE")
     compile_module(clang, flags, ee)
     for mode in ("conversions", "acc", "q"):
         path = out / ("vu1-" + mode + ".ll")
         (out / ("vu1-" + mode + "-state.txt")).write_text(
             run([args.vu.resolve(), path, mode]))
         vu_text = require_text(path, ("@native_mac_try4(", "@vu_fmac4_prior("))
+        if any((marker in vu_text) != args.estimate for marker in estimate_markers):
+            raise RuntimeError("unexpected estimate policy in VU1")
         if (packed_add in vu_text) != args.mixed_add:
             raise RuntimeError("unexpected mixed ADD selection in VU1")
         if args.aggressive:
@@ -214,6 +224,7 @@ def main():
         compile_module(clang, flags, path)
     result = qualify_cop1(clang, flags, text, out)
     result["mixed_packed_add"] = args.mixed_add
+    result["estimate"] = args.estimate
     (out / "results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, sort_keys=True))
 

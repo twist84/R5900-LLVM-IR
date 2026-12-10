@@ -110,7 +110,11 @@ namespace
 
     void test_policy_admission()
     {
-#if defined(EE_MIXED_NATIVE_ADD)
+#if defined(EE_NATIVE_ESTIMATE_X86_64)
+        require(ee::k_vu1_aot_abi == 0x8000001bu, "estimate ABI differs");
+        require(std::string_view(ee::k_fmac_arithmetic_policy) ==
+            "native-estimate-x86-64-v8", "estimate policy differs");
+#elif defined(EE_MIXED_NATIVE_ADD)
         require(ee::k_vu1_aot_abi == 0x8000001au, "mixed-add ABI differs");
         require(std::string_view(ee::k_fmac_arithmetic_policy) ==
             "native-mixed-add-v7", "mixed-add policy differs");
@@ -218,8 +222,16 @@ namespace
         selected.clear();
         llvm::append_selected_cop1_root_ir(selected);
 #ifdef EE_APPROXIMATE_FMAC_PRODUCT
-        require(selected == llvm::k_ee_native_root_ir &&
-            selected.find("@llvm.sqrt.f32") != selected.npos &&
+#ifdef EE_NATIVE_ESTIMATE_X86_64
+        require(selected.find("call i32 @estimate_div_bits(i32 %a, i32 %b, i1 true)") != selected.npos &&
+            selected.find("call i32 @estimate_rsqrt_bits(i32 %a, i32 %b, i1 true)") != selected.npos &&
+            selected.find("@llvm.x86.sse.rcp.ss(") != selected.npos &&
+            selected.find("@llvm.x86.sse.rsqrt.ss(") != selected.npos,
+            "refined estimate policy not selected");
+#else
+        require(selected == llvm::k_ee_native_root_ir, "prior root policy changed");
+#endif
+        require(selected.find("@llvm.sqrt.f32") != selected.npos &&
             selected.find("fdiv float") != selected.npos &&
             selected.find("@ee_cop1_radix_step") == selected.npos,
             "native root policy not selected");

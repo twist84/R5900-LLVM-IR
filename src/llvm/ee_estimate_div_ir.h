@@ -2,7 +2,8 @@
 
 namespace llvm
 {
-    // A6.5a candidate only. Normalize operands before SSE estimates;
+    // A6.5a candidate, selected only by the explicit x86-64 V8 policy.
+    // Normalize operands before SSE estimates;
     // retain V5 packing and range-boundary fallback.
     inline constexpr char k_ee_estimate_div_ir[] = R"IR(
 declare <4 x float> @llvm.x86.sse.rcp.ss(<4 x float>)

@@ -752,6 +752,18 @@ It is a host observation only, not permission to load a target-specific
 generation. The shared target predicate also requires an explicit
 compiler target contract; native-generation provenance and all
 AOT/ORC admission paths must bind that contract before activation.
+
+The additional `-DEE_ARITHMETIC_POLICY=estimate-x86-64` V8 pilot
+(`native-estimate-x86-64-v8`, VU1 ABI `0x8000001b`) inherits V7 and
+uses the qualified SSE reciprocal and reciprocal-root estimates with
+one non-fused Newton refinement for DIV and RSQRT. SQRT, guest packing,
+exceptional operand handling, status and Q scheduling are unchanged.
+This is explicitly x86-64 IR; compile and execute only on x86-64
+targets, never cross-target to another ISA. Estimate instructions can
+produce different low bits across CPU implementations; parent native
+generation admission must account for that target identity before
+integration. The existing generic, V5, V6 and V7 policies retain their
+root/division paths. No retail throughput claim is made.
 The parent must explicitly support the distinct token and ABI before
 retail admission. Keep generated objects and caches separate.
 
