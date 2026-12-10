@@ -227,15 +227,23 @@ def main():
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     with tempfile.TemporaryDirectory() as directory:
-        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random"):
+        for case in ("integer", "normal", "wrap", "stores", "branches", "direct-branches", "branch-wrap", "acc", "acc-branches", "conversions", "flags", "q", "q-readiness", "p", "p-readiness", "random",
+                     "normal-cache", "stores-cache", "acc-cache", "acc-branches-cache"):
             path = pathlib.Path(directory) / f"{case}.ll"
             readiness = case.endswith("-readiness")
+            register_cache = case.endswith("-cache")
             if readiness:
                 case = case.removesuffix("-readiness")
+            if register_cache:
+                case = case.removesuffix("-cache")
+            options = (["--scalar-readiness"] if readiness else
+                       ["--register-cache"] if register_cache else [])
             expected = list(map(int, subprocess.check_output(
-                [sys.argv[1], str(path), case] + (["--scalar-readiness"] if readiness else []),
+                [sys.argv[1], str(path), case] + options,
                 text=True).split()))
             ir = path.read_text(encoding="utf-8")
+            if register_cache and case == "normal":
+                assert "; partial vector SSA reuse" in ir
             if case in ("branches", "direct-branches", "branch-wrap"):
                 import re
                 guest = ir.split("define dso_local i32 @ee_vu1_program(", 1)[1]

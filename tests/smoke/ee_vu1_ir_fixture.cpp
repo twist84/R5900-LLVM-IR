@@ -67,7 +67,8 @@ int main(int argc, char** argv)
         return 0;
     }
     const bool scalar_readiness = argc == 4 && std::strcmp(argv[3], "--scalar-readiness") == 0;
-    if (argc != 3 && !scalar_readiness)
+    const bool register_cache = argc == 4 && std::strcmp(argv[3], "--register-cache") == 0;
+    if (argc != 3 && !scalar_readiness && !register_cache)
     {
         return 2;
     }
@@ -495,7 +496,8 @@ int main(int argc, char** argv)
         append(k_nop, k_end);
         append(integer(0x30u, 12u, 10u, 11u)); // E delay slot
     }
-    const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness);
+    const auto program = ee::vu1_lift_program_ir(code, start, scalar_readiness,
+        register_cache ? 1u : 0u);
     if (scalar_readiness && (q_case || p_case))
     {
         const auto baseline = ee::vu1_lift_program_ir(code, start);

@@ -1239,8 +1239,16 @@ private:
         {
             // Writes remain published at the original architectural point.
             // A full load therefore also sees any earlier partial writes.
-            cached = operation("load <4 x i32>, ptr " + vf_pointer(reg_index, 0u) +
-                ", align 4");
+            const auto& lanes = m_vf_lanes[reg_index];
+            if (reuse_partial_vectors() && all_lanes_known(lanes))
+            {
+                cached = assemble_vector(lanes);
+            }
+            else
+            {
+                cached = operation("load <4 x i32>, ptr " + vf_pointer(reg_index, 0u) +
+                    ", align 4");
+            }
         }
         return cached;
     }
@@ -1325,6 +1333,59 @@ private:
         return result;
     }
 
+    bool reuse_partial_vectors() const
+    {
+        // Extend only the existing opt-in local register residency pilot.
+        return (m_register_pilots & 1u) != 0u;
+    }
+
+    static bool all_lanes_known(const std::array<std::string, 4>& values)
+    {
+        return std::all_of(values.begin(), values.end(),
+            [](const std::string& value)
+            {
+                return !value.empty();
+            });
+    }
+
+    std::string merge_cached_vector(std::string prior, uint32_t mask,
+        const std::array<std::string, 4>& values, const std::string& vector)
+    {
+        if (!reuse_partial_vectors() || prior.empty())
+        {
+            return {};
+        }
+
+        // Do not read the backing buffer or materialize an unknown lane.
+        // This is only an SSA cache update; original stores stay in order.
+        line("; partial vector SSA reuse");
+        if (!vector.empty())
+        {
+            std::string selected = "<";
+            for (uint32_t lane = 0u; lane < 4u; ++lane)
+            {
+                if (lane != 0u)
+                {
+                    selected += ", ";
+                }
+                selected += (mask & (8u >> lane)) != 0u ? "i1 true" : "i1 false";
+            }
+            selected += ">";
+            return operation("select <4 x i1> " + selected + ", <4 x i32> " +
+                vector + ", <4 x i32> " + prior);
+        }
+
+        for (uint32_t lane = 0u; lane < 4u; ++lane)
+        {
+            if ((mask & (8u >> lane)) != 0u)
+            {
+                prior = operation("insertelement <4 x i32> " + prior + ", i32 " +
+                    values[lane] + ", i32 " + std::to_string(lane));
+            }
+        }
+        return prior;
+    }
+
     void write_full_vf(uint32_t target, const std::string& value)
     {
         if (target != 0u)
@@ -1357,7 +1418,8 @@ private:
         {
             m_dynamic_vf_written.set(target);
         }
-        m_vf_vectors[target].clear();
+        m_vf_vectors[target] = merge_cached_vector(m_vf_vectors[target],
+            mask, values, vector);
         for (uint32_t lane = 0u; lane < 4u; ++lane)
         {
             if ((mask & (8u >> lane)) != 0u)
@@ -1429,7 +1491,8 @@ private:
             }
             else if (m_upper_mask != 0u)
             {
-                m_acc_vector.clear();
+                m_acc_vector = merge_cached_vector(m_acc_vector,
+                    m_upper_mask, m_upper_values, m_upper_vector);
                 for (uint32_t lane = 0u; lane < 4u; ++lane)
                 {
                     if ((m_upper_mask & (8u >> lane)) != 0u)
@@ -1697,7 +1760,14 @@ private:
     {
         if (m_acc_vector.empty())
         {
-            m_acc_vector = operation("load <4 x i32>, ptr " + acc_base() + ", align 4");
+            if (reuse_partial_vectors() && all_lanes_known(m_acc_lanes))
+            {
+                m_acc_vector = assemble_vector(m_acc_lanes);
+            }
+            else
+            {
+                m_acc_vector = operation("load <4 x i32>, ptr " + acc_base() + ", align 4");
+            }
         }
         return m_acc_vector;
     }

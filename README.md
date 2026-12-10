@@ -889,3 +889,23 @@ every destination mask with random/edge operands and prior STATUS.
 Retain complete object metrics for live/dead variants. Standalone
 only, little-endian x86-64 comparison; no production policy selection
 or measured runtime claim.
+
+### A6.10a — Preserve cached vector SSA across partial writes
+
+Extend the existing opt-in register residency pilot (bit 1), without
+changing default lowering or introducing a new arithmetic identity.
+When a full VF or ACC vector already dominates the current write,
+merge selected lanes using a constant vector select or inserts rather
+than discarding the cached SSA value. When every scalar lane is known,
+assemble the full vector from those lanes instead of reloading it.
+Original write-through stores, lower-before-upper writeback, VF0,
+ACC overflow latch, dynamic-pair cache invalidation and backing flush
+points are unchanged. Do not carry a cached vector across a new
+dispatcher entry or widen the set of eligible callbacks.
+
+The VU1 fixture accepts --register-cache; the existing interpreter
+comparison now also runs normal, stores, accumulator and accumulator
+branch cases with pilot bit 1, at O0 and O3. The normal pilot case
+requires actual partial-vector reuse in generated IR. This is an
+opt-in emitter change, not default selection. Compiled qualification
+and retail instruction/load-store metrics remain outstanding.
