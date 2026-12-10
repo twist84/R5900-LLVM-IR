@@ -503,6 +503,8 @@ jobs:
         run: ctest --test-dir build-native-efu --output-on-failure --no-tests=error -R '^(ee_fmac_approximation|vu0_runtime|vu0_macro_fmac|ee_vu0_indexed_macro|ee_vu1_pipeline|ee_vu1_worker|ee_vu1_ir_rejection)$'
       - name: Compile combined EFU EE and VU1 modules
         run: python3 tests/tools/test_combined_arithmetic.py --estimate --ee build-native-efu/ee_vu0_transfer_ir_fixture --vu build-native-efu/ee_vu1_ir_fixture --output efu-combined
+      - name: Qualify packed MAC zero-mask equivalence
+        run: python3 tests/tools/qualify_mac_zero_mask.py --module efu-combined/combined-ee.ll --output efu-combined/mac-zero-mask
       - name: Qualify actual emitted EFU dispatch and callback
         run: python3 tests/tools/qualify_efu_production.py --fixture build-native-efu/ee_vu1_ir_fixture --probe build-native-efu/ee_vu1_efu_probe --output efu-production
       - name: Verify v9 P/Q scheduling and same-policy execution

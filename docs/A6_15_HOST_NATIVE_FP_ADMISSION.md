@@ -73,3 +73,27 @@ GNU objdump instruction counts include any trailing alignment instructions in th
 Reject: all 12 measured timing configurations regress, and all static wrapper sizes increase. Mixed fallback computes the prior full vector anyway. More admitted lanes alone do not buy lower execution cost. No production integration, new identity or ABI; do not repeat this candidate without a distinct cheaper fallback design and actual workload evidence.
 
 Retain reproducibility driver tests/tools/qualify_mac_mixed.py, which reuses the baseline harness corpus/wrappers and consumes actual emitted V9r1 combined IR (extract from cited artifact; invoke with --module and --output). The local measurements used equivalent standalone scripts; the refactored queued driver itself has not yet been executed. No CI wiring. Next A6.15.2: assess a distinct cheaper all-admitted guard or advance to the separately gated FMA experiment if no independently justified guard improvement remains; no mixed-lane promotion.
+
+## A6.15.2 — Exact packed zero-sanitization mask
+
+Use the same emitted V9r1 closure and corpus as A6.15.1 (artifact 16442658133; original combined EE IR SHA256 a8e5fba306e91ef6ccee0b382766e92517bd4bc9f4007e6827fada8ab70234c3). Two alternatives measured locally using Clang 17.0.0 and GNU objdump/nm: combine the cancellation sign predicate with the biased exponent distance using a sign-bit tag, or select a signed-zero preservation mask before ANDing the operand. The sign-tag predicate is exactly equivalent over all 131,072 exponent/sign classes but increases packed O3 wrapper size on both targets; reject. The scalar zero-mask version also increases O3 scalar probe size (MADD 78/270 -> 81/283; MSUB 79/276 -> 82/293 instructions/bytes); retain scalar source unchanged.
+
+Select packed-only zero masking. For exponent zero, x & 0x80000000 equals the former selected signed-zero result; otherwise x & 0xffffffff equals x. This is algebraically exact for every defined input, including signed zero, arbitrary exponent-zero payload and exponent-255 (still refused before FP). No range, latch, cancellation, arithmetic, rounding, fallback, flags, intermediate sticky, target contract, or policy change. Local comparison against identical extracted helper closure: 6,528 matched full packed tuples and admissions, 26,112 unchanged scalar control comparisons across eight configs; each baseline/candidate also passes the independent admission and prior/native tuple checks. All 16 masks covered, no mismatches. Separate sign-tag and combined scalar/packed mask probes also passed their corresponding matched corpora. No FMA added.
+
+| Operation | Generic O0 insns/bytes | Generic O3 | v3 O0 | v3 O3 |
+| --- | --- | --- | --- | --- |
+| MADD | 158/744 -> 160/759 | 106/475 -> 96/421 | 138/738 -> 139/741 | 84/371 -> 84/365 |
+| MSUB | 158/745 -> 159/755 | 107/484 -> 97/427 | 138/738 -> 139/741 | 85/376 -> 85/369 |
+
+Counts use GNU objdump --disassemble=baseline (excludes trailing alignment outside the symbol) and nm -S sizes; differs by one instruction from earlier whole-disassembly count convention. Small O0 increases accepted for O3 static improvement. O3 native loop median ns/call, 9 interleaved repeats of approximately one million calls each, existing corpus grouped by admission, unpinned cloud host:
+
+| Operation / target | All | None | Mixed |
+| --- | --- | --- | --- |
+| MADD generic | 5.192 -> 4.774 | 39.875 -> 39.327 | 28.684 -> 26.898 |
+| MADD v3 | 4.448 -> 4.364 | 25.502 -> 26.168 | 15.912 -> 16.656 |
+| MSUB generic | 5.948 -> 5.370 | 42.836 -> 43.738 | 29.560 -> 27.019 |
+| MSUB v3 | 4.706 -> 4.819 | 26.642 -> 26.366 | 16.009 -> 16.231 |
+
+Generic admitted path improves 8.1–9.7%; v3 near parity with small regressions and improvements. No claim of significant v3 timing gain or retail benefit. Promote packed-only candidate on exact equivalence and generic O3 reduction (ten instructions, 54/57 bytes); existing semantic identities unchanged.
+
+Add development comparison tests/tools/qualify_mac_zero_mask.py to existing V9r1 CI job after combined module emission. It restores only the previous three sanitizer expressions in the actual candidate emitted helper closure, compiles both with matched flags, uses existing independent checks and exact cross-variant tuples/admission, and retains objects/IR/results in efu-combined. No additional core build or job. Local measurements used equivalent standalone wrappers/scripts against retained production artifact; new committed CI driver and full production modules still require hosted qualification. Parent remains untouched. Next A6.15.3: distinct target-gated FMA assessment only if evidence supports it; no policy/ABI change in this batch.
