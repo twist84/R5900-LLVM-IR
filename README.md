@@ -1424,3 +1424,12 @@ path increases combined footprint to 509 instructions / 1793 bytes.
 No measured throughput justifies selection; retain existing COP1
 lowering and continue with VU0. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
 and `tools/probe_cop1_chain_guard.py`.
+
+### A6.13i.3 — Post-sync VU0 operand acquisition
+
+A standalone C++23 operand/merge probe passed 16,128 comparisons.
+Explicit read pruning reduces O0 wrapper size, but six of nine O3
+configurations are unchanged and three broadcast cases grow. Retain
+existing VU0 specialization; no production change or FMAC arithmetic
+qualification is claimed. See [residency evidence](docs/A6_13I_REGISTER_RESIDENCY.md)
+and `tools/probe_vu0_operand_acquisition.py`.

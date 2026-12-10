@@ -100,3 +100,25 @@ Both target flags gave identical symbol instruction counts / bytes in this exper
 | O3 | 16 | 334 / 1223 | 175 / 570 | 509 / 1793 |
 
 The O3 candidate entry symbol is smaller, but the combined 16-update footprint grows from 1223 to 1793 bytes (+46.6%). O0 combined size also grows. These are matched measurements within this experiment, not directly comparable to i.2a (different counter model). There is no measured throughput, spill, dynamic load/store, total linked text or retail benefit to justify promoting this candidate. Keep the existing COP1 implementation unchanged; record the candidate as a possible future profile-guided experiment rather than duplicate observed code in production. No arithmetic policy, runtime ABI, workflow or parent change. Next A6.13i.3: measure post-sync VU0 operand acquisition and specialization, retaining the existing synchronization boundary.
+
+## A6.13i.3 — Post-synchronization VU0 operand acquisition (not selected)
+
+The existing emitter specializes kind/source/mask/ACC destination and broadcast lane; its optional equality specialization reuses FS/FT/FD only after synchronization. Test explicit pruning of unused ACC, Q/I and old-destination reads and scalar Z broadcast acquisition against a template with the original unconditional source acquisitions. No new cross-instruction caching or synchronization change.
+
+Standalone C++23 probe: `python tools/probe_vu0_operand_acquisition.py`. Clang 17, Linux, O0/O3 and x86-64/x86-64-v3, four objects and four shared libraries, warnings as errors. Both wrappers force inline the modeled acquisition/merge operation so O0 symbol sizes include the body. The probe deliberately uses wrapping unsigned integer vector addition in place of guest FMAC; it does not model MAC/STATUS/CLIP, ACC overflow latch or the complete native VU ABI. The callback mutates VF/ACC and Q before acquisition; separate and aliased CPU/VU objects, null runtime, missing state/callback, failed sync, pending Q and ordinary success are covered. The model captures the state pointer before synchronization and does not exercise pointer replacement. It compares nine source/mask/ACC configurations and FS/FT/FD combinations from {0,1,2,31}, including zero and aliasing, with seven runtime modes at each compilation configuration. 16,128 matched comparisons passed (32,256 wrapper calls), comparing return status, both modeled state buffers and callback count.
+
+O3 defined wrapper instructions / bytes (common synchronization callback excluded):
+
+| Configuration | x86-64 baseline | candidate | x86-64-v3 baseline | candidate |
+| --- | ---: | ---: | ---: | ---: |
+| full vector | 49 / 146 | 49 / 146 | 49 / 146 | 49 / 146 |
+| partial vector | 52 / 169 | 52 / 169 | 50 / 157 | 50 / 157 |
+| full broadcast | 50 / 155 | 57 / 168 | 50 / 155 | 57 / 168 |
+| partial broadcast | 53 / 174 | 60 / 191 | 51 / 166 | 58 / 179 |
+| full Q | 50 / 154 | 50 / 154 | 49 / 149 | 49 / 149 |
+| partial I | 53 / 169 | 53 / 169 | 50 / 152 | 50 / 152 |
+| full ACC | 45 / 132 | 45 / 132 | 45 / 132 | 45 / 132 |
+| partial ACC | 51 / 172 | 57 / 185 | 49 / 160 | 55 / 177 |
+| empty mask | 22 / 57 | 22 / 57 | 22 / 57 | 22 / 57 |
+
+All O0 modeled wrappers shrink. Representative x86-64 O0 full-vector 120/542 -> 94/411, full-Q 128/589 -> 86/378, full-broadcast 126/584 -> 92/398. x86-64-v3 full-Q 127/592 -> 85/381. At O3, six of nine configurations have unchanged size and three broadcast configurations grow, so explicit pruning is not selected absent a measured compensating benefit. The modeled compiler already removes most unused acquisitions; these are static wrapper measurements, not evidence of actual production load counts or hot-path speed. No production emitter, arithmetic policy, runtime ABI, workflow or parent change. Full FMAC/flag/observer qualification and retail performance remain outside this probe. Next A6.13i.4: measure existing VU1 partial-vector residency and assess pair-boundary/local storage costs.
